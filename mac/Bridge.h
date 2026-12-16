@@ -16,3 +16,4 @@ bool st_history_open(const char * _Nonnull, const uint8_t * _Nonnull, bool);
 char * _Nullable st_history(const char * _Nonnull);
 char * _Nullable st_pair_demo(const char * _Nonnull);
 char * _Nullable st_nearby(const char * _Nonnull);
+void st_revoke_agent(void);

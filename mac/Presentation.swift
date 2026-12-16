@@ -24,7 +24,7 @@ struct Preferences: View {
   let dismiss: () -> Void
   @ViewState private var copied = false
   private var helper: String {
-    Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/steno-mcp").path
+    AgentAccess.helperPath
   }
 
   var body: some View {
@@ -44,7 +44,7 @@ struct Preferences: View {
             copied = NSPasteboard.general.setString(helper, forType: .string)
           }.help(helper)
         }
-        Text("Use this command in a local MCP client. Allow access from a finished transcript’s menu.")
+        Text("Use this command in a local MCP client. Select Copy thread link while transcribing or from a finished transcript’s menu.")
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         Divider()
       }

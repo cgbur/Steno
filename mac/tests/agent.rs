@@ -83,7 +83,7 @@ fn read_only_handoff() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     let mut run =
         |tool: &str, args: Value| rpc("tools/call", json!({"name":tool,"arguments":args}));
@@ -107,6 +107,15 @@ fn read_only_handoff() {
     let parse = |r: Value| {
         serde_json::from_str::<Value>(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
     };
+    assert!(token.starts_with("steno://thread/"));
+    let details = parse(run("steno_thread", json!({"reference":token})));
+    assert_eq!(details["scope"], "bookmarks");
+    assert_eq!(details["state"], "finished");
+    assert_eq!(details["phraseCount"], 1);
+    assert!(!details.to_string().contains("approved sample"));
+    assert!(run("steno_thread", json!({"reference":token,"offset":0}))
+        .get("error")
+        .is_some());
     write(json!({"op":"mark","id":second}));
     let r = parse(run("steno_read", json!({"reference":token})));
     assert_eq!(r["phrases"].as_array().unwrap().len(), 1);
@@ -162,6 +171,78 @@ fn read_only_handoff() {
         json!([])
     );
     assert!(grant("speech").is_none());
+    let live = write(json!({"op":"session","unixMS":500}));
+    let read_link = || db(json!({"op":"grant","id":live,"text":"snapshot"}));
+    assert!(read_link().is_none());
+    write(json!({"op":"note","id":live,"text":"not speech","unixMS":501}));
+    assert!(read_link().is_none());
+    let mut rows = vec![];
+    for i in 0..28 {
+        rows.push(write(
+            json!({"op":"phrase","id":live,"unixMS":502+i,"ms":i+2,"text":format!("Live {i}")}),
+        ));
+    }
+    let snap = read_link().unwrap()["reference"].clone();
+    // A late finalization with earlier onset must stay outside this grant.
+    write(json!({"op":"phrase","id":live,"unixMS":501,"ms":1,"text":"Never authorized"}));
+    let details = parse(run("steno_thread", json!({"reference":snap})));
+    assert_eq!(details["phraseCount"], 28);
+    assert_eq!(details["state"], "live");
+    assert_eq!(details["kind"], "personal");
+    assert_eq!(details["firstElapsedMs"], 2);
+    assert_eq!(details["lastElapsedMs"], 29);
+    assert!(details.get("phrases").is_none());
+    assert!(details["expiresUnixMs"].is_number());
+    for name in ["steno_read", "steno_search"] {
+        let mut args = json!({"reference":snap,"fromMs":4,"untilMs":6});
+        if name == "steno_search" {
+            args["query"] = json!("live");
+        }
+        let range = parse(run(name, args));
+        assert_eq!(range["phrases"].as_array().unwrap().len(), 2);
+        assert_eq!(range["phrases"][0]["text"], "Live 2");
+        assert_eq!(range["phrases"][1]["text"], "Live 3");
+    }
+    for (from, until) in [(0, 0), (4, 2), (-1, 3)] {
+        assert!(run(
+            "steno_read",
+            json!({"reference":snap,"fromMs":from,"untilMs":until})
+        )
+        .get("error")
+        .is_some());
+    }
+    let first_page = parse(run("steno_read", json!({"reference":snap})));
+    assert_eq!(first_page["scope"], "snapshot");
+    assert_eq!(first_page["phrases"][0]["text"], "Live 0");
+    assert_eq!(first_page["nextOffset"], 25);
+    write(json!({"op":"redact","id":rows[0]}));
+    write(json!({"op":"edit","id":rows[25],"text":"Revised 25"}));
+    let info = parse(run("steno_thread", json!({"reference":snap})));
+    assert_eq!(info["phraseCount"], 27);
+    assert_eq!(info["firstElapsedMs"], 3);
+    let last_page = parse(run(
+        "steno_read",
+        json!({"reference":snap,"offset":first_page["nextOffset"]}),
+    ));
+    assert_eq!(last_page["phrases"][0]["text"], "Revised 25");
+    assert_eq!(last_page["phrases"].as_array().unwrap().len(), 3);
+    for query in [
+        "Never authorized",
+        "not speech",
+        "Live 0",
+        "excluded transcript",
+    ] {
+        assert_eq!(
+            parse(run("steno_search", json!({"reference":snap,"query":query})))["phrases"],
+            json!([])
+        );
+    }
+    write(json!({"op":"stop","id":live}));
+    assert!(read_link().is_none());
+    assert_eq!(
+        run("steno_read", json!({"reference":snap}))["result"]["isError"],
+        true
+    );
     drop(input);
     assert!(child.wait_with_output().unwrap().stderr.is_empty());
 }

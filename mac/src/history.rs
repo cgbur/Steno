@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 #[path = "agent.rs"]
-mod agent;
+pub(crate) mod agent;
 
 const SCHEMA: &str = "
 BEGIN IMMEDIATE;
@@ -113,15 +113,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
     let wall = q["unixMS"].as_i64().unwrap_or_default();
     let elapsed = q["ms"].as_i64().unwrap_or_default();
     if op == "grant" && id > 0 {
-        return agent::issue(
-            db,
-            id,
-            match body {
-                "bookmarks" => true,
-                "speech" => false,
-                _ => return Err(invalid()),
-            },
-        );
+        return agent::issue(db, id, body);
     }
     if op == "revoke" {
         agent::revoke();
@@ -236,6 +228,9 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
     }
     let new_id = tx.last_insert_rowid();
     tx.commit()?;
+    if matches!(op, "stop" | "delete") {
+        agent::end_live(id);
+    }
     Ok(json!({"id":new_id}))
 }
 

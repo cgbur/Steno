@@ -148,6 +148,7 @@ struct SessionView: View {
     var available: [Action] = [.settings, .find]
     available += [.switcher, demo ? .solo : .demo]
     if book.active == nil && !mic.active && !mic.finishing { available += [.nearby,.pair] }
+    if !demo && book.active != nil && !ending { available.append(.threadLink) }
     if let primaryAction { available.append(primaryAction) }
     if (mic.active || book.active != nil) && !ending { available.append(.stopMic) }
     return available + Appearance.allCases.map(Action.theme)
@@ -168,6 +169,7 @@ struct SessionView: View {
     case .demo: select(.library)
     case .pair: if actions.contains(.pair) { panel = .pair }
     case .nearby: NearbyBridge.newWindow()
+    case .threadLink: if actions.contains(.threadLink) { panel = .threadLink }
     case .solo: select(.solo)
     case .theme(let choice): appearance = choice
     case .showLive, .hideLive, .invite, .startMic, .resumeMic, .pauseMic:
@@ -468,6 +470,7 @@ struct SessionView: View {
         if book.active != nil {
           Divider().frame(height: 18).padding(.horizontal, 5)
           markButton
+          ThreadLinkButton { perform(.threadLink) }.padding(.horizontal, 6)
         }
       }.padding(11)
         .background(.background, in: RoundedRectangle(cornerRadius: 16))
@@ -543,8 +546,10 @@ struct SessionView: View {
         Group {
           if panel == .pair {
             PairPreview(model: pairDemo) { self.panel = nil }
+          } else if panel == .threadLink, let id = book.active {
+            ThreadLinkConsent(source: .personal(id), access: access) { self.panel = nil }
           } else if panel == .agent, let sharing {
-            AgentConsent(record: sharing, access: access) { self.panel = nil }
+            ThreadLinkConsent(source: .finished(sharing), access: access) { self.panel = nil }
           } else if panel == .settings {
             Preferences(mic: mic) { self.panel = nil }
           } else if panel == .search || panel == .switcher {
@@ -627,6 +632,10 @@ struct SessionView: View {
                NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
         .receive(on: DispatchQueue.main)) { _ in mic.refreshInputs() }
       .onChange(of: panel) { _, newValue in if newValue != .agent { sharing = nil } }
+      .onChange(of: book.active) { _, id in
+        if panel == .threadLink { panel = nil }
+        if access.live && access.transcript != id { access.revoke() }
+      }
       .onChange(of: book.revision) { _, _ in
         if let id = access.transcript, !book.items.contains(where: { $0.id == id }) { access.revoke() }
       }

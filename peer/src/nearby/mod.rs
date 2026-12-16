@@ -193,6 +193,23 @@ impl Conversation {
         Ok(true)
     }
 
+    fn phrases(&self) -> Result<Vec<Phrase>> {
+        let db = &self.channel.device;
+        Ok(db
+            .timeline()?
+            .into_iter()
+            .map(|(author, e)| {
+                let mine = author == db.public();
+                Phrase {
+                    id: e.number * 2 + i64::from(!mine),
+                    mine,
+                    text: e.text,
+                    wall: e.wall_ms,
+                }
+            })
+            .collect())
+    }
+
     fn snapshot(&self) -> Result<Value> {
         let Some(start) = self.started else {
             return Ok(
@@ -200,17 +217,18 @@ impl Conversation {
                 "remoteApproved":self.remote_approved}),
             );
         };
-        let db = &self.channel.device;
-        let rows = db
-            .timeline()?
-            .into_iter()
-            .map(|(author, e)| {
-                let mine = author == db.public();
-                json!({"id":e.number*2+i64::from(!mine),"mine":mine,"text":e.text,"wall":e.wall_ms})
-            })
-            .collect::<Vec<_>>();
-        Ok(json!({"phase":"live","started":start,"pending":db.has_pending()?,"rows":rows}))
+        Ok(
+            json!({"phase":"live","started":start,"pending":self.channel.device.has_pending()?,"rows":self.phrases()?}),
+        )
     }
+}
+
+#[derive(Serialize)]
+pub struct Phrase {
+    pub id: i64,
+    pub mine: bool,
+    pub text: Option<String>,
+    pub wall: i64,
 }
 
 enum State {
@@ -228,6 +246,14 @@ impl Default for Nearby {
     }
 }
 impl Nearby {
+    /// Same authorized rows as the local view, only during an approved connection.
+    pub fn live_phrases(&self) -> Option<(i64, Vec<Phrase>)> {
+        let State::Connected(c) = &self.0 else {
+            return None;
+        };
+        Some((c.started?, c.phrases().ok()?))
+    }
+
     fn step(&mut self, action: Action) -> Result<Value> {
         if matches!(action, Action::Leave) {
             if let State::Connected(c) = &mut self.0 {

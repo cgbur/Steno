@@ -196,6 +196,17 @@ extension SessionView {
       await SessionCheck.render("notebook")
       precondition(SessionCheck.transcript(in: SessionCheck.window.contentView) == nil)
       await SessionCheck.render("notebook-dark", dark: true, compact: true)
+      precondition(actions.contains(.threadLink) && Action.threadLink.matches("agent link"))
+      perform(.threadLink)
+      precondition(panel == .threadLink)
+      await SessionCheck.render("thread-link", compact: true)
+      await SessionCheck.render("thread-link-dark", dark: true)
+      try! access.copyLink(.personal(id))
+      panel = nil
+      let link = access.testClipboard!
+      precondition(link.hasPrefix("steno://thread/") && link.count == 103 && !link.contains(" "))
+      precondition(access.live && access.transcript == id)
+      await SessionCheck.render("thread-link-copied", compact: true)
       book.toggle(book.items.first { $0.id == id }!)
       await SessionCheck.render("notes")
       precondition(primaryAction == .pauseMic)
@@ -231,11 +242,12 @@ extension SessionView {
       precondition(!mic.active && book.active == nil && !book.expanded.contains(id))
       precondition(book.items.first { $0.id == id }?.markCount == 2)
       await SessionCheck.render("finished")
+      precondition(!actions.contains(.threadLink) && access.transcript == nil && access.testClipboard == nil)
       let finished = book.items.first { $0.id == id }!
       sharing = finished
       panel = .agent
       await SessionCheck.render("agent-consent")
-      try! access.share(finished, bookmarks: true)
+      try! access.copyLink(.finished(finished), bookmarks: true)
       panel = nil
       precondition(access.transcript == id && access.bookmarksOnly)
       await SessionCheck.render("agent-access", dark: true, compact: true)
@@ -311,7 +323,8 @@ extension SessionView {
 extension SessionCheck {
   static func nearby() async {
     let model = NearbyModel()
-    window.contentView = NSHostingView(rootView: NearbyView(model: model).background(Color(nsColor: .windowBackgroundColor)))
+    let access = AgentAccess()
+    window.contentView = NSHostingView(rootView: NearbyView(model: model, access: access).background(Color(nsColor: .windowBackgroundColor)))
     func waitFor(_ predicate: () -> Bool) async {
       for _ in 0..<300 {
         if predicate() { return }
@@ -368,6 +381,9 @@ extension SessionCheck {
     precondition(read()!.rows!.contains { $0.text == "I’ll bring the map." && !$0.mine })
     await waitFor { model.state.pending == false }
     await render("nearby-live", compact: true)
+    try! access.copyLink(.nearby)
+    precondition(access.live && access.testClipboard!.hasPrefix("steno://thread/"))
+    await render("nearby-thread-link", dark: true, compact: true)
     send(["op":"redact","id":2])
     precondition(read()!.pending == true)
     await waitFor { model.messages.contains { $0.fixture == .removed } }
@@ -380,6 +396,7 @@ extension SessionCheck {
     precondition(!model.busy && model.messages.count == 2)
     precondition(!model.mic.active && !TranscriptCopy.text(model.messages).contains("ferry"))
     await render("nearby-ended", dark: true, compact: true)
+    precondition(access.transcript == nil && access.testClipboard == nil)
     model.leave(keepCopy: false)
     precondition(model.messages.isEmpty && model.state.phase == "idle")
     // A stale decoder callback must never reach a new, approved connection.

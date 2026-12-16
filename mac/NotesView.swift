@@ -43,12 +43,15 @@ struct NotesView: View {
           Text(item.date, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
         }.contentShape(Rectangle())
       }.buttonStyle(.plain).help(item.id == book.active ? "Hide live words" : "Toggle transcript")
+      Button { share(item) } label: {
+        Image(systemName: "link").frame(width: 24, height: 24).contentShape(Rectangle())
+      }.buttonStyle(.plain).foregroundStyle(.secondary).help("Copy thread link")
+        .accessibilityLabel("Copy thread link")
       Menu {
         Button("Copy Transcript") {
           do { TranscriptCopy.copy(try HistoryDB.transcript(item.id)) }
           catch { copyError = true }
         }
-        Button("Copy Agent Reference…") { share(item) }
         Divider()
         Button("Rename…") { title = item.text; renaming = item }
         Button("Delete transcript…", role: .destructive) { deleting = item }.disabled(book.active == item.id)

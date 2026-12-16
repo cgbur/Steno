@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Panel { case settings, commands, switcher, search, invite, agent, pair }
+enum Panel { case settings, commands, switcher, search, invite, agent, threadLink, pair }
 
 enum Destination: String, CaseIterable {
   case solo = "My transcripts", night = "Night train", maya = "Maya", leo = "Leo"
@@ -10,7 +10,7 @@ enum Destination: String, CaseIterable {
 
 enum Action: Hashable {
   case switcher, invite, showLive, hideLive, startMic, pauseMic, resumeMic
-  case settings, find, demo, pair, nearby, solo, stopMic, theme(Appearance)
+  case settings, find, demo, pair, nearby, threadLink, solo, stopMic, theme(Appearance)
 
   var label: String {
     switch self {
@@ -19,6 +19,7 @@ enum Action: Hashable {
     case .find: "Find in timeline"
     case .demo: "Browse shared examples"
     case .pair: "Open Pairing Demo"
+    case .threadLink: "Copy thread link…"
     case .nearby: "New Nearby Transcript…"
     case .solo: "Open My transcripts"
     case .invite: "Start Demo Transcript…"
@@ -38,6 +39,7 @@ enum Action: Hashable {
     case .find: "magnifyingglass"
     case .demo: "person.3"
     case .pair: "lock.laptopcomputer"
+    case .threadLink: "link"
     case .nearby: "person.2.wave.2"
     case .solo: "person"
     case .invite: "person.2"
@@ -59,6 +61,7 @@ enum Action: Hashable {
     case .pauseMic, .stopMic: keywords = "session record microphone dictation"
     case .theme: keywords = "theme color mode"
     case .find: keywords = "search passages"
+    case .threadLink: keywords = "agent meeting live mcp share"
     case .nearby: keywords = "invite join share local network LAN"
     case .settings: keywords = "preferences"
     default: keywords = ""

@@ -2,7 +2,7 @@
 
 ## Product direction
 
-Start, mark, find and reuse a passage. Steno works alongside an existing call. It has no inbox or unread queue. Audio calls and messaging are outside this preview. If voice is added later, joining audio must leave transcription consent independent. The [local MCP helper](agent.md) reads approved speech from a single finished personal transcript. Shared transcripts will need participation checks on every read before becoming eligible. Anyone absent from a conversation would need a deliberately shared recap.
+Start, mark, find and reuse a passage. Steno works alongside an existing call. It has no inbox or unread queue. Audio calls and messaging are outside this preview. If voice is added later, joining audio must leave transcription consent independent. The [local MCP helper](agent.md) accepts an explicitly approved thread link. A live link includes only finalized speech already available to this copy. A finished personal link can be limited to bookmarks. Group history and sharing with absent readers still need an explicit access model.
 
 ## Personal history
 

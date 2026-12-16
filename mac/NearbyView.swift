@@ -13,6 +13,8 @@ struct NearbyView: View {
   @ViewState private var highlighted: UInt64?
   @ViewState private var sampleSent = false
   @ViewState private var leaving = false
+  @ViewState private var threadLink = false
+  @StateObject var access = AgentAccess()
 
   private var state: NearbySnapshot { model.state }
   private var live: Bool { model.connected }
@@ -25,6 +27,7 @@ struct NearbyView: View {
         Text("Steno").font(.title3.weight(.semibold))
         Text("Nearby").font(.title3).foregroundStyle(.secondary)
         Spacer()
+        AccessIndicator(access: access)
         if reviewing && !model.messages.isEmpty {
           Button { TranscriptCopy.copy(model.messages) } label: {
             Label("Copy transcript", systemImage: "doc.on.doc")
@@ -60,14 +63,21 @@ struct NearbyView: View {
     }
     .onChange(of: state.phase) { _, phase in
       if phase != "ready" && phase != "idle" { invite = "" }
-      if !live { correction = nil; removing = nil; leaving = false }
+      if !live {
+        correction = nil; removing = nil; leaving = false
+        threadLink = false
+        if access.live { access.revoke() }
+      }
       if reviewing && !live { expanded = true }
     }
     .confirmationDialog("Leave this transcript?", isPresented: $leaving, titleVisibility: .visible) {
-      Button("Leave now", role: .destructive) { model.leave(keepCopy: true) }
+      Button("Leave now", role: .destructive) { access.revoke(); model.leave(keepCopy: true) }
       Button("Cancel", role: .cancel) {}
     } message: {
       Text("Sharing stops immediately. Unfinished speech and pending changes may be lost. You can copy the transcript until you close this window.")
+    }
+    .sheet(isPresented: $threadLink) {
+      ThreadLinkConsent(source: .nearby, access: access) { threadLink = false }
     }
     .sheet(item: $correction) { item in
       CorrectionSheet(correction: item, maxBytes: 1024) { text in
@@ -84,6 +94,7 @@ struct NearbyView: View {
   }
 
   private func reset() {
+    if access.live { access.revoke() }
     model.leave(keepCopy: false)
     ip = "127.0.0.1"
     invite = ""
@@ -172,6 +183,7 @@ struct NearbyView: View {
               systemImage: live ? "lock.fill" : "checkmark.circle")
           .foregroundStyle(.secondary)
         Spacer()
+        if live { ThreadLinkButton { threadLink = true }.padding(.horizontal, 8) }
         if let last = messages.last(where: { $0.fixture == nil }) {
           Button { toggle(last) } label: {
             Label(marks.contains(last.id) ? "Marked" : "Mark moment",

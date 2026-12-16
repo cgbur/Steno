@@ -4,7 +4,7 @@ use super::{invalid, STORE};
 use rusqlite::{Connection, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fs::{self, DirBuilder},
     io::{BufRead, BufReader, Read, Write},
     os::unix::{fs::DirBuilderExt, net::UnixListener},
@@ -21,8 +21,11 @@ static CURRENT: Mutex<Option<Grant>> = Mutex::new(None);
 struct Grant {
     token: String,
     parent: i64,
-    // Freeze the selection so adding another bookmark never broadens a grant.
-    selected: Option<HashSet<i64>>,
+    live: bool,
+    only_marks: bool,
+    // Position in the authorized time order. Later commits cannot expand the
+    // selection, even if the speech began before approval.
+    positions: HashMap<i64, usize>,
     until: Instant,
     deadline: SystemTime,
     path: PathBuf,
@@ -39,21 +42,50 @@ impl Drop for Grant {
     }
 }
 
-pub(super) fn revoke() {
+pub(crate) fn revoke() {
     if let Ok(mut current) = CURRENT.lock() {
         *current = None;
     }
 }
 
-pub(super) fn issue(db: &Connection, parent: i64, only_marks: bool) -> Result<Value> {
+// Positive IDs are personal transcripts. Zero denotes this process's single
+// Nearby connection. Called under the source lock before another can begin.
+pub(crate) fn end_live(parent: i64) {
+    if let Ok(mut slot) = CURRENT.lock() {
+        if slot.as_ref().is_some_and(|g| g.live && g.parent == parent) {
+            *slot = None;
+        }
+    }
+}
+
+pub(super) fn issue(db: &Connection, parent: i64, scope: &str) -> Result<Value> {
+    let (live, only_marks) = match scope {
+        "bookmarks" => (false, true),
+        "speech" => (false, false),
+        "snapshot" => (true, false),
+        _ => return Err(invalid()),
+    };
     let mut query = db.prepare(
         "SELECT p.id FROM records p JOIN records s ON s.id=p.parent
-      WHERE s.kind='session' AND s.closed=1 AND s.id=?1 AND p.typed=0 AND p.removed=0
-      AND (?2=0 OR p.id IN (SELECT phrase FROM marks))",
+      WHERE s.kind='session' AND s.closed=?3 AND s.id=?1 AND p.typed=0 AND p.removed=0
+      AND (?2=0 OR p.id IN (SELECT phrase FROM marks)) ORDER BY p.elapsed,p.wall,p.id",
     )?;
     let ids = query
-        .query_map((parent, only_marks), |row| row.get(0))?
-        .collect::<Result<HashSet<i64>>>()?;
+        .query_map((parent, only_marks, !live), |row| row.get(0))?
+        .collect::<Result<Vec<i64>>>()?;
+    create(parent, live, only_marks, ids)
+}
+
+pub(crate) fn issue_nearby(rows: Vec<steno_peer::nearby::Phrase>) -> Result<Value> {
+    let ids = rows
+        .into_iter()
+        .filter(|r| r.text.is_some())
+        .map(|r| r.id)
+        .collect();
+    create(0, true, false, ids)
+}
+
+fn create(parent: i64, live: bool, only_marks: bool, ids: Vec<i64>) -> Result<Value> {
     if ids.is_empty() {
         return Err(invalid());
     }
@@ -69,14 +101,17 @@ pub(super) fn issue(db: &Connection, parent: i64, only_marks: bool) -> Result<Va
     let grant = Grant {
         token,
         parent,
-        selected: only_marks.then_some(ids),
+        live,
+        only_marks,
+        positions: ids.into_iter().enumerate().map(|(i, id)| (id, i)).collect(),
         until: Instant::now() + LIFETIME,
         deadline: SystemTime::now() + LIFETIME,
         path,
     };
     let socket = UnixListener::bind(grant.path.join("read")).map_err(|_| invalid())?;
     socket.set_nonblocking(true).map_err(|_| invalid())?;
-    let reply = json!({"reference":format!("steno:{}",grant.token),"lifetime":LIFETIME.as_secs()});
+    let reply =
+        json!({"reference":format!("steno://thread/{}",grant.token),"lifetime":LIFETIME.as_secs()});
     let mut slot = CURRENT.lock().map_err(|_| invalid())?;
     thread::Builder::new()
         .name("steno-read".into())
@@ -140,59 +175,172 @@ fn read(q: &Value) -> Option<Value> {
         return None;
     }
     let query = query.to_lowercase();
-    // Lock order matches issuance and database replacement.
-    let store = STORE.lock().ok()?;
-    let slot = CURRENT.lock().ok()?;
-    let grant = slot.as_ref()?;
-    if !grant.valid() || !bool::from(grant.token.as_bytes().ct_eq(token.as_bytes())) {
+    let authorized =
+        |grant: &Grant| grant.valid() && bool::from(grant.token.as_bytes().ct_eq(token.as_bytes()));
+    // Choose the source, release CURRENT, then revalidate after acquiring the
+    // source lock. Issuance, disconnect and database replacement use that order.
+    let nearby = CURRENT
+        .lock()
+        .ok()?
+        .as_ref()
+        .filter(|g| authorized(g))?
+        .parent
+        == 0;
+    let from = q.get("fromMs").map_or(Some(0), Value::as_i64)?;
+    let until = q.get("untilMs").map_or(Some(i64::MAX), Value::as_i64)?;
+    if from < 0 || from >= until {
         return None;
     }
-    let mut stmt = store
-        .as_ref()?
-        .prepare(
-            "SELECT p.id,p.elapsed,p.wall,p.body,m.phrase IS NOT NULL FROM records p
-         JOIN records s ON s.id=p.parent LEFT JOIN marks m ON m.phrase=p.id
-         WHERE p.parent=? AND p.typed=0 AND p.removed=0 AND s.closed=1
-         ORDER BY p.elapsed,p.wall,p.id",
-        )
-        .ok()?;
-    let mut rows = stmt.query([grant.parent]).ok()?;
-    let mut results = Vec::new();
-    let mut skipped = 0;
-    let mut next = None;
-    let mut bytes = 0;
-    while let Some(row) = rows.next().ok()? {
-        let id: i64 = row.get(0).ok()?;
-        let marked: bool = row.get(4).ok()?;
-        if let Some(ids) = &grant.selected {
-            if !marked || !ids.contains(&id) {
+    let mut page = Page {
+        time: from..until,
+        describe: q["describe"].as_bool().unwrap_or(false),
+        first: None,
+        last: None,
+        count: 0,
+        offset,
+        query,
+        results: Vec::new(),
+        bytes: 0,
+        next: None,
+    };
+    if nearby {
+        let conn = crate::CONNECTION.lock().ok()?;
+        let slot = CURRENT.lock().ok()?;
+        let grant = slot.as_ref().filter(|g| authorized(g))?;
+        let (start, rows) = conn.live_phrases()?;
+        for row in rows {
+            let Some(text) = row.text else {
                 continue;
+            };
+            let speaker = if row.mine { "local" } else { "peer" };
+            if !page.add(
+                grant,
+                row.id,
+                &text,
+                false,
+                (row.wall, (row.wall - start).max(0)),
+                speaker,
+            ) {
+                break;
             }
         }
-        let text: String = row.get(3).ok()?;
-        if !query.is_empty() && !text.to_lowercase().contains(&query) {
-            continue;
+        page.finish(grant)
+    } else {
+        let store = STORE.lock().ok()?;
+        let slot = CURRENT.lock().ok()?;
+        let grant = slot.as_ref().filter(|g| authorized(g))?;
+        let mut stmt = store
+            .as_ref()?
+            .prepare(
+                "SELECT p.id,p.elapsed,p.wall,p.body,m.phrase IS NOT NULL FROM records p
+             JOIN records s ON s.id=p.parent LEFT JOIN marks m ON m.phrase=p.id
+             WHERE p.parent=? AND p.typed=0 AND p.removed=0 AND s.closed=?
+             ORDER BY p.elapsed,p.wall,p.id",
+            )
+            .ok()?;
+        let mut rows = stmt.query((grant.parent, !grant.live)).ok()?;
+        while let Some(row) = rows.next().ok()? {
+            let text: String = row.get(3).ok()?;
+            if !page.add(
+                grant,
+                row.get(0).ok()?,
+                &text,
+                row.get(4).ok()?,
+                (row.get(2).ok()?, row.get(1).ok()?),
+                "local",
+            ) {
+                break;
+            }
         }
-        if skipped < offset {
-            skipped += 1;
-            continue;
-        }
-        if results.len() == 25 || (!results.is_empty() && bytes + text.len() > 32768) {
-            next = Some(offset + results.len());
-            break;
-        }
-        let elapsed: i64 = row.get(1).ok()?;
-        let wall: i64 = row.get(2).ok()?;
-        bytes += text.len();
-        let excerpt: String = text.chars().take(8192).collect();
-        results.push(
-            json!({"elapsedMs":elapsed,"unixMs":wall,"bookmarked":marked,
-            "text":excerpt,"truncated":excerpt.len()<text.len()}),
-        );
+        page.finish(grant)
     }
-    grant
-        .valid()
-        .then(|| json!({"phrases":results,"nextOffset":next}))
+}
+
+struct Page {
+    time: std::ops::Range<i64>,
+    describe: bool,
+    first: Option<i64>,
+    last: Option<i64>,
+    count: usize,
+    offset: usize,
+    query: String,
+    results: Vec<Value>,
+    bytes: usize,
+    next: Option<usize>,
+}
+
+impl Page {
+    fn add(
+        &mut self,
+        grant: &Grant,
+        id: i64,
+        text: &str,
+        marked: bool,
+        timing: (i64, i64),
+        speaker: &str,
+    ) -> bool {
+        let (wall, elapsed) = timing;
+        let Some(&index) = grant.positions.get(&id) else {
+            return true;
+        };
+        if grant.only_marks && !marked {
+            return true;
+        }
+        if self.describe {
+            self.first.get_or_insert(elapsed);
+            self.last = Some(elapsed);
+            self.count += 1;
+            return true;
+        }
+        if index < self.offset
+            || !self.time.contains(&elapsed)
+            || (!self.query.is_empty() && !text.to_lowercase().contains(&self.query))
+        {
+            return true;
+        }
+        // Cursor into the frozen order so redacting an earlier phrase does
+        // not skip the first unread phrase on the next page.
+        if self.results.len() == 25 || (!self.results.is_empty() && self.bytes + text.len() > 32768)
+        {
+            self.next = Some(index);
+            return false;
+        }
+        self.bytes += text.len();
+        let excerpt: String = text.chars().take(8192).collect();
+        self.results.push(
+            json!({"elapsedMs":elapsed,"unixMs":wall,"bookmarked":marked,
+            "source":speaker,"text":excerpt,"truncated":excerpt.len()<text.len()}),
+        );
+        true
+    }
+
+    fn finish(self, grant: &Grant) -> Option<Value> {
+        let scope = if grant.live {
+            "snapshot"
+        } else if grant.only_marks {
+            "bookmarks"
+        } else {
+            "speech"
+        };
+        if !grant.valid() {
+            return None;
+        }
+        let mut info = json!({
+            "scope":scope,
+            "state":if grant.live {"live"} else {"finished"},
+            "kind":if grant.parent == 0 {"nearby"} else {"personal"},
+            "expiresUnixMs":grant.deadline.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis(),
+        });
+        if self.describe {
+            info["phraseCount"] = json!(self.count);
+            info["firstElapsedMs"] = json!(self.first);
+            info["lastElapsedMs"] = json!(self.last);
+        } else {
+            info["phrases"] = json!(self.results);
+            info["nextOffset"] = json!(self.next);
+        }
+        Some(info)
+    }
 }
 
 #[cfg(test)]
@@ -204,7 +352,9 @@ mod tests {
         let mut grant = Grant {
             token: String::new(),
             parent: 1,
-            selected: None,
+            live: false,
+            only_marks: false,
+            positions: HashMap::new(),
             until: Instant::now() + LIFETIME,
             deadline: SystemTime::now() + LIFETIME,
             path: dir.path().join("test"),
