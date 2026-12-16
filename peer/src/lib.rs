@@ -6,6 +6,7 @@ use snow::Builder;
 use std::{net::SocketAddr, os::unix::fs::OpenOptionsExt, path::Path};
 use zeroize::Zeroizing;
 mod wire;
+pub use wire::{PairSession, Route};
 
 pub type PublicKey = [u8; 32];
 const SUITE: &str = "Noise_KK_25519_ChaChaPoly_BLAKE2s";

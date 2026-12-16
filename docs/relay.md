@@ -4,7 +4,9 @@
 
 The standalone relay listens on loopback for a fixed status check. It has four blocking workers, each with a two-second socket read and write timeout. Start it with `cargo run --locked -p steno-relay`. Run `target/debug/steno-relay --probe` in another terminal. The encrypted two-peer experiment starts a separate, short-lived listener in its own process. Neither listener provides public accounts, room authorization or remote delivery. Keep both on loopback.
 
-The [gateway module](../relay/src/gateway.rs) is a local, stateless routing prototype. Run `cargo test --locked -p steno-relay --test gateway`. The tests supply a trusted connection identity and an authorization snapshot. They exercise revoked devices, stale leases, room epochs and size limits over a text envelope. The router returns a proposed delivery. It has no cloud callback, deployed handler, durable store, production authentication or rate limiter. The encrypted peer still uses its own binary transport.
+The [gateway module](../relay/src/gateway.rs) is a local, stateless routing prototype. Run `cargo test --locked -p steno-relay --test gateway`. The tests supply a trusted connection identity and an authorization snapshot. They exercise revoked devices, stale leases, room epochs and size limits over a text envelope. The router returns a proposed delivery. It has no cloud callback, deployed handler, durable store, production authentication or rate limiter. The paired clients support the original binary format and a routed text format.
+
+Run `cargo test --locked -p steno-peer --test routed -- --nocapture` for a persistent pair over real loopback WebSockets. The harness assigns synthetic credentials to sockets. The clients authenticate the endpoint, room, epoch and ordered device names in the Noise handshake and pin the transport scope in each encrypted store. The test sends simultaneous updates, a correction before receipt, a redaction and heavily escaped text. It then denies a send on a live connection and retries the pending revision after reconnecting to the original scope. The test drives socket readiness explicitly. A blocking read times out after four seconds. There is no background reconnect loop.
 
 The status process writes a startup event and a JSON summary every 15 seconds to stderr. Run `cargo test --locked -p steno-peer --test pair -- --nocapture` for the pair summary. Each process has independent counters. No external monitoring service receives these events.
 
@@ -15,6 +17,7 @@ The status process writes a startup event and a JSON summary every 15 seconds to
 | `probes_ok`, `probes_rejected`, `probe_failures`, `accept_failures` | Valid status requests, unexpected messages, handshake or I/O failures, and listener errors |
 | `pairs_closed`, `pairs_interrupted`, `pair_failures` | WebSocket close, deliberate test interruption, and other failed exchanges |
 | `frames_forwarded`, `bytes_forwarded` | Successful binary writes, including handshakes, counted on exchange completion |
+| `route_bytes_in`, `route_bytes_approved` | Total incoming text envelope bytes including denials, and outgoing envelope bytes approved for forwarding. A callback can still fail. |
 | `route_allowed`, `route_denied`, `route_invalid`, `route_throttled`, `route_unavailable` | Gateway decisions within a process using the router. Allowed counts authorization, without implying delivery. |
 | `duration_le_10ms`, `duration_le_100ms`, `duration_le_1s`, `duration_over_1s` | Disjoint duration buckets. Pair latency includes waiting for both peers. |
 
@@ -24,7 +27,7 @@ Only fixed field names, a snapshot time and numbers enter the summary. Keep payl
 
 ## Proposed first hosted deployment
 
-Start in one region with invite-only one-to-one sessions. Keep the local and hosted transports behind the same interface. The existing paired loopback code uses synchronous, alternating binary exchanges. It needs a hosted transport adapter and independent endpoint identity before this can ship.
+Start in one region with invite-only one-to-one sessions. Keep the local and hosted transports behind the same interface. The synchronous local test needs an event loop, protected remote transport and independent endpoint identity before this can ship.
 
 1. **API Gateway WebSocket** owns each secure connection. Authenticate the registered device during connection. Use a short-lived credential and require possession of that device's key. Client-side verification of the peer's key remains independent.
 2. **Stateless Rust Lambda handlers** handle connect, route and disconnect. Authorize the current sender, room membership, recipient and limits on every send. Authentication on connect alone cannot cover later removal or revocation. Bound frame size, invitation creation, connections, fan-out and bytes per account. Reject unrecognized routes. Never accept a raw target connection ID from a sender.
@@ -42,7 +45,7 @@ An individual function failure loses no durable peer state. On delivery uncertai
 
 ## Cost and visibility
 
-See the [capacity worksheet and offline calculator](relay-capacity.md) for the full model, retry spikes and assumptions. It assumes persistent WebSockets. The current local pair reconnects on each sync.
+See the [capacity worksheet and offline calculator](relay-capacity.md) for the full model, retry spikes and assumptions. It assumes persistent WebSockets. The routed harness reuses its sockets. The original binary test reconnects per sync.
 
 Model connection minutes, messages in both directions, acknowledgments, group fan-out and reconnect traffic separately. Never send samples, partial words or mic activity for each audio frame.
 

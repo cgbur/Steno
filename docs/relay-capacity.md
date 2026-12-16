@@ -1,6 +1,6 @@
 # Relay cost and capacity worksheet
 
-Run this offline before deciding whether to provision anything. The calculator needs Python 3.9+ and no credentials. It models the [hosted proposal](relay.md). The current loopback harness opens a fresh connection and performs six frame transfers for each sync. The estimate assumes a persistent connection with a handshake once per peer per connection.
+Run this offline before deciding whether to provision anything. The calculator needs Python 3.9+ and no credentials. It models the [hosted proposal](relay.md). The binary harness opens a fresh connection and performs six frame transfers for each sync. The persistent routed harness exercises the model below. Its first connection carries two handshake routes and seven update/receipt pairs for a total of 16 routes. Each route involves one inbound and one outbound message. That test verifies the frame count only. Production usage, idle recovery and billing remain unmeasured.
 
 ```sh
 python3 tools/relay_capacity.py --self-check

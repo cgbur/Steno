@@ -67,13 +67,11 @@ fn round_trip() {
     assert_eq!(server.join().unwrap(), Some(()));
 }
 
-/// Isolated two-socket loopback rendezvous for the peer harness. No identity
-/// lookup, keys or content storage. The test hook can inspect or interrupt
-/// forwarding, and only sees wire payloads. Roles are routing labels, not trust.
-pub fn forward_pair(
+/// Accept two loopback test clients in initiator, responder order.
+/// Routes are untrusted labels. Only use with synthetic identities.
+pub fn accept_pair(
     listener: &std::net::TcpListener,
-    mut forward: impl FnMut(&mut [u8]) -> bool,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<[tungstenite::WebSocket<TcpStream>; 2], Box<dyn std::error::Error + Send + Sync>> {
     if !listener.local_addr()?.ip().is_loopback() {
         return Err("local relay requires loopback".into());
     }
@@ -100,8 +98,6 @@ pub fn forward_pair(
         .map_err(|_| "WebSocket upgrade failed")?;
         Ok((ws, role.ok_or("invalid route")?))
     };
-    // Duration includes waiting for both test peers.
-    let mut operation = METRICS.begin(Outcome::PairFailure);
     let (mut first, a) = accept()?;
     let (mut second, b) = accept()?;
     if a == b {
@@ -110,6 +106,18 @@ pub fn forward_pair(
     if !a {
         std::mem::swap(&mut first, &mut second);
     }
+    Ok([first, second])
+}
+
+/// Isolated two-socket loopback rendezvous for the peer harness. No identity
+/// lookup, keys or content storage. The test hook can inspect or interrupt
+/// forwarding, and only sees wire payloads. Roles are routing labels, not trust.
+pub fn forward_pair(
+    listener: &std::net::TcpListener,
+    mut forward: impl FnMut(&mut [u8]) -> bool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut operation = METRICS.begin(Outcome::PairFailure);
+    let [mut first, mut second] = accept_pair(listener)?;
     loop {
         match first.read()? {
             Message::Binary(bytes) => {

@@ -164,7 +164,11 @@ pub fn route(
     body: &str,
 ) -> Result<Delivery, Error> {
     let mut operation = METRICS.begin(Outcome::RouteUnavailable);
+    operation.inbound = body.len() as u64;
     let result = resolve(auth, store, connection, now, body);
+    if let Ok(delivery) = &result {
+        operation.approved = delivery.body.len() as u64;
+    }
     operation.outcome = match &result {
         Ok(_) => Outcome::RouteAllowed,
         Err(Error::Invalid | Error::Oversize) => Outcome::RouteInvalid,

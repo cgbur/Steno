@@ -17,6 +17,8 @@ struct Counts {
     pairs_interrupted: u64,
     pair_failures: u64,
     route_allowed: u64,
+    route_bytes_in: u64,
+    route_bytes_approved: u64,
     route_denied: u64,
     route_invalid: u64,
     route_throttled: u64,
@@ -55,6 +57,8 @@ pub(crate) struct Operation<'a> {
     pub outcome: Outcome,
     pub frames: u64,
     pub bytes: u64,
+    pub inbound: u64,
+    pub approved: u64,
 }
 
 impl Telemetry {
@@ -76,6 +80,8 @@ impl Telemetry {
             outcome: failure,
             frames: 0,
             bytes: 0,
+            inbound: 0,
+            approved: 0,
         }
     }
 
@@ -106,6 +112,8 @@ impl Drop for Operation<'_> {
             Outcome::RouteUnavailable => c.route_unavailable += 1,
             Outcome::PairFailure => c.pair_failures += 1,
         }
+        c.route_bytes_in += self.inbound;
+        c.route_bytes_approved += self.approved;
         c.frames_forwarded += self.frames;
         c.bytes_forwarded += self.bytes;
         let elapsed = self.start.elapsed();
