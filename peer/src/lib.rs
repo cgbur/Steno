@@ -6,6 +6,7 @@ use snow::Builder;
 use std::{net::SocketAddr, os::unix::fs::OpenOptionsExt, path::Path};
 use zeroize::Zeroizing;
 pub mod local;
+pub mod mailbox;
 pub mod nearby;
 mod wire;
 pub use wire::{PairSession, Route};
@@ -104,9 +105,11 @@ impl Device {
     pub fn pair(&self, offered: PublicKey, verified: PublicKey) -> Result<()> {
         ensure!(offered == verified && offered != self.public && offered != [0; 32]);
         ensure!(
-            self.db
-                .execute("UPDATE identity SET peer=? WHERE peer IS NULL", [offered])?
-                == 1
+            self.db.execute(
+                "UPDATE identity SET peer=? WHERE peer IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name='mail_scope')",
+                [offered]
+            )? == 1
         );
         Ok(())
     }
@@ -119,6 +122,10 @@ impl Device {
 
     pub fn post(&self, wall_ms: i64, speech: bool, text: &str) -> Result<i64> {
         self.peer()?;
+        self.insert(wall_ms, speech, text)
+    }
+
+    fn insert(&self, wall_ms: i64, speech: bool, text: &str) -> Result<i64> {
         validate(text)?;
         ensure!(wall_ms > 0);
         Ok(self.db.query_row(
@@ -176,9 +183,12 @@ impl Device {
     }
 
     fn receive(&mut self, events: &[Entry]) -> Result<()> {
+        self.receive_from(self.peer()?, events)
+    }
+
+    // Only after the pair channel or mailbox envelope has authenticated the author.
+    fn receive_from(&mut self, peer: PublicKey, events: &[Entry]) -> Result<()> {
         ensure!(events.len() <= BATCH);
-        // The author comes exclusively from the authenticated channel.
-        let peer = self.peer()?;
         let tx = self.db.transaction()?;
         for e in events {
             ensure!(e.number > 0 && e.wall_ms > 0 && e.revision > 0);

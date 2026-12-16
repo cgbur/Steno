@@ -29,6 +29,9 @@ import SwiftUI
       reply = try HistoryDB.call("grant", id: record.id, text: bookmarks ? "bookmarks" : "speech")
     case .personal(let id):
       reply = try HistoryDB.call("grant", id: id, text: "snapshot")
+    case .offline:
+      guard let data = OfflineModel.read("grant") else { throw HistoryError.unavailable }
+      reply = try JSONDecoder().decode(HistoryReply.self, from: data)
     case .nearby:
       let output = NearbyBridge.run(#"{"op":"snapshot"}"#)
       reply = try JSONDecoder().decode(HistoryReply.self, from: Data(output.utf8))
@@ -107,9 +110,11 @@ enum ThreadSource {
   case finished(Record)
   case personal(UInt64)
   case nearby
+  case offline
 
   var live: Bool {
     if case .finished = self { return false }
+    if case .offline = self { return false }
     return true
   }
 
@@ -117,6 +122,7 @@ enum ThreadSource {
     switch self {
     case .finished(let record): record.id
     case .personal(let id): id
+    case .offline: UInt64.max
     case .nearby: 0
     }
   }
@@ -148,6 +154,7 @@ struct ThreadLinkConsent: View {
   private var scope: String {
     switch source {
     case .personal: "Finalized speech so far"
+    case .offline: "Nora’s received sample transcript"
     case .nearby: "Finalized speech from both sides so far"
     case .finished: bookmarks && count > 0 ? "Marked phrases only" : "All speech in this thread"
     }
@@ -156,6 +163,7 @@ struct ThreadLinkConsent: View {
   private var duration: String {
     switch source {
     case .personal: "15 minutes or until you stop"
+    case .offline: "15 minutes or until you close the demo"
     case .nearby: "15 minutes or until either person leaves"
     case .finished: "15 minutes while Steno is open"
     }

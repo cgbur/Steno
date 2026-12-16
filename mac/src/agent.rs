@@ -85,6 +85,18 @@ pub(crate) fn issue_nearby(rows: Vec<steno_peer::nearby::Phrase>) -> Result<Valu
     create(0, true, false, ids)
 }
 
+const SAMPLE: i64 = -1;
+pub(crate) fn issue_sample(ids: Vec<i64>) -> Result<Value> {
+    create(SAMPLE, false, false, ids)
+}
+pub(crate) fn end_sample() {
+    if let Ok(mut slot) = CURRENT.lock() {
+        if slot.as_ref().is_some_and(|g| g.parent == SAMPLE) {
+            *slot = None;
+        }
+    }
+}
+
 fn create(parent: i64, live: bool, only_marks: bool, ids: Vec<i64>) -> Result<Value> {
     if ids.is_empty() {
         return Err(invalid());
@@ -179,13 +191,12 @@ fn read(q: &Value) -> Option<Value> {
         |grant: &Grant| grant.valid() && bool::from(grant.token.as_bytes().ct_eq(token.as_bytes()));
     // Choose the source, release CURRENT, then revalidate after acquiring the
     // source lock. Issuance, disconnect and database replacement use that order.
-    let nearby = CURRENT
+    let parent = CURRENT
         .lock()
         .ok()?
         .as_ref()
         .filter(|g| authorized(g))?
-        .parent
-        == 0;
+        .parent;
     let from = q.get("fromMs").map_or(Some(0), Value::as_i64)?;
     let until = q.get("untilMs").map_or(Some(i64::MAX), Value::as_i64)?;
     if from < 0 || from >= until {
@@ -203,7 +214,25 @@ fn read(q: &Value) -> Option<Value> {
         bytes: 0,
         next: None,
     };
-    if nearby {
+    if parent == SAMPLE {
+        let rows = crate::mail_demo::delivered()?;
+        let slot = CURRENT.lock().ok()?;
+        let grant = slot.as_ref().filter(|g| authorized(g))?;
+        for row in rows {
+            let Some(text) = row.text else { continue };
+            if !page.add(
+                grant,
+                row.id,
+                &text,
+                false,
+                (row.wall, row.elapsed),
+                row.speaker,
+            ) {
+                break;
+            }
+        }
+        page.finish(grant)
+    } else if parent == 0 {
         let conn = crate::CONNECTION.lock().ok()?;
         let slot = CURRENT.lock().ok()?;
         let grant = slot.as_ref().filter(|g| authorized(g))?;
@@ -328,7 +357,7 @@ impl Page {
         let mut info = json!({
             "scope":scope,
             "state":if grant.live {"live"} else {"finished"},
-            "kind":if grant.parent == 0 {"nearby"} else {"personal"},
+            "kind":if grant.parent == SAMPLE {"offline-demo"} else if grant.parent == 0 {"nearby"} else {"personal"},
             "expiresUnixMs":grant.deadline.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis(),
         });
         if self.describe {

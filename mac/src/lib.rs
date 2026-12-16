@@ -1,4 +1,6 @@
 //! Single-window bridge. Input strings are borrowed for the call only.
+mod mail_demo;
+pub use mail_demo::st_mail_demo;
 mod history;
 mod pair_demo;
 pub use history::{st_history, st_history_open};

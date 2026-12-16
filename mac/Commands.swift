@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Panel { case settings, commands, switcher, search, invite, agent, people, audience, threadLink, pair }
+enum Panel { case settings, commands, switcher, search, invite, agent, people, audience, threadLink, offline, pair }
 
 enum Destination: String, CaseIterable {
   case solo = "My transcripts", night = "Night train", maya = "Maya", leo = "Leo"
@@ -10,7 +10,7 @@ enum Destination: String, CaseIterable {
 
 enum Action: Hashable {
   case switcher, invite, showLive, hideLive, startMic, pauseMic, resumeMic
-  case settings, find, demo, pair, nearby, people, threadLink, solo, stopMic, theme(Appearance)
+  case settings, find, demo, offline, pair, nearby, people, threadLink, solo, stopMic, theme(Appearance)
 
   var label: String {
     switch self {
@@ -18,6 +18,7 @@ enum Action: Hashable {
     case .settings: "Open Settings"
     case .find: "Find in timeline"
     case .demo: "Browse shared examples"
+    case .offline: "Try Offline Delivery"
     case .pair: "Open Pairing Demo"
     case .people: "People in transcript…"
     case .threadLink: "Copy thread link…"
@@ -39,6 +40,7 @@ enum Action: Hashable {
     case .settings: "gearshape"
     case .find: "magnifyingglass"
     case .demo: "person.3"
+    case .offline: "tray.and.arrow.down"
     case .pair: "lock.laptopcomputer"
     case .people: "person.2"
     case .threadLink: "link"
@@ -65,6 +67,7 @@ enum Action: Hashable {
     case .find: keywords = "search passages"
     case .people: keywords = "participant names label tag"
     case .threadLink: keywords = "agent meeting live mcp share"
+    case .offline: keywords = "mailbox demo group reader offline sync"
     case .nearby: keywords = "invite join share local network LAN"
     case .settings: keywords = "preferences"
     default: keywords = ""

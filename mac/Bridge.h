@@ -17,3 +17,4 @@ char * _Nullable st_history(const char * _Nonnull);
 char * _Nullable st_pair_demo(const char * _Nonnull);
 char * _Nullable st_nearby(const char * _Nonnull);
 void st_revoke_agent(void);
+char * _Nullable st_mail_demo(const char * _Nonnull);

@@ -245,6 +245,51 @@ fn read_only_handoff() {
         run("steno_read", json!({"reference":snap}))["result"]["isError"],
         true
     );
+    let demo = |op: &str| {
+        let cmd = CString::new(op).unwrap();
+        unsafe {
+            let out = steno_mac::st_mail_demo(cmd.as_ptr());
+            if out.is_null() {
+                return Value::Null;
+            }
+            let value = serde_json::from_slice(CStr::from_ptr(out).to_bytes()).unwrap();
+            st_free(out);
+            value
+        }
+    };
+    assert_eq!(demo("start")["stage"], "writing");
+    assert!(demo("grant").is_null());
+    assert!(demo("receive").is_null());
+    assert_eq!(demo("correct")["rows"][0]["edited"], true);
+    assert!(demo("redact")["rows"][2]["text"].is_null());
+    assert_eq!(demo("close")["stage"], "waiting");
+    assert!(demo("grant").is_null());
+    let copy = demo("receive");
+    assert_eq!(copy["stage"], "received");
+    let link = demo("grant")["reference"].as_str().unwrap().to_string();
+    let details = parse(run("steno_thread", json!({"reference":link})));
+    assert_eq!(details["kind"], "offline-demo");
+    assert_eq!(details["phraseCount"], 3);
+    let delivered = parse(run("steno_read", json!({"reference":link})));
+    assert_eq!(delivered["phrases"][0]["source"], "Maya");
+    assert_eq!(delivered["phrases"][1]["source"], "Leo");
+    assert!(delivered["phrases"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("nine thirty"));
+    assert!(!delivered.to_string().contains("BLUEBIRD"));
+    assert_eq!(
+        parse(run(
+            "steno_search",
+            json!({"reference":link,"query":"bluebird"})
+        ))["phrases"],
+        json!([])
+    );
+    demo("end");
+    assert_eq!(
+        run("steno_read", json!({"reference":link}))["result"]["isError"],
+        true
+    );
     drop(input);
     assert!(child.wait_with_output().unwrap().stderr.is_empty());
 }

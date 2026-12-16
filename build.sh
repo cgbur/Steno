@@ -8,6 +8,7 @@ case "${1:-}" in
   "") ;;
   --pair) variant=Pair ;;
   --nearby) variant=Nearby ;;
+  --mailbox) variant=Mailbox ;;
   --people) variant=People ;;
   --threads) variant=Threads ;;
   --studio) variant=Studio ;;

@@ -1,4 +1,5 @@
 pub mod gateway;
+pub mod mailbox;
 pub mod telemetry;
 use std::{
     net::{SocketAddr, TcpStream},

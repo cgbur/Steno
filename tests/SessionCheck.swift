@@ -60,6 +60,42 @@ enum SessionCheck {
 }
 
 extension SessionView {
+  @MainActor func checkOfflineDelivery() async {
+    func settle(_ stage: OfflineCopy.Stage) async {
+      for _ in 0..<300 {
+        try! await Task.sleep(nanoseconds: 20_000_000)
+        if !offline.busy && offline.copy != nil { break }
+      }
+      precondition(!offline.busy && !offline.failed && offline.copy?.stage == stage)
+    }
+    select(.library)
+    perform(.offline)
+    await settle(.writing)
+    precondition(offline.copy?.rows.count == 4 && !mic.active)
+    await SessionCheck.render("mail-writing", compact: true)
+    offline.send("correct")
+    await settle(.writing)
+    offline.send("redact")
+    await settle(.writing)
+    precondition(offline.copy!.rows[0].edited && offline.copy!.rows[2].text == nil)
+    offline.send("close")
+    await settle(.waiting)
+    precondition(offline.copy!.rows.isEmpty)
+    await SessionCheck.render("mail-waiting", dark: true, compact: true)
+    offline.send("receive")
+    await settle(.received)
+    precondition(offline.copy!.rows[0].text!.contains("nine thirty") && offline.copy!.rows[2].text == nil)
+    await SessionCheck.render("mail-received", compact: true)
+    try! access.copyLink(.offline)
+    precondition(access.testClipboard?.hasPrefix("steno://thread/") == true)
+    panel = nil
+    try! await Task.sleep(nanoseconds: 150_000_000)
+    precondition(offline.copy == nil && access.transcript == nil && access.testClipboard == nil)
+    precondition(book.items.isEmpty && !mic.active)
+    select(.solo)
+    print("Offline sample passed edits, removal, sender shutdown, pickup and link cleanup")
+  }
+
   @MainActor func checkPairPreview() async {
     func settle() async {
       for _ in 0..<300 {
@@ -119,6 +155,7 @@ extension SessionView {
       DemoAudience.check()
       await SessionCheck.render("empty")
       await checkPairPreview()
+      await checkOfflineDelivery()
       precondition(book.saveNote("Standalone route map"))
       precondition(primaryAction == .startMic && actions.contains(.startMic))
       precondition(Action.startMic.matches("start session") && Action.invite.matches("start"))

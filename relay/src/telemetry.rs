@@ -16,6 +16,12 @@ struct Counts {
     pairs_closed: u64,
     pairs_interrupted: u64,
     pair_failures: u64,
+    mail_queued: u64,
+    mail_fetched: u64,
+    mail_cleared: u64,
+    mail_expired: u64,
+    mail_rejected: u64,
+    mail_failures: u64,
     route_allowed: u64,
     route_bytes_in: u64,
     route_bytes_approved: u64,
@@ -64,6 +70,25 @@ pub(crate) struct Operation<'a> {
 impl Telemetry {
     fn counts(&self) -> std::sync::MutexGuard<'_, Counts> {
         self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub(crate) fn mail_queued(&self, n: usize) {
+        self.counts().mail_queued += n as u64;
+    }
+    pub(crate) fn mail_fetched(&self, n: usize) {
+        self.counts().mail_fetched += n as u64;
+    }
+    pub(crate) fn mail_cleared(&self, n: usize) {
+        self.counts().mail_cleared += n as u64;
+    }
+    pub(crate) fn mail_expired(&self, n: usize) {
+        self.counts().mail_expired += n as u64;
+    }
+    pub(crate) fn mail_error(&self, error: &crate::mailbox::Error) {
+        match error {
+            crate::mailbox::Error::Unavailable => self.counts().mail_failures += 1,
+            _ => self.counts().mail_rejected += 1,
+        }
     }
 
     pub fn accept_failed(&self) {

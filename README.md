@@ -26,6 +26,17 @@ For a separate installation alongside an older build, run `./build.sh --people` 
 5. [Connect your agent](docs/agent.md) once. Choose **Copy thread link** while transcribing, or click the chain beside a finished transcript. Review the selection and paste the link with any question. Live links exclude later phrases and expire when the transcript ends. All links expire within 15 minutes. Revoke with **Agent access**. Your agent may send text to the cloud.
 6. Open **Shared examples** to try the fictional flow. Filter past transcripts by participant. **Join** opens the hikers example from the point of entry. **Next phrase** adds scripted speech. Browse elsewhere and **Return** without leaving. **Leave** ends your participation. The examples never turn on your microphone or send data. A private recording already in progress continues independently.
 
+### Try offline delivery
+
+Open **Shared examples → Try sharing → Offline delivery** or choose **Try Offline Delivery** in ⇧⌘P. To launch directly in an isolated build, run
+
+```sh
+./build.sh --mailbox
+open -n target/StenoMailbox.app --args --mailbox-demo
+```
+
+Nora is an approved reader with her Mac offline. Try **Correct time** and **Redact code**, then **Take both speakers offline → Open Nora’s copy**. The app closes both writers and reopens the local [encrypted mailbox](docs/mailbox.md) to deliver her copy. Use **Copy thread link** to let a connected agent read it. The demo uses three temporary device stores and scripted speech. **Done** revokes its link and discards the example.
+
 ### Try sharing with a late reader
 
 In **Shared examples → Start demo**, open **Audience**. Nora can read the transcript from the beginning without speaking. Select Kit, choose **Add reader → From now on**, then click **Next phrase**. Switch between readers to compare their copies. Remove Kit and advance again. Kit keeps earlier phrases and misses new ones. **Add reader → Entire thread** simulates each contributor approving the earlier history.
@@ -83,7 +94,7 @@ For an experimental two-Mac test, the host can select a private network address 
 
 ## Try pairing on one Mac
 
-Open **Shared examples → Pairing demo** or use **⇧⌘P → Open Pairing Demo**. Finish any personal recording first. To launch an isolated build directly into this view, run the following from the repository.
+Open **Shared examples → Try sharing → Pairing demo** or use **⇧⌘P → Open Pairing Demo**. Finish any personal recording first. To launch an isolated build directly into this view, run the following from the repository.
 
 ```sh
 ./build.sh --pair
@@ -101,7 +112,7 @@ Run `./test-pair.sh target/StenoStudio.app` after `./build.sh --studio`. For the
 
 The Rust pairing harness runs two clients on separate threads with independent keys and temporary SQLCipher files. They authenticate pinned keys with [Noise KK](https://noiseprotocol.org/noise.html) via [snow](https://docs.rs/snow/latest/snow/) and exchange encrypted updates and receipts over actual loopback WebSockets. Tests cover rejected keys and altered ciphertext, lost receipts, duplicate delivery, offline edits, restart, ordering, redaction and batch limits. A plaintext scan of frames and files is a regression check, not a security audit.
 
-The local harness supplies the trusted public keys directly. Nearby uses a separate one-time invitation and creates fresh identities on each connection. Internet invitations, accounts, remote mailboxes and group membership remain unimplemented. Both devices must be online together. The routed test keeps the same sockets open for concurrent speech, corrections and redactions. It checks revoked access and retries across reconnects. Run `cargo test --locked -p steno-peer --test routed -- --nocapture` for aggregate routing counters. See [interaction decisions and remaining work](docs/interaction.md).
+The local harness supplies the trusted public keys directly. Nearby uses a separate one-time invitation and creates fresh identities on each connection. Nearby and the pairing harness require both devices online together. The separate mailbox pilot supports offline delivery to a fixed group locally. Internet invitations, accounts and hosted mailboxes remain unimplemented. The routed test keeps the same sockets open for concurrent speech, corrections and redactions. It checks revoked access and retries across reconnects. Run `cargo test --locked -p steno-peer --test routed -- --nocapture` for aggregate routing counters. See [interaction decisions and remaining work](docs/interaction.md).
 
 ## Relay operations
 

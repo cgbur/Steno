@@ -96,7 +96,7 @@ func clock(_ ms: UInt64) -> String {
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 struct SessionView: View {
-  @ViewState private var room: Room = (CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--pair-demo")) ? .library : .solo
+  @ViewState private var room: Room = (CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--pair-demo") || CommandLine.arguments.contains("--mailbox-demo")) ? .library : .solo
   @ViewState private var conversations = Dictionary(uniqueKeysWithValues:
     Room.all.map { ($0, Library.seed($0)) })
   @ViewState private var audiences: [Room:DemoAudience] = [:]
@@ -121,6 +121,7 @@ struct SessionView: View {
   @ViewState private var demoMarks: [Room: Set<UInt64>] = [:]
   @StateObject private var book = Notebook()
   @StateObject private var access = AgentAccess()
+  @StateObject private var offline = OfflineModel()
   @StateObject private var pairDemo = PairPreviewModel()
   @ViewState private var sharing: Record?
   @ViewState private var tagging: Record?
@@ -151,7 +152,7 @@ struct SessionView: View {
   private var actions: [Action] {
     var available: [Action] = [.settings, .find]
     available += [.switcher, demo ? .solo : .demo]
-    if book.active == nil && !mic.active && !mic.finishing { available += [.nearby,.pair] }
+    if book.active == nil && !mic.active && !mic.finishing { available += [.nearby,.pair,.offline] }
     if !demo && book.active != nil && !ending { available += [.threadLink, .people] }
     if let primaryAction { available.append(primaryAction) }
     if (mic.active || book.active != nil) && !ending { available.append(.stopMic) }
@@ -171,6 +172,7 @@ struct SessionView: View {
     case .settings: panel = .settings
     case .find: panel = .search
     case .demo: select(.library)
+    case .offline: if actions.contains(.offline) { panel = .offline }
     case .pair: if actions.contains(.pair) { panel = .pair }
     case .nearby: NearbyBridge.newWindow()
     case .people:
@@ -378,7 +380,10 @@ struct SessionView: View {
       }
       AccessIndicator(access: access)
       if room == .library && actions.contains(.pair) {
-        Button("Pairing demo…") { perform(.pair) }
+        Menu("Try sharing") {
+          Button("Offline delivery…") { perform(.offline) }
+          Button("Pairing demo…") { perform(.pair) }
+        }.fixedSize()
       }
       if room == .library && current == nil {
         Button("Start demo…") { perform(.invite) }
@@ -583,9 +588,11 @@ struct SessionView: View {
   @ViewBuilder var overlay: some View {
     if let panel {
       ZStack {
-        Color.black.opacity(panel == .pair ? 0.18 : 0).contentShape(Rectangle()).onTapGesture { if panel != .pair { self.panel = nil } }
+        Color.black.opacity(panel == .pair || panel == .offline ? 0.18 : 0).contentShape(Rectangle()).onTapGesture { if panel != .pair { self.panel = nil } }
         Group {
-          if panel == .pair {
+          if panel == .offline {
+            OfflinePreview(model: offline, access: access) { self.panel = nil }
+          } else if panel == .pair {
             PairPreview(model: pairDemo) { self.panel = nil }
           } else if panel == .audience, let binding = Binding($audiences[room]) {
             AudiencePreview(audience: binding, messages: messages, live: practicing,
@@ -669,7 +676,8 @@ struct SessionView: View {
         #else
         mic.refreshInputs()
         if room == .solo { book.open() }
-        if CommandLine.arguments.contains("--pair-demo") { perform(.pair) }
+        if CommandLine.arguments.contains("--mailbox-demo") { perform(.offline) }
+        else if CommandLine.arguments.contains("--pair-demo") { perform(.pair) }
         else if demo && CommandLine.arguments.contains("--practice") { joinDemo(preview: true) }
         #endif
       }
@@ -690,6 +698,7 @@ struct SessionView: View {
       }
       .onChange(of: book.ready) { _, ready in if !ready { access.revoke() } }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+        offline.shutdown()
         pairDemo.shutdown()
         access.revoke()
       }

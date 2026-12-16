@@ -18,3 +18,4 @@ steno-peer = { path = "../peer" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
+zeroize = "1"

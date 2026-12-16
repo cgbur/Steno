@@ -1032,6 +1032,7 @@ dependencies = [
  "steno-relay",
  "subtle",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -1061,9 +1062,11 @@ name = "steno-relay"
 version = "0.1.0"
 dependencies = [
  "data-encoding",
+ "rusqlite",
  "serde",
  "serde_json",
  "steno-protocol",
+ "tempfile",
  "tungstenite",
 ]
 

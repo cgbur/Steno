@@ -1,5 +1,7 @@
 # Relay cost and capacity worksheet
 
+**Live routing baseline only.** The estimates exclude durable mailbox writes, recipient fetches, receipt updates, revision markers, storage and offline retries. Recalculate these before budgeting for offline delivery.
+
 Run this offline before deciding whether to provision anything. The calculator needs Python 3.9+ and no credentials. It models the [hosted proposal](relay.md). The binary harness opens a fresh connection and performs six frame transfers for each sync. The persistent routed harness exercises the model below. Its first connection carries two handshake routes and seven update/receipt pairs for a total of 16 routes. Each route involves one inbound and one outbound message. That test verifies the frame count only. Production usage, idle recovery and billing remain unmeasured.
 
 ```sh
@@ -30,7 +32,7 @@ These are list-price illustrations, excluding free tiers, discounts, high-volume
 ## Assumptions and limits
 
 - One connected device per participant and one daily session per room. A full connection round occurs at start and every 110 minutes to allow renewal before the two-hour limit. Add more rounds with `--reconnects`. This assumes connections stay active despite the ten-minute idle timeout. Application-level keepalives, idle presence, typing indicators and membership changes need separate accounting.
-- Each update includes one small routed envelope per recipient and one receipt per delivery. `--people` above two is a hypothetical pairwise fan-out model. Groups are unimplemented. A group of four sends to three recipients per update and establishes six pairwise handshakes per round. `--retry-pct` adds repeat deliveries and receipts. Each envelope must fit in one 32 KB frame after encoding.
+- Each update includes one small routed envelope per recipient and one receipt per delivery. `--people` above two is a hypothetical pairwise fan-out model. The hosted group path is unimplemented. A group of four sends to three recipients per update and establishes six pairwise handshakes per round. `--retry-pct` adds repeat deliveries and receipts. Each envelope must fit in one 32 KB frame after encoding.
 - One x86 Lambda invocation per connection open, disconnect and inbound message. The default is 256 MB at 50 ms mean billed duration, including time spent calling dependencies. Each invocation sends its own callback directly. Allow separately for additional functions or async queues.
 - One read unit per open, one write unit per open and close, plus the specified read and write units per route. DynamoDB [unit accounting](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/read-write-operations.html) depends on consistency, transactions, indexes and item sizes.
 - The steady column assumes all rooms are simultaneously active. The reconnect column adds a full wave of opens, handshakes and old disconnects while normal traffic continues. `--spread` sets the window for the capacity calculation, independent of monthly extra reconnect rounds. It assumes evenly distributed retries. Real one-second peaks can be higher.

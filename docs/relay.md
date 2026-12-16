@@ -2,6 +2,8 @@
 
 ## What runs today
 
+The [mailbox pilot](mailbox.md) handles encrypted offline delivery for preapproved devices. The service uses SQLite in the example and process tests. It is independent of the status listener and the earlier live routing experiment.
+
 The [Nearby pilot](nearby.md) connects two processes directly. It bypasses the relay and requires no hosting.
 
 The standalone relay listens on loopback for a fixed status check. It has four blocking workers, each with a two-second socket read and write timeout. Start it with `cargo run --locked -p steno-relay`. Run `target/debug/steno-relay --probe` in another terminal. The encrypted two-peer experiment starts a separate, short-lived listener in its own process. Neither listener provides public accounts, room authorization or remote delivery. Keep both on loopback.
@@ -20,6 +22,8 @@ The status process writes a startup event and a JSON summary every 15 seconds to
 | `pairs_closed`, `pairs_interrupted`, `pair_failures` | WebSocket close, deliberate test interruption, and other failed exchanges |
 | `frames_forwarded`, `bytes_forwarded` | Successful binary writes, including handshakes, counted on exchange completion |
 | `route_bytes_in`, `route_bytes_approved` | Total incoming text envelope bytes including denials, and outgoing envelope bytes approved for forwarding. A callback can still fail. |
+| `mail_queued`, `mail_fetched`, `mail_cleared`, `mail_expired` | Recipient rows inserted or revised, returned including retries, cleared by exact receipt, and swept including empty revision markers. |
+| `mail_rejected`, `mail_failures` | Invalid or unauthorized session requests and service errors. |
 | `route_allowed`, `route_denied`, `route_invalid`, `route_throttled`, `route_unavailable` | Gateway decisions within a process using the router. Allowed counts authorization, without implying delivery. |
 | `duration_le_10ms`, `duration_le_100ms`, `duration_le_1s`, `duration_over_1s` | Disjoint duration buckets. Pair latency includes waiting for both peers. |
 
@@ -34,7 +38,7 @@ Start in one region with invite-only one-to-one sessions. Keep the local and hos
 1. **API Gateway WebSocket** owns each secure connection. Authenticate the registered device during connection. Use a short-lived credential and require possession of that device's key. Client-side verification of the peer's key remains independent.
 2. **Stateless Rust Lambda handlers** handle connect, route and disconnect. Authorize the current sender, room membership, recipient and limits on every send. Authentication on connect alone cannot cover later removal or revocation. Bound frame size, invitation creation, connections, fan-out and bytes per account. Reject unrecognized routes. Never accept a raw target connection ID from a sender.
 3. **DynamoDB on demand** holds durable device approvals and membership plus expiring connection records. Key connections by opaque device ID and store the current connection ID, generation and expiry. Use conditional writes so a late disconnect cannot remove a newer connection. Use strongly consistent authorization reads where a stale allow would leak access. Keep room access bounded and avoid any shared global traffic counter on the write path.
-4. The handler sends opaque encrypted envelopes through the [connection management API](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-how-to-call-websocket-api-connections.html). The sending Mac keeps an encrypted outbox until the receiving Mac acknowledges the committed revision. A lost acknowledgment causes an idempotent retry. Keep audio, transcripts and offline queues on devices for this version. Both Macs must overlap online to sync. Asynchronous delivery while the sender is offline would require a separate decision about encrypted mailbox retention.
+4. **Encrypted delivery** adds pending rows keyed by recipient device, thread, author and phrase. Use conditional writes and a transaction covering the roster and every recipient. A WebSocket callback can notify connected devices to fetch. Retrying a fetch after a lost notification must work independently. Drop the payload on exact recipient acknowledgment and keep a short-lived revision marker. Enforce expiry in application reads and use [DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html) for cleanup. The local mailbox uses the same delivery rules. Split and bound uploads and fetch pages for the deployed transport before sending them over WebSockets.
 
 An individual function failure loses no durable peer state. On delivery uncertainty, reconnect with jittered backoff, reauthenticate, establish fresh encryption state and retry outstanding revisions. Preserve redactions across retries. During a regional outage, continue local capture and queue pending changes on the device. This proposal has no cross-region failover.
 
