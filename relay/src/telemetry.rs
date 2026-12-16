@@ -16,6 +16,11 @@ struct Counts {
     pairs_closed: u64,
     pairs_interrupted: u64,
     pair_failures: u64,
+    route_allowed: u64,
+    route_denied: u64,
+    route_invalid: u64,
+    route_throttled: u64,
+    route_unavailable: u64,
     frames_forwarded: u64,
     bytes_forwarded: u64,
     // Non-cumulative buckets for completed operations, including failures.
@@ -36,6 +41,11 @@ pub(crate) enum Outcome {
     ProbeFailure,
     PairClosed,
     PairInterrupted,
+    RouteAllowed,
+    RouteDenied,
+    RouteInvalid,
+    RouteThrottled,
+    RouteUnavailable,
     PairFailure,
 }
 
@@ -89,6 +99,11 @@ impl Drop for Operation<'_> {
             Outcome::ProbeFailure => c.probe_failures += 1,
             Outcome::PairClosed => c.pairs_closed += 1,
             Outcome::PairInterrupted => c.pairs_interrupted += 1,
+            Outcome::RouteAllowed => c.route_allowed += 1,
+            Outcome::RouteDenied => c.route_denied += 1,
+            Outcome::RouteInvalid => c.route_invalid += 1,
+            Outcome::RouteThrottled => c.route_throttled += 1,
+            Outcome::RouteUnavailable => c.route_unavailable += 1,
             Outcome::PairFailure => c.pair_failures += 1,
         }
         c.frames_forwarded += self.frames;

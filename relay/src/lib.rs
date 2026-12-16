@@ -1,3 +1,4 @@
+pub mod gateway;
 pub mod telemetry;
 use std::{
     net::{SocketAddr, TcpStream},

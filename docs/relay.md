@@ -4,6 +4,8 @@
 
 The standalone relay listens on loopback for a fixed status check. It has four blocking workers, each with a two-second socket read and write timeout. Start it with `cargo run --locked -p steno-relay`. Run `target/debug/steno-relay --probe` in another terminal. The encrypted two-peer experiment starts a separate, short-lived listener in its own process. Neither listener provides public accounts, room authorization or remote delivery. Keep both on loopback.
 
+The [gateway module](../relay/src/gateway.rs) is a local, stateless routing prototype. Run `cargo test --locked -p steno-relay --test gateway`. The tests supply a trusted connection identity and an authorization snapshot. They exercise revoked devices, stale leases, room epochs and size limits over a text envelope. The router returns a proposed delivery. It has no cloud callback, deployed handler, durable store, production authentication or rate limiter. The encrypted peer still uses its own binary transport.
+
 The status process writes a startup event and a JSON summary every 15 seconds to stderr. Run `cargo test --locked -p steno-peer --test pair -- --nocapture` for the pair summary. Each process has independent counters. No external monitoring service receives these events.
 
 | Field in `relay.totals` | Meaning |
@@ -13,6 +15,7 @@ The status process writes a startup event and a JSON summary every 15 seconds to
 | `probes_ok`, `probes_rejected`, `probe_failures`, `accept_failures` | Valid status requests, unexpected messages, handshake or I/O failures, and listener errors |
 | `pairs_closed`, `pairs_interrupted`, `pair_failures` | WebSocket close, deliberate test interruption, and other failed exchanges |
 | `frames_forwarded`, `bytes_forwarded` | Successful binary writes, including handshakes, counted on exchange completion |
+| `route_allowed`, `route_denied`, `route_invalid`, `route_throttled`, `route_unavailable` | Gateway decisions within a process using the router. Allowed counts authorization, without implying delivery. |
 | `duration_le_10ms`, `duration_le_100ms`, `duration_le_1s`, `duration_over_1s` | Disjoint duration buckets. Pair latency includes waiting for both peers. |
 
 Counters reset when the process restarts. Compute rates from successive deltas within one process lifetime. A WebSocket write or clean close cannot establish delivery. Only the authenticated recipient's receipt confirms local commit. A relay cannot reliably diagnose an incorrect encryption key from a socket close.
@@ -32,12 +35,14 @@ An individual function failure loses no durable peer state. On delivery uncertai
 
 ## Limits to test before launch
 
-- [API Gateway rejects incoming binary messages](https://docs.aws.amazon.com/apigateway/latest/developerguide/websocket-api-develop-binary-media-types.html). Base64-encode ciphertext inside a text envelope and cap the entire serialized envelope below 32 KiB. The current 65,535-byte wire limit is too large. Bound batching before encryption and test exact encoded lengths.
+- [API Gateway rejects incoming binary messages](https://docs.aws.amazon.com/apigateway/latest/developerguide/websocket-api-develop-binary-media-types.html). Base64-encode ciphertext inside a text envelope and cap the entire serialized envelope below 32 KiB. The peer’s 65,535-byte wire limit is too large. The local gateway prototype caps the opaque payload at 23 KiB and the encoded frame at 32,767 bytes. Bound batching before encryption and test exact encoded lengths.
 - [WebSocket quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-execution-service-websocket-limits-table.html) include a two-hour maximum connection, ten-minute idle timeout and a default regional limit of 500 new connections per second per account. Test staggered renewal, idle recovery, delayed callbacks and mass reconnection. Check Lambda concurrency, management API and database limits under the same test.
 - [Disconnect is best effort](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-websocket-api-route-keys-connect-disconnect.html). Invalidate stale destinations on failed sends. Check expiry on each read. [DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html) may take days to clean up.
 - [On-demand capacity](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/on-demand-capacity-mode.html) can throttle during sudden growth. Test throttling, a hot room, downstream timeouts, offline peers, duplicate sends and revocation during retry. A healthy status probe alone says little about these failures.
 
 ## Cost and visibility
+
+See the [capacity worksheet and offline calculator](relay-capacity.md) for the full model, retry spikes and assumptions. It assumes persistent WebSockets. The current local pair reconnects on each sync.
 
 Model connection minutes, messages in both directions, acknowledgments, group fan-out and reconnect traffic separately. Never send samples, partial words or mic activity for each audio frame.
 

@@ -1050,6 +1050,7 @@ version = "0.1.0"
 name = "steno-relay"
 version = "0.1.0"
 dependencies = [
+ "data-encoding",
  "serde",
  "serde_json",
  "steno-protocol",
