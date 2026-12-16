@@ -4,6 +4,7 @@ struct NotesView: View {
   @ObservedObject var book: Notebook
   let wide: Bool
   let quiet: Bool
+  let edit: (Message, UInt64?) -> Void
   @ViewState private var renaming: Record?
   @ViewState private var deleting: Record?
   @ViewState private var title = ""
@@ -14,22 +15,13 @@ struct NotesView: View {
 
   private var liveNotes: [Record] {
     guard let id = book.active else { return [] }
-    return book.items.filter { $0.kind == "note" && $0.id > id }
+    return (book.children[id] ?? []).filter { $0.kind == "note" }
   }
 
   private func moments(_ id: UInt64) -> [Moment] {
     var messages = (book.children[id] ?? []).map(\.message)
-    if book.active == id { messages += liveNotes.map(\.message) + book.pending }
+    if book.active == id { messages += book.pending }
     return Moment.group(messages.sorted { ($0.entry.unixMS, $0.id) < ($1.entry.unixMS, $1.id) })
-  }
-
-  private var top: [Record] {
-    var list = book.items.filter { item in
-      guard let id = book.active else { return true }
-      return item.id <= id
-    }
-    if let item = book.activeItem, !list.contains(where: { $0.id == item.id }) { list.insert(item, at: 0) }
-    return list
   }
 
   func header(_ item: Record) -> some View {
@@ -46,7 +38,7 @@ struct NotesView: View {
       }.buttonStyle(.plain).allowsHitTesting(book.active != item.id)
       Menu {
         Button("Rename…") { title = item.text; renaming = item }
-        Button("Delete transcript…", role: .destructive) { deleting = item }.allowsHitTesting(book.active != item.id)
+        Button("Delete transcript…", role: .destructive) { deleting = item }.disabled(book.active == item.id)
       } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Transcript options")
     }.padding(.vertical, 8)
   }
@@ -56,7 +48,7 @@ struct NotesView: View {
       header(item)
       if book.expanded.contains(item.id) {
         if book.more.contains(item.id) {
-          Button("Load earlier phrases") { book.reload(item.id, older: true); following = false }
+          Button("Load earlier entries") { book.reload(item.id, older: true); following = false }
         }
         let blocks = moments(item.id)
         if item.id != book.active {
@@ -67,8 +59,8 @@ struct NotesView: View {
         }
         if blocks.isEmpty { Text("No speech yet").foregroundStyle(.secondary) }
         ForEach(blocks) { block in
-          TranscriptBlock(moment: block, wide: wide, highlight: selected, redact: { message in
-            book.redact(message.id, parent: message.entry.speech ? item.id : nil)
+          TranscriptBlock(moment: block, wide: wide, highlight: selected, edit: { edit($0, item.id) }, redact: { message in
+            book.redact(message.id, parent: item.id)
           }, visibility: { id, shown in
             if shown { seen.insert(id); visible.insert(id) } else { visible.remove(id) }
           }).id(block.id)
@@ -77,17 +69,13 @@ struct NotesView: View {
         Text(item.preview ?? "No speech").foregroundStyle(.secondary).lineLimit(2)
       }
     } else {
-      HStack(alignment: .top) {
-        MessageRow(message: item.message, wide: false, highlighted: selected == item.id,
-                   redact: nil).card
-        Button { deleting = item } label: { Image(systemName: "trash") }
-          .buttonStyle(.plain).foregroundStyle(.secondary).help("Delete note").padding(.top, 12)
-      }
+      MessageRow(message: item.message, wide: false, highlighted: selected == item.id,
+                 edit: { edit(item.message, nil) }, delete: { deleting = item }, redact: nil).card
     }
   }
 
   func locate(_ id: UInt64) -> UInt64 {
-    for item in top where item.kind == "session" && book.expanded.contains(item.id) {
+    for item in book.items where item.kind == "session" && book.expanded.contains(item.id) {
       if let match = moments(item.id).first(where: { $0.contains(id) }) { return match.id }
     }
     return id
@@ -100,13 +88,13 @@ struct NotesView: View {
           if book.more.contains(0) {
             Button("Load older items") { book.reload(older: true); following = false }
           }
-          ForEach(top.reversed()) { item in
+          ForEach(book.items.reversed()) { item in
             VStack(alignment: .leading, spacing: 12) {
               row(item)
             }.id(item.id)
           }
           Color.clear.frame(height: 1).id("last")
-        }.padding(.vertical, 16)
+        }.padding(.vertical, 16).padding(.trailing, 16)
       }
       .onScrollPhaseChange { _, phase in
         if phase == .interacting || phase == .tracking { following = false }
@@ -121,7 +109,7 @@ struct NotesView: View {
         if let id = selected { DispatchQueue.main.async { reader.scrollTo(locate(id), anchor: .center) } }
       }
       .onChange(of: book.revision, initial: true) { _, _ in
-        if following && !quiet { DispatchQueue.main.async { reader.scrollTo("last", anchor: .bottom) } }
+        if following && !quiet { DispatchQueue.main.async { if following && !quiet { reader.scrollTo("last", anchor: .bottom) } } }
       }
       .overlay {
         if book.items.isEmpty {
@@ -158,6 +146,6 @@ struct NotesView: View {
     .alert("Delete this item?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
       Button("Delete", role: .destructive) { if let item = deleting { book.remove(item.id) } }
       Button("Cancel", role: .cancel) {}
-    } message: { Text("This permanently removes it from this Mac. Independent notes are kept when you delete a transcript.") }
+    } message: { Text("This removes the item and any notes inside it from this Mac. Standalone notes are kept when you delete a transcript.") }
   }
 }

@@ -141,7 +141,6 @@ final class Notebook: ObservableObject {
   @Published private(set) var children: [UInt64: [Record]] = [:]
   @Published private(set) var more = Set<UInt64>()
   @Published private(set) var active: UInt64?
-  @Published private(set) var activeItem: Record?
   @Published private(set) var revision = 0
   @Published private(set) var pending: [Message] = []
   @Published var expanded = Set<UInt64>()
@@ -168,7 +167,6 @@ final class Notebook: ObservableObject {
 
   func open() {
     guard !ready && !loading else { return }
-    activeItem = nil
     expanded.removeAll()
     more.removeAll()
     target = nil
@@ -233,14 +231,17 @@ final class Notebook: ObservableObject {
       if page.count > 50 { more.insert(parent) } else { more.remove(parent) }
       if parent == 0 {
         items = records
-        if let active, let row = records.first(where: { $0.id == active }) { activeItem = row }
       } else { children[parent] = Array(records) }
       revision += 1
     } catch { fail() }
   }
 
   func saveNote(_ text: String) -> Bool {
-    guard write("note", text: text) != nil else { return false }
+    // The transcript owns submissions until its asynchronous drain completes.
+    // Pausing freezes the elapsed clock but retains ownership and real wall time.
+    let owner = active
+    guard write("note", id: owner ?? 0, text: text, ms: owner == nil ? 0 : elapsed) != nil else { return false }
+    if let owner { reload(owner) }
     reload()
     return true
   }
@@ -268,9 +269,9 @@ final class Notebook: ObservableObject {
   func finish() {
     pauseClock()
     guard let id = active else { return }
-    guard write("stop", id: id, ms: accumulated) != nil else { return }
+    let duration = max(accumulated, children[id]?.map(\.ms).max() ?? 0)
+    guard write("stop", id: id, ms: duration) != nil else { return }
     expanded.remove(id)
-    activeItem = nil
     children[id] = nil
     active = nil
     pending = []
@@ -315,6 +316,15 @@ final class Notebook: ObservableObject {
     reload(refreshAll: true)
   }
 
+  func edit(_ id: UInt64, parent: UInt64?, text: String) {
+    let current = parent.map { children[$0] ?? [] } ?? items
+    guard current.contains(where: { $0.id == id && !$0.removed && $0.kind != "session" }),
+          !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          write("edit", id: id, text: text) != nil else { return }
+    if let parent { reload(parent, refreshAll: true) }
+    reload(refreshAll: true)
+  }
+
   func redact(_ id: UInt64, parent: UInt64?) {
     guard write("redact", id: id) != nil else { return }
     if let parent { reload(parent, refreshAll: true) }
@@ -344,21 +354,42 @@ final class Notebook: ObservableObject {
     try HistoryDB.open(path.path, key, true)
     let book = Notebook()
     book.activate()
-    book.begin()
-    let session = book.active!
-    book.append("First line", ms: st_ms())
-    book.pauseClock()
     precondition(book.saveNote("Independent typed note"))
-    book.begin()
-    book.append("Second line", ms: st_ms())
-    precondition(book.active == session && book.children[session]?.count == 2)
-    book.redact(book.children[session]!.last!.id, parent: session)
+    let mic = Microphone()
+    book.connect(mic)
+    mic.didBegin()
+    let session = book.active!
+    let onset = st_ms()
+    mic.update(.speech, onset)
+    mic.update(.processing, onset)
+    precondition(book.pending.count == 1 && book.saveNote("Pending note"))
+    mic.commit("First line", onset)
+    mic.didFinish()
+    precondition(book.pending.isEmpty && book.saveNote("Paused note"))
+    mic.didBegin()
+    let next = st_ms()
+    mic.update(.speech, next)
+    precondition(book.saveNote("Last note"))
+    mic.commit("Second line", next)
+    precondition(book.active == session && book.children[session]?.count == 5)
+    let paused = book.children[session]!.first { $0.text == "Paused note" }!
+    book.edit(paused.id, parent: session, text: "Revised note")
+    book.redact(book.children[session]!.first { $0.text == "First line" }!.id, parent: session)
+    mic.didFinish()
     book.finish()
     book.rename(session, "Meeting")
     precondition(book.active == nil && !book.expanded.contains(session))
     try HistoryDB.open(path.path, key, false)
     book.reload(refreshAll: true)
-    precondition(book.items.last?.preview == "Second line" && book.items.last?.title == "Meeting")
+    precondition(book.items.count == 2 && book.items.first?.preview == "Second line" && book.items.first?.title == "Meeting")
+    let hit = try HistoryDB.call("search", text: "Revised").rows!.first { $0.text == "Revised note" }!
+    precondition(hit.parent == session && hit.kind == "note" && hit.unixMS == paused.unixMS && hit.ms == paused.ms)
+    book.reveal(hit)
+    precondition(book.expanded.contains(session) && book.target == hit.id)
+    precondition(book.children[session]?.filter { $0.kind == "note" }.count == 3)
+    book.redact(hit.id, parent: session)
+    book.edit(hit.id, parent: session, text: "Must stay removed")
+    precondition(book.children[session]!.first { $0.id == hit.id }!.removed)
     book.remove(session)
     precondition(book.items.map(\.text) == ["Independent typed note"])
     book.begin()
@@ -371,6 +402,6 @@ final class Notebook: ObservableObject {
     book.finish()
     book.reveal(first)
     precondition(book.children[long]?.count == 65)
-    print("Start, pause, resume, collapse, rename, preview and independent note passed")
+    print("Pending/paused transcript notes, edits, redaction, stop, reopen, jump and independent note passed")
   }
 }

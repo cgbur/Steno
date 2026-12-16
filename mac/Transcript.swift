@@ -69,6 +69,8 @@ struct Moment: Identifiable {
     let speakers = SpeakerIndex.speakers(rows)
     precondition(speakers.flatMap { $0 }.count == 64)
     precondition(SpeakerIndex.speakers([rows[0].erased]).isEmpty)
+    precondition(rows[0].corrected("Change")?.entry.ms == rows[0].entry.ms)
+    precondition(rows[0].erased.corrected("Change") == nil && rows[39].corrected("Change") == nil)
     precondition(groups.count < 22 && groups.flatMap(\.speech).count == 64)
     precondition(groups.filter(\.showName).count == 4)
     precondition(groups.first { $0.contains(8) }!.speech.count > 0)
@@ -82,16 +84,16 @@ struct TranscriptBlock: View {
   let moment: Moment
   let wide: Bool
   let highlight: UInt64?
+  let edit: (Message) -> Void
   let redact: (Message) -> Void
   var visibility: (UInt64, Bool) -> Void = { _, _ in }
 
   private var text: AttributedString {
     var line = AttributedString()
-    for phrase in moment.speech {
+    for phrase in moment.speech where !phrase.entry.pending {
       if !line.characters.isEmpty { line += AttributedString(" ") }
-      var part = AttributedString(phrase.entry.pending ? "Speech in progress…" : phrase.entry.text)
+      var part = AttributedString(phrase.entry.text)
       if phrase.id == highlight { part.backgroundColor = .accentColor.opacity(0.25) }
-      if phrase.entry.pending { part.foregroundColor = .secondary }
       line += part
     }
     return line
@@ -105,6 +107,7 @@ struct TranscriptBlock: View {
             Section(phrase.date.formatted(date: .abbreviated, time: .standard)) {
               Text(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
               if phrase.canRedact {
+                Button("Edit phrase…") { edit(phrase) }
                 Button("Redact this phrase", role: .destructive) { redact(phrase) }
               }
             }
@@ -112,7 +115,7 @@ struct TranscriptBlock: View {
         } label: {
           Text(clock(first.entry.ms)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-          .help("Phrase times and redaction")
+          .help("Phrase times, edit and redaction")
         VStack(alignment: .leading, spacing: 5) {
           if moment.showName {
             HStack(spacing: 8) {
@@ -121,8 +124,11 @@ struct TranscriptBlock: View {
                 .foregroundStyle(.secondary)
             }.font(.callout)
           }
-          Text(text).font(.system(size: 16)).lineSpacing(4).textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
+          if !text.characters.isEmpty {
+            Text(text).font(.system(size: 16)).lineSpacing(4).textSelection(.enabled)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          if moment.speech.contains(where: { $0.entry.pending }) { PendingMark() }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }
     }
@@ -132,7 +138,7 @@ struct TranscriptBlock: View {
     VStack(spacing: 8) {
       ForEach(moment.notes) { note in
         MessageRow(message: note, wide: false, highlighted: note.id == highlight,
-                   redact: { redact(note) }).card
+                   edit: { edit(note) }, redact: { redact(note) }).card
           .id(note.id)
           .onScrollVisibilityChange(threshold: 0.001) { visibility(note.id, $0) }
       }

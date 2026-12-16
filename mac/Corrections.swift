@@ -1,0 +1,54 @@
+import SwiftUI
+
+struct Correction: Identifiable {
+  let room: Room
+  let message: Message
+  let parent: UInt64?
+  var id: UInt64 { message.id }
+}
+
+extension Message {
+  func corrected(_ text: String) -> Message? {
+    guard canRedact, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    return Message(entry: Entry(id: id, ms: entry.ms, unixMS: entry.unixMS,
+      pending: false, text: text, speech: entry.speech), author: author)
+  }
+}
+
+struct CorrectionSheet: View {
+  let correction: Correction
+  let save: (String) -> Void
+  @Environment(\.dismiss) private var dismiss
+  @ViewState private var text = ""
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Text(correction.message.entry.speech ? "Edit phrase" : "Edit message").font(.title2.bold())
+      TextEditor(text: $text).focused($focused).font(.body).frame(height: 118)
+        .padding(8).background(.background, in: RoundedRectangle(cornerRadius: 8))
+      HStack {
+        Spacer()
+        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Save") { save(text.trimmingCharacters(in: .whitespacesAndNewlines)); dismiss() }
+          .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .keyboardShortcut(.defaultAction)
+      }
+    }.padding(22).frame(width: 450)
+      .onAppear { text = correction.message.entry.text; focused = true }
+  }
+}
+
+struct MessageOptions: View {
+  let edit: () -> Void
+  let remove: () -> Void
+  var standalone = false
+  var body: some View {
+    Menu {
+      Button("Edit…", action: edit)
+      Divider()
+      Button(standalone ? "Delete note…" : "Redact", role: .destructive, action: remove)
+    } label: { Image(systemName: "ellipsis").frame(width: 22, height: 16) }
+      .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Message options")
+  }
+}

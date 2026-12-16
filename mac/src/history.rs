@@ -46,7 +46,7 @@ fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
             .open(path)
             .map_err(|_| invalid())?;
     }
-    let db = Connection::open_with_flags(
+    let mut db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
@@ -63,16 +63,25 @@ fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
         db.execute_batch(SCHEMA)?;
     }
     // Validate before any write on reopen, including files truncated to zero.
-    for (pragma, expected) in [
-        ("PRAGMA application_id", 1398031695),
-        ("PRAGMA user_version", 1),
-    ] {
-        if db.query_row(pragma, [], |r| r.get::<_, i64>(0))? != expected {
-            return Err(invalid());
-        }
+    let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if app != 1398031695 || !matches!(version, 1 | 2) {
+        return Err(invalid());
     }
     db.query_row("SELECT count(*) FROM records WHERE id=0", [], |_| Ok(()))?;
     db.query_row("SELECT count(*) FROM terms WHERE rowid=0", [], |_| Ok(()))?;
+    if version == 1 {
+        // V1 constrains all transcript children to kind='phrase'. Keep its
+        // foreign keys and FTS triggers intact. Never guess ownership of old notes.
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE records ADD COLUMN typed INTEGER NOT NULL DEFAULT 0
+            CHECK(typed=0 OR (typed=1 AND kind='phrase'));
+            PRAGMA user_version=2;",
+        )?;
+        tx.commit()?;
+    }
+    db.prepare("SELECT typed FROM records LIMIT 0")?;
     Ok(db)
 }
 
@@ -93,9 +102,9 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
     let wall = q["unixMS"].as_i64().unwrap_or_default();
     let elapsed = q["ms"].as_i64().unwrap_or_default();
     if op == "page" {
-        let mut stmt = db.prepare("SELECT id,parent,kind,body,wall,elapsed,removed,
+        let mut stmt = db.prepare("SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,
           CASE WHEN kind='session' THEN
-            (SELECT substr(body,1,160) FROM records p WHERE p.parent=r.id AND removed=0 ORDER BY p.id LIMIT 1)
+            (SELECT substr(body,1,160) FROM records p WHERE p.parent=r.id AND removed=0 ORDER BY p.typed,p.elapsed,p.wall,p.id LIMIT 1)
           END FROM records r WHERE parent IS ? AND id<? ORDER BY id DESC LIMIT 51")?;
         let rows = stmt
             .query_map(params![(id > 0).then_some(id), before], record)?
@@ -121,7 +130,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
             SELECT rowid FROM terms WHERE terms MATCH ? ORDER BY rowid DESC LIMIT 160
           ), recent AS (
             SELECT id FROM records WHERE removed=0 AND body<>'' ORDER BY id DESC LIMIT 240
-          ) SELECT id,parent,kind,body,wall,elapsed,removed,NULL FROM records
+          ) SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,NULL FROM records
             WHERE removed=0 AND id IN (SELECT rowid FROM exact UNION SELECT id FROM recent)
             ORDER BY id DESC",
         )?;
@@ -133,12 +142,14 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
 
     let tx = db.transaction()?;
     let changed = match op {
-        "note" | "session" if wall>0 && (op=="session" || !body.is_empty()) =>
+        "note" | "session" if id==0 && wall>0 && (op=="session" || !body.is_empty()) =>
             tx.execute("INSERT INTO records(kind,body,wall) VALUES(?,?,?)",params![op,body,wall])?,
-        "phrase" if !body.is_empty() && wall>0 =>
-            tx.execute("INSERT INTO records(parent,kind,body,wall,elapsed)
-               SELECT id,'phrase',?,?,? FROM records WHERE id=? AND kind='session' AND closed=0",
-               params![body,wall,elapsed,id])?,
+        "phrase" | "note" if id>0 && !body.is_empty() && wall>0 =>
+            tx.execute("INSERT INTO records(parent,kind,body,wall,elapsed,typed)
+               SELECT id,'phrase',?,?,?,? FROM records WHERE id=? AND kind='session' AND closed=0",
+               params![body,wall,elapsed,op=="note",id])?,
+        "edit" if !body.is_empty() => tx.execute(
+            "UPDATE records SET body=? WHERE id=? AND kind<>'session' AND removed=0",params![body,id])?,
         "stop" => tx.execute("UPDATE records SET closed=1,elapsed=max(elapsed,?) WHERE id=? AND kind='session' AND closed=0",params![elapsed,id])?,
         "rename" => tx.execute("UPDATE records SET body=? WHERE id=? AND kind='session'",params![body,id])?,
         "redact" => tx.execute("UPDATE records SET body='',removed=1 WHERE id=? AND kind<>'session' AND removed=0",[id])?,
@@ -193,6 +204,53 @@ pub unsafe extern "C" fn st_history(input: *const c_char) -> *mut c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transcript_note_and_corrections() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("steno-edits-{}.sqlite3", std::process::id()));
+        let key = [94; 32];
+        let mut db = open(&path, &key, true)?;
+        run(&mut db, &json!({"op":"note","text":"loose","unixMS":90}))?;
+        run(&mut db, &json!({"op":"session","unixMS":100}))?;
+        let typed = json!({"op":"note","id":2,"text":"WrongWord","ms":30,"unixMS":130});
+        run(&mut db, &typed)?;
+        run(
+            &mut db,
+            &json!({"op":"phrase","id":2,"text":"Earlier","ms":10,"unixMS":110}),
+        )?;
+        run(&mut db, &json!({"op":"stop","id":2,"ms":40}))?;
+        assert!(run(&mut db, &typed).is_err());
+        let edit = json!({"op":"edit","id":3,"text":"Corrected"});
+        run(&mut db, &edit)?;
+        run(&mut db, &json!({"op":"edit","id":4,"text":"Opening"}))?;
+        drop(db);
+        let mut db = open(&path, &key, false)?;
+        let page = json!({"op":"page"});
+        assert_eq!(run(&mut db, &page)?["rows"][0]["preview"], "Opening");
+        let children = run(&mut db, &json!({"op":"page","id":2}))?;
+        assert_eq!(
+            children["rows"][1],
+            json!({"id":3,"parent":2,"kind":"note","text":"Corrected",
+            "unixMS":130,"ms":30,"removed":false,"preview":null})
+        );
+        let hits = |db: &Connection, word: &str| {
+            db.query_row(
+                "SELECT count(*) FROM terms WHERE terms MATCH ?",
+                [word],
+                |r| r.get::<_, i64>(0),
+            )
+        };
+        assert_eq!(hits(&db, "WrongWord OR Earlier")?, 0);
+        assert_eq!(hits(&db, "Corrected OR Opening")?, 2);
+        run(&mut db, &json!({"op":"redact","id":3}))?;
+        assert!(run(&mut db, &edit).is_err());
+        assert_eq!(hits(&db, "Corrected")?, 0);
+        run(&mut db, &json!({"op":"delete","id":2}))?;
+        assert_eq!(hits(&db, "Opening")?, 0);
+        assert_eq!(run(&mut db, &page)?["rows"][0]["text"], "loose");
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+        Ok(())
+    }
     #[test]
     fn encrypted_reopen_index_and_erasure() -> Result<()> {
         let path = std::env::temp_dir().join(format!(

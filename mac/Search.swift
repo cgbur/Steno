@@ -51,6 +51,13 @@ struct Hit: Identifiable {
   struct Key: Hashable { let room: Room; let id: UInt64 }
   var id: Key { Key(room: room, id: message.id) }
 
+  static func authors(_ rooms: [Room], _ library: [Room: [Message]]) -> [String] {
+    let names = rooms.flatMap { library[$0] ?? [] }.filter {
+      !$0.entry.pending && $0.fixture != .removed && $0.fixture != .join
+    }.map(\.author)
+    return Set(names).sorted()
+  }
+
   static func find(_ query: String, rooms: [Room], library: [Room: [Message]],
                    person: String = "Everyone", media: Media = .any) -> [Hit] {
     rooms.flatMap { room in
@@ -79,6 +86,16 @@ struct Hit: Identifiable {
     precondition(find("camping", rooms: [.night], library: data).isEmpty)
     precondition(find("camping", rooms: Room.all, library: data).first?.room.day == 4)
     let dm = Room.list(.maya)[0]
+    let group = Room.list(.night)[0]
+    precondition(group.isThread && !group.isDM && Room.night.home == group)
+    precondition(authors([dm], data) == ["Maya", "You"])
+    precondition(authors([group], data) == ["Leo", "Maya", "Nora", "You"])
+    for name in authors(Room.all, data) {
+      let matches = find("", rooms: Room.all, library: data, person: name)
+      precondition(!matches.isEmpty && matches.allSatisfy { $0.message.author == name })
+    }
+    precondition(find("carriage", rooms: [group], library: data, person: "Maya").first?.message.display == "Maya Chen")
+    precondition(find("lighthouse", rooms: Room.all, library: data).first?.room == dm)
     let simulated = Room(destination: .maya, day: nil, simulatedAt: Date())
     precondition(dm.isDM && !simulated.isDM && simulated.home == dm)
     precondition(!simulated.simulation().contains { $0.entry.text.contains("lighthouse") })
@@ -99,7 +116,6 @@ struct SearchPane: View {
   let room: Room
   let select: (Room) -> Void
   let library: [Room: [Message]]
-  let canSwitch: Bool
   let notes: Notebook
   let reveal: (Record) -> Void
   let jump: (Hit) -> Void
@@ -120,9 +136,7 @@ struct SearchPane: View {
   }
 
   @ViewBuilder func conversations(_ items: [Destination]) -> some View {
-    if !canSwitch {
-      Text("Stop the microphone or end the simulation to switch.").padding()
-    } else if items.isEmpty {
+    if items.isEmpty {
       Text("No matching conversations").foregroundStyle(.secondary).padding()
     } else {
       ScrollViewReader { reader in
@@ -153,13 +167,13 @@ struct SearchPane: View {
   }
 
   func choose(_ hit: Hit) {
-    if room == .solo {
+    if hit.room == .solo {
       if let record = records.first(where: { $0.id == hit.message.id }) { reveal(record) }
     } else { jump(hit) }
   }
 
   func lookup() {
-    guard room == .solo, panel == .search, notes.ready else { return }
+    guard room == .solo, !all, panel == .search, notes.ready else { records = []; return }
     do {
       records = try HistoryDB.call("search", text: query).rows ?? []
       searchError = false
@@ -168,9 +182,11 @@ struct SearchPane: View {
 
   var body: some View {
     let switching = panel == .switcher
-    let rooms = all && canSwitch ? [room] + library.keys.filter { $0 != room }.sorted { $0.name + $0.label < $1.name + $1.label } : [room]
-    let hits = switching ? [] : Hit.find(query, rooms: room == .solo ? [.solo] : rooms,
-      library: room == .solo ? [.solo: records.map(\.message)] : library, person: person, media: media)
+    let rooms = all ? library.keys.filter { $0 != .solo }.sorted { $0.name + $0.label < $1.name + $1.label } : [room]
+    let personal = room == .solo && !all
+    let source = personal ? [.solo: records.map(\.message)] : library
+    let people = personal ? ["You"] : Hit.authors(rooms, source)
+    let hits = switching ? [] : Hit.find(query, rooms: rooms, library: source, person: person, media: media)
     let items = destinations
     let count = max(1, switching ? items.count : hits.count)
     return VStack(alignment: .leading, spacing: 12) {
@@ -181,7 +197,7 @@ struct SearchPane: View {
           .onKeyPress(.downArrow) { index = (index + 1) % count; return .handled }
           .onKeyPress(.upArrow) { index = (index + count - 1) % count; return .handled }
           .onSubmit {
-            if switching && canSwitch && items.indices.contains(index) {
+            if switching && items.indices.contains(index) {
               select(Room.list(items[index])[0])
               close()
             } else if hits.indices.contains(index) { choose(hits[index]) }
@@ -201,22 +217,26 @@ struct SearchPane: View {
       if switching {
         conversations(items)
       } else {
-      if room != .solo {
-      Picker("Scope", selection: $all) {
-        Text("Here").tag(false)
-        Text("All conversations").tag(true)
-      }.labelsHidden().pickerStyle(.segmented).disabled(!canSwitch)
-      } else { Text(searchError ? "History search unavailable" : "My Notes · Local results").foregroundStyle(.secondary) }
       HStack {
-        if room != .solo {
-        Picker("People", selection: $person) {
-          ForEach(["Everyone", "You", "Maya", "Leo", "Nora"], id: \.self) { Text($0) }
-        }.labelsHidden().frame(width: 115)
-        }
+        Picker("Scope", selection: $all) {
+          Text(room == .solo ? "My Notes" : "Here").tag(false)
+          Text("All demo conversations").tag(true)
+        }.pickerStyle(.segmented)
+        Button("Reset") { all = false; person = "Everyone"; media = .any; focused = true }
+          .disabled(!all && person == "Everyone" && media == .any)
+      }
+      HStack(spacing: 16) {
+        Picker("From", selection: $person) {
+          Text("Everyone").tag("Everyone")
+          ForEach(people, id: \.self) { author in
+            Text(Destination(rawValue: author)?.display ?? author).tag(author)
+          }
+        }.frame(width: 196)
         Picker("Type", selection: $media) {
           ForEach(Media.allCases, id: \.self) { Text($0.rawValue) }
-        }.labelsHidden().pickerStyle(.segmented)
+        }.pickerStyle(.segmented)
       }
+      if personal && searchError { Text("History search unavailable").foregroundStyle(.secondary) }
       Text("\(hits.count) \(hits.count == 1 ? "result" : "results") · ↑ ↓ Navigate · ↩ Jump").font(.caption).foregroundStyle(.secondary)
       Divider()
       ScrollViewReader { reader in
@@ -227,9 +247,9 @@ struct SearchPane: View {
               Button { choose(hit) } label: {
                 VStack(alignment: .leading, spacing: 6) {
                   HStack {
-                    Text(hit.room.name + " · " + hit.room.label).fontWeight(.medium)
+                    Text(hit.room.name + " · " + hit.room.label + (hit.room == .solo ? "" : " · Demo")).fontWeight(.medium)
                     Spacer()
-                    if hit.room.isDM || hit.room == .solo {
+                    if hit.room.isThread || hit.room == .solo {
                       Text(hit.message.date, format: .dateTime.month().day().hour().minute())
                     } else { Text(clock(hit.message.entry.ms)).monospacedDigit() }
                   }.font(.caption).foregroundStyle(.secondary)
@@ -256,7 +276,7 @@ struct SearchPane: View {
       .onChange(of: query) { _, _ in index = 0; lookup() }
       .onChange(of: notes.revision) { _, _ in lookup() }
       .onAppear { lookup(); DispatchQueue.main.async { focused = true } }
-      .onChange(of: all) { _, _ in focused = true }
+      .onChange(of: all) { _, _ in person = "Everyone"; focused = true; lookup() }
       .onChange(of: person) { _, _ in focused = true }
       .onChange(of: media) { _, _ in focused = true }
   }

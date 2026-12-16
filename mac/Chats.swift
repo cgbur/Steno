@@ -36,6 +36,7 @@ struct Avatar: View {
 }
 
 extension Room {
+  var isThread: Bool { self != .solo && day == nil && simulatedAt == nil }
   var isDM: Bool { destination.isPerson && day == nil && simulatedAt == nil }
   var home: Room { Room.list(destination)[0] }
 
@@ -63,6 +64,24 @@ extension Room {
         (5892, true, "Yes, in the last carriage.\nWe can lock them up together."),
         (1450, false, "I found both locks. Remind me to give yours back."),
         (34, true, "I’ve got the keys in my bag.")]
+    case .group, .night:
+      let hiking = target == .group
+      let thread: [(Int, String, String)] = hiking ? [
+        (2010, "Nora", "Saturday still works for me. Is the trailhead parking lot open?"),
+        (1990, "Maya", "Yes, but it fills up before nine. Let’s ride together."),
+        (220, "You", "I can drive. There’s room for two more and the day packs."),
+        (202, "Leo", "Count me in. I’ll bring the paper map."),
+        (48, "Nora", "I’ll take the other seat. Shall we meet at the bakery?")] : [
+        (1820, "Maya", "I just booked the sleeper. We’re all in the same carriage."),
+        (1780, "You", "Perfect. I’ll bring a deck of cards."),
+        (164, "Nora", "Which entrance are we using tonight?"),
+        (150, "Leo", "North entrance by the ticket office. The timetable is in the station meetup transcript."),
+        (38, "Maya", "I’ll be there a few minutes early with coffee.")]
+      return thread.enumerated().map { i, line in
+        Message(entry: Entry(id: UInt64(i + 1), ms: 0,
+          unixMS: UInt64(now.addingTimeInterval(-Double(line.0) * 60).timeIntervalSince1970 * 1000),
+          pending: false, text: line.2, speech: false), author: line.1)
+      }
     default: return []
     }
     return lines.enumerated().map { index, line in
@@ -96,6 +115,7 @@ extension Message {
 struct DirectRow: View {
   let message: Message
   let highlighted: Bool
+  let edit: () -> Void
   let redact: () -> Void
   var body: some View {
     let mine = message.author == "You"
@@ -107,8 +127,7 @@ struct DirectRow: View {
           Text(message.date, style: .time).foregroundStyle(.secondary)
             .help(message.date.formatted(date: .long, time: .standard))
           if message.canRedact {
-            Button(action: redact) { Image(systemName: "eraser") }
-              .buttonStyle(.plain).foregroundStyle(.secondary).help("Redact message")
+            MessageOptions(edit: edit, remove: redact)
           }
         }.font(.callout)
         if message.fixture == .removed {

@@ -10,7 +10,6 @@ struct Room: Hashable {
   static func list(_ target: Destination) -> [Room] {
     if target == .solo { return [.solo] }
     let sessions = [0, 4].map { Room(destination: target, day: $0) }
-    if target == .night || target == .group { return sessions }
     return [Room(destination: target, day: nil)] + sessions
   }
 
@@ -18,10 +17,10 @@ struct Room: Hashable {
   var name: String { destination.display }
   var label: String {
     if let simulatedAt { return simulatedAt.formatted(date: .abbreviated, time: .standard) }
-    guard let day else { return self == .solo ? "Local history" : "Private DM" }
+    guard let day else { return self == .solo ? "Local history" : isDM ? "Private DM" : "Group chat" }
     let date = Calendar.current.date(byAdding: .day, value: -day, to: Library.today)!
     let end = date.formatted(.dateTime.month().day())
-    if self == .night {
+    if day == 0 && !destination.isPerson {
       let start = date.addingTimeInterval(-35).formatted(.dateTime.month().day())
       return start + " – " + end
     }
@@ -94,7 +93,10 @@ enum Library {
 
 struct Sidebar: View {
   let room: Room
-  let enabled: Bool
+  @ObservedObject var mic: Microphone
+  let hasTranscript: Bool
+  let stop: () -> Void
+  let storageFailed: Bool
   let select: (Room) -> Void
   @Binding var panel: Panel?
 
@@ -106,7 +108,7 @@ struct Sidebar: View {
         Spacer()
         Text(key).foregroundStyle(.secondary).font(.callout)
       }.padding(.horizontal, 9).frame(height: 31).contentShape(Rectangle())
-    }.buttonStyle(.plain).disabled(target == .switcher && !enabled)
+    }.buttonStyle(.plain)
   }
 
   func heading(_ text: String) -> some View {
@@ -125,6 +127,13 @@ struct Sidebar: View {
         }
         VStack(alignment: .leading, spacing: 2) {
           Text(target.name).fontWeight(selected ? .semibold : .medium)
+          if target == .solo && (hasTranscript || mic.active || mic.finishing || !mic.problem.isEmpty || storageFailed) {
+            let error = !mic.problem.isEmpty || storageFailed
+            let status = error ? "Check capture" : mic.finishing ? "Finishing" : mic.active ? (hasTranscript ? "Mic on" : "Starting") : "Paused"
+            Label(status, systemImage: error ? "exclamationmark.triangle" : mic.active ? "mic.fill" : "mic.slash")
+              .font(.caption.weight(.medium)).foregroundStyle(error ? Color.orange : mic.active ? Color.red : Color.secondary)
+              .help(error ? "Open My Notes for details" : mic.status)
+          }
           if target.destination.isPerson {
             Text(target.destination.handle).font(.caption).foregroundStyle(.secondary)
           }
@@ -132,7 +141,7 @@ struct Sidebar: View {
         Spacer()
       }.padding(.horizontal, 8).padding(.vertical, 6).contentShape(Rectangle())
         .background(selected ? Color.accentColor.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
-    }.buttonStyle(.plain).disabled(!enabled)
+    }.buttonStyle(.plain)
   }
 
   var body: some View {
@@ -148,13 +157,20 @@ struct Sidebar: View {
       shortcut("Conversations", "⌘K", "arrow.left.arrow.right", .switcher)
       shortcut("Commands", "⇧⌘P", "command", .commands)
       Divider().padding(.vertical, 8)
-      item(.solo)
+      HStack(spacing: 4) {
+        item(.solo)
+        if room != .solo && (mic.active || hasTranscript) {
+          Button(action: stop) { Image(systemName: "stop.circle").font(.title3) }
+            .buttonStyle(.plain).disabled(mic.finishing).help("Stop My Notes transcript")
+            .accessibilityLabel("Stop My Notes transcript")
+        }
+      }
       ScrollView {
         VStack(alignment: .leading, spacing: 2) {
           heading("People · Demo")
           ForEach([Destination.maya, .leo, .nora], id: \.self) { item(Room.list($0)[0]) }
           heading("Groups · Demo")
-          item(.night)
+          item(Room.list(.night)[0])
           item(Room.list(.group)[0])
         }
       }

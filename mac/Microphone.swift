@@ -160,7 +160,16 @@ final class Microphone: ObservableObject {
     return selection.isEmpty ? "No input available" : savedName + " · Disconnected"
   }
 
+  #if STENO_UI_CHECK
+  func refreshInputs() {}
+  func simulateInput() {
+    current = MicInput(id: "fixture", name: "Simulated input")
+    active = true
+    started()
+  }
+  #else
   func refreshInputs() { inputs = .read() }
+  #endif
 
   func select(_ id: String) {
     guard !active && !finishing else { return }

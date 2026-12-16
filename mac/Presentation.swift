@@ -89,6 +89,8 @@ struct MessageRow: View {
   let message: Message
   let wide: Bool
   let highlighted: Bool
+  var edit: (() -> Void)? = nil
+  var delete: (() -> Void)? = nil
   let redact: (() -> Void)?
   private var row: Entry { message.entry }
   private var notice: Bool { message.fixture == .join || message.fixture == .removed }
@@ -111,13 +113,12 @@ struct MessageRow: View {
         Text(message.date, format: .dateTime.month().day().hour().minute())
           .help(message.date.formatted(date: .long, time: .standard))
           .foregroundStyle(.secondary)
-        if message.canRedact, let redact {
-          Button(action: redact) { Image(systemName: "eraser") }
-            .buttonStyle(.plain).foregroundStyle(.secondary).help("Redact message")
+        if message.canRedact, let edit, let remove = delete ?? redact {
+          MessageOptions(edit: edit, remove: remove, standalone: delete != nil)
         }
       }.font(.callout)
       if row.pending {
-        Text("Speech in progress…").italic().foregroundStyle(.secondary)
+        PendingMark()
       } else if notice {
         Text(row.text).italic().foregroundStyle(.secondary)
       } else if message.fixture == .timetable {

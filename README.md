@@ -15,15 +15,15 @@ open target/Steno.app
 
 The first build needs internet access to fetch locked Rust crates, a pinned [Handy transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) checkout and roughly 505 MiB of checksum-verified GGUF weights. The build copies Cohere Transcribe 2.0 Nano Q8_0 and Silero VAD 6.2 F32 into the ad hoc signed bundle. Git ignores the local models/ and target/ directories.
 
-For a separate installation alongside an older build, run `./build.sh --notes` and open `target/StenoNotes.app`. Each bundle identifier has independent preferences, history and key. Add `--args --demo` to the open command to start in the fictional library.
+For a separate installation alongside an older build, run `./build.sh --flow` and open `target/StenoFlow.app`. Each bundle identifier has independent preferences, history and key. Add `--args --demo` to the open command to start in the fictional library.
 
 ## Try it
 
-1. In **My Notes**, type a note and press Return. **Start** requests microphone permission. Wait for Listening, speak a sentence and pause. Keep typing while speech is in progress. One final phrase replaces each placeholder after processing.
-2. **Pause** drains captured audio. **Resume** continues the same transcript. **Stop** finishes decoding and collapses it. Expand to see duration and open Speaker activity to jump by phrase start time, use the ellipsis to rename or delete, or open a paragraph timestamp to redact one phrase. Independent notes survive transcript deletion. Use **Focus** to hide the transcript without stopping capture. Stop before quitting to finish pending speech.
+1. In **My Notes**, type a note and press Return. **Start** requests microphone permission. Wait for Mic on, speak a sentence and pause. Keep typing while speech is in progress. One final phrase replaces each placeholder after processing.
+2. **Pause** drains captured audio. **Resume** continues the same transcript. **Stop** finishes decoding and collapses it. Expand to see duration and open Speaker activity to jump by phrase start time, use the ellipsis to rename or delete, or open a paragraph timestamp to edit or redact one phrase. Notes submitted in My Notes during recording or pause belong to that transcript. Standalone notes survive transcript deletion. Use **Focus** to hide the transcript without stopping capture. Stop before quitting to finish pending speech.
 3. Choose the input beside Start or in Settings (⌘,). System Default follows macOS. A selected device must be present. If it disconnects, reconnect it or explicitly choose another input and retry. Check System Settings → Privacy & Security → Microphone and Sound → Input. Rebuilding an ad hoc signed app can trigger permission prompts.
 4. **⌘K** finds conversations and **⌘F** searches content. Tab switches categories with the same query. Use arrows and Return to jump, Escape to dismiss. **⇧⌘P** opens commands. Slash outside a field opens search. In a composer try `/search`.
-5. Open Night train and search for `tmtbl` or `timxtablx`. Pick a person to see a private demo thread. Try Session History or Start Session, simulate joining, then end the simulation. Nothing is sent or recorded. Switch back to My Notes to continue. Demo changes disappear on quit.
+5. Open Night train and search for `tmtbl` or `timxtablx`. Pick a person to see a private demo thread. Try Session History or Start Session, simulate joining, then end the simulation. Demos never send messages or start recording. You can switch while My Notes records. Its sidebar indicator and Stop control stay visible and demo text stays separate. Switch back to My Notes to continue. Demo changes disappear on quit.
 
 ## Local checks
 
@@ -32,10 +32,11 @@ cargo test --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 target/Steno.app/Contents/MacOS/Steno --check
 ./test-audio.sh
+./test-ui.sh
 codesign --verify --deep --strict target/Steno.app
 ```
 
-The Rust tests cover SQLCipher, FTS5, wrong keys, redaction, ordering and a loopback status exchange. The app check uses temporary databases and tests history, presentation, search and input selection. To exercise Keychain with a disposable random item, run the executable with `--check-keychain`.
+The UI check mounts a separate native view, exercises its actions with simulated microphone events and a temporary database, then saves synthetic screenshots in `target/ui/`. It requires a graphical login. The Rust tests cover SQLCipher, FTS5, wrong keys, redaction, ordering and a loopback status exchange. The app check uses temporary databases and tests history, presentation, search and input selection. To exercise Keychain with a disposable random item, run the executable with `--check-keychain`.
 
 The audio script uses installed macOS Samantha and Eddy (English US) voices and afconvert. It writes synthetic fixtures under target/ and checks exact phrases, silence, pause splitting, final flush, format changes and delayed decoding with interleaved typing. Pass a variant path as the first argument to test that bundle. Voice labels identify fixtures. Steno does no speaker recognition. Real permission prompts, physical device changes, noisy rooms and extended live capture need hands-on testing.
 

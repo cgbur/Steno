@@ -10,6 +10,7 @@ case "${1:-}" in
   --review) variant=Review ;;
   --showcase) variant=Showcase ;;
   --stream) variant=Stream ;;
+  --flow) variant=Flow ;;
   --notes) variant=Notes ;;
   *) echo "Unknown build variant: $1" >&2; exit 1 ;;
 esac
