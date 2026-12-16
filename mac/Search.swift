@@ -67,6 +67,8 @@ struct Hit: Identifiable {
 
   static func check() {
     let data = Dictionary(uniqueKeysWithValues: Room.all.map { ($0, Library.seed($0)) })
+    precondition(data[.night]!.filter(\.canRedact).map(\.id) == [18])
+    precondition(Room.night.label.contains(" – "))
     for query in ["timet", "tmtbl", "timetablx", "timxtablx"] {
       precondition(find(query, rooms: [.night], library: data).first?.message.id == 6)
     }
@@ -139,13 +141,19 @@ struct SearchPane: View {
                 }.padding(11).frame(maxWidth: .infinity, alignment: .leading)
                   .background(i == index ? Color.accentColor.opacity(0.14) : .clear,
                     in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
-              }.buttonStyle(.plain).focusable(false).id(i)
+              }.buttonStyle(.plain).focusable(false).id(hit.id)
+                .accessibilityAddTraits(i == index ? .isSelected : [])
             }
           }
-        }.onChange(of: index) { _, i in reader.scrollTo(i) }
-          .onChange(of: hits.map(\.id)) { _, _ in index = 0; reader.scrollTo(0) }
+        }.onChange(of: index) { _, i in
+          if hits.indices.contains(i) { reader.scrollTo(hits[i].id) }
+        }.onChange(of: hits.map(\.id)) { _, ids in
+          index = 0
+          if let first = ids.first { reader.scrollTo(first, anchor: .top) }
+        }
       }
-    }.padding(20).frame(width: 400).background(.regularMaterial)
+    }.padding(20).frame(width: 400).background(Color(nsColor: .windowBackgroundColor))
+      .shadow(color: .black.opacity(0.10), radius: 12, x: -4)
       .onAppear { DispatchQueue.main.async { focused = true } }
       .onChange(of: all) { _, _ in focused = true }
       .onChange(of: person) { _, _ in focused = true }

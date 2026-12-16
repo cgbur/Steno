@@ -46,6 +46,9 @@ struct Message: Identifiable {
   enum Fixture { case join, removed, timetable }
   var fixture: Fixture? = nil
   var id: UInt64 { entry.id }
+  var canRedact: Bool {
+    author == "You" && !entry.pending && fixture != .join && fixture != .removed
+  }
   var date: Date { Date(timeIntervalSince1970: Double(entry.unixMS) / 1000) }
 
   static func examples(_ destination: Destination = .night, now: Date = Date()) -> [Message] {
@@ -81,7 +84,7 @@ struct Message: Identifiable {
     return [
       item(2, "Maya", true, "Let’s take the first train and meet by the ticket office."),
       item(6, "Leo", false, "Here’s the timetable. https://example.com/trains", .timetable),
-      item(18, "Maya", false, "I’ll bring the tickets."),
+      item(18, "You", false, "I’ll bring the tickets."),
       item(37, "Nora", false, "Joined the session · Earlier messages are hidden from Nora", .join),
       item(41, "Nora", true, "What time should I be there?"),
       item(47, "Leo", false, "Message redacted", .removed),
@@ -116,7 +119,7 @@ struct MessageRow: View {
         Text(message.date, format: .dateTime.month().day().hour().minute())
           .help(message.date.formatted(date: .long, time: .standard))
           .foregroundStyle(.secondary)
-        if !row.pending && !notice {
+        if message.canRedact {
           Button(action: redact) { Image(systemName: "eraser") }
             .buttonStyle(.plain).foregroundStyle(.secondary).help("Redact message")
         }
@@ -148,8 +151,16 @@ struct MessageRow: View {
 
   var body: some View {
     if wide && notice {
-      HStack { elapsed; card }.frame(maxWidth: 540)
-        .frame(maxWidth: .infinity)
+      VStack(spacing: 5) {
+        HStack(spacing: 8) {
+          Label(message.author, systemImage: "info.circle")
+            .frame(maxWidth: .infinity, alignment: .trailing)
+          Text(clock(row.ms)).monospacedDigit().frame(width: 72)
+          Text(message.date, format: .dateTime.month().day().hour().minute())
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }.font(.caption)
+        Text(row.text).italic()
+      }.foregroundStyle(.secondary).padding(.vertical, 8)
     } else {
       HStack(alignment: .top, spacing: 8) {
         if wide {

@@ -185,6 +185,7 @@ struct SessionView: View {
           Color.clear.frame(height: 0).id("top")
           ForEach(messages) { message in
             MessageRow(message: message, wide: wide, highlighted: highlight == message.id) {
+              guard message.canRedact else { return }
               if demo {
                 conversations[room, default: []].removeAll { $0.id == message.id }
               } else {
@@ -269,7 +270,7 @@ struct SessionView: View {
       timeline(wide: wide)
       if demo {
         Divider()
-        Text("Fictional examples · Your solo session stays in memory.")
+        Text("Fictional demo · Only your own messages can be redacted.")
           .font(.callout).foregroundStyle(.secondary).padding(.vertical, 14)
       } else {
         if !ended { composer.disabled(ending) }

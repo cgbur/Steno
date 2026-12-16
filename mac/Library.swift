@@ -18,7 +18,12 @@ struct Room: Hashable {
   var label: String {
     guard let day else { return self == .solo ? "This session" : "Private DM" }
     let date = Calendar.current.date(byAdding: .day, value: -day, to: Library.today)!
-    return date.formatted(.dateTime.month().day())
+    let end = date.formatted(.dateTime.month().day())
+    if self == .night {
+      let start = date.addingTimeInterval(-35).formatted(.dateTime.month().day())
+      return start + " – " + end
+    }
+    return end
   }
 
   var title: String {
