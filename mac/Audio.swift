@@ -104,7 +104,9 @@ struct Phrases {
       }
       cursor += 32
       index += 512
-      if quiet >= 18 || (samples.count >= 128000 && quiet >= 6) || samples.count >= 240000 { try flush() }
+      if quiet >= 18 || (samples.count >= 128000 && quiet >= 6) || samples.count >= 240000 {
+        do { try flush() } catch { pending.removeAll(); throw error }
+      }
     }
     pending.removeFirst(index)
   }
@@ -134,6 +136,7 @@ final class AudioPipeline {
   private var phrases: Phrases
 
   init(_ format: AVAudioFormat, decoder: DecoderSession,
+       inference: PhraseQueue? = nil,
        activity: @escaping (Activity, UInt64) -> Void = { _, _ in },
        result: @escaping (String, UInt64) -> Void) throws {
     guard let converter = AVAudioConverter(from: format, to: mono) else {
@@ -142,8 +145,9 @@ final class AudioPipeline {
     source = format
     self.converter = converter
     phrases = Phrases(score: try VoiceDetector().probability, activity: activity) { samples, ms in
-      let text = try decoder.decode(samples)
-      if !text.isEmpty { result(text, ms) }
+      let decode = { result(try decoder.decode(samples), ms) }
+      if let inference { try inference.submit(samples, work: decode) }
+      else { try decode() }
     }
   }
 

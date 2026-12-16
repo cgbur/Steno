@@ -5,7 +5,11 @@ import AVFoundation
 private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
   private let deviceQueue = DispatchQueue(label: "steno.device", qos: .userInitiated)
   private let delivery = DispatchQueue(label: "steno.delivery", qos: .userInitiated)
-  private let capacity = DispatchSemaphore(value: 256)
+  private let capacity = AudioBudget(seconds: 6, bytes: 24 * 1024 * 1024)
+  private var gap = false
+  private lazy var inference = PhraseQueue { [weak self] message in
+    DispatchQueue.main.async { self?.owner?.stop(message) }
+  }
   private let stateLock = NSLock()
   private var closing = false
   private var lastAudio = ProcessInfo.processInfo.systemUptime
@@ -73,21 +77,23 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
 
   func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                      from connection: AVCaptureConnection) {
-    guard capacity.wait(timeout: .now()) == .success else {
-      DispatchQueue.main.async { self.owner?.stop("Audio processing fell behind. Please restart the mic.") }
-      return
-    }
+    guard !gap else { return }
     stateLock.withLock { lastAudio = ProcessInfo.processInfo.systemUptime }
     let received = st_ms()
-    // Do not hold the device's buffer pool hostage during decoding.
     do {
       let buffer = try microphonePCM(sample)
+      let duration = Double(buffer.frameLength) / buffer.format.sampleRate
+      let size = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        .reduce(1024) { $0 + Int($1.mDataByteSize) }
+      guard capacity.reserve(duration: duration, size: size) else {
+        throw AudioFailure("Audio input overrun. Capture stopped at a gap. Please repeat the last phrase.")
+      }
       worker.async { [self] in
-        defer { capacity.signal() }
+        defer { capacity.release(duration: duration, size: size) }
         process(buffer, received)
       }
     } catch {
-      capacity.signal()
+      gap = true
       DispatchQueue.main.async { self.owner?.stop(error.localizedDescription) }
     }
   }
@@ -99,13 +105,16 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
       if pipeline == nil, let decoder {
         let base = received
         origin = base - min(base, UInt64(1000 * Double(buffer.frameLength) / format.sampleRate))
-        pipeline = try AudioPipeline(format, decoder: decoder, activity: { [weak self] state, ms in
+        pipeline = try AudioPipeline(format, decoder: decoder, inference: inference, activity: { [weak self] state, ms in
           DispatchQueue.main.async {
             guard let self else { return }
             self.owner?.update(state, self.origin + ms)
           }
-        }) { [weak self] text, _ in
-          DispatchQueue.main.async { self?.owner?.commit(text) }
+        }) { [weak self] text, ms in
+          DispatchQueue.main.async {
+            guard let self else { return }
+            self.owner?.commit(text, self.origin + ms)
+          }
         }
       }
       try pipeline?.push(buffer)
@@ -122,12 +131,13 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
       session.stopRunning()
       delivery.sync {}
       worker.async { [self] in
-        do {
-          try pipeline?.finish()
-          DispatchQueue.main.async { done(nil) }
-        } catch {
-          DispatchQueue.main.async { done(error.localizedDescription) }
-        }
+        let message: String?
+        do { try pipeline?.finish(); message = nil }
+        catch { message = error.localizedDescription }
+        inference.drain()
+        NSLog("Steno audio peak ms: input %ld, decoder %ld, format changes %ld, gap %d",
+              capacity.highWaterMS, inference.budget.highWaterMS, pipeline?.formatChanges ?? 0, gap || failed ? 1 : 0)
+        DispatchQueue.main.async { done(message) }
       }
     }
   }
@@ -162,7 +172,9 @@ final class Microphone: ObservableObject {
 
   private var token = UUID()
   private var capture: Capture?
-  private var pending: UInt64 = 0
+  private var pending: [UInt64: UInt64] = [:]
+  private var decoding: Set<UInt64> = []
+  var finalized: (String, UInt64) -> Void = { _, _ in }
   private var completion: (() -> Void)?
   var changed: () -> Void = {}
 
@@ -201,30 +213,42 @@ final class Microphone: ObservableObject {
   }
 
   fileprivate func started() {
-    if active && pending == 0 { status = Activity.listening.rawValue }
+    if active && pending.isEmpty { status = Activity.listening.rawValue }
   }
 
   func update(_ state: Activity, _ ms: UInt64) {
-    if active { status = state.rawValue }
-    if state == .speech {
-      pending = st_begin(ms)
+    switch state {
+    case .speech:
+      pending[ms] = st_begin(ms)
       changed()
-    } else if state == .listening && pending != 0 {
-      commit("")
+    case .processing:
+      decoding.insert(ms)
+    case .listening:
+      if !decoding.contains(ms) { commit("", ms) }
     }
+    updateStatus()
   }
 
-  func commit(_ text: String) {
-    guard pending != 0 else { return }
-    st_finish(pending, text)
-    pending = 0
+  private func updateStatus() {
+    guard active else { return }
+    if pending.count > decoding.count { status = Activity.speech.rawValue }
+    else if !decoding.isEmpty { status = "Listening · Transcribing \(decoding.count)" }
+    else { status = Activity.listening.rawValue }
+  }
+
+  func commit(_ text: String, _ ms: UInt64) {
+    guard let id = pending.removeValue(forKey: ms) else { return }
+    decoding.remove(ms)
+    st_finish(id, text)
+    if !text.isEmpty { finalized(text, ms) }
+    updateStatus()
     changed()
   }
 
   func stop(_ message: String = "", then: (() -> Void)? = nil) {
     if let then { completion = then }
-    guard !finishing else { return }
     if !message.isEmpty { problem = message }
+    guard !finishing else { return }
     token = UUID()
     active = false
     guard let capture else { complete(nil); return }
@@ -235,7 +259,7 @@ final class Microphone: ObservableObject {
 
   private func complete(_ error: String?) {
     if let error { problem = error }
-    commit("")
+    for ms in Array(pending.keys) { commit("", ms) }
     capture?.owner = nil
     capture = nil
     current = nil

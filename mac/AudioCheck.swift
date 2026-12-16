@@ -2,6 +2,10 @@ import AVFoundation
 
 func checkAudio(_ paths: [String]) throws {
   precondition(paths.count == 2 || paths.count == 3)
+  let budget = AudioBudget(seconds: 6, bytes: 24 * 1024 * 1024)
+  for _ in 0..<3000 { precondition(budget.reserve(duration: 64.0 / 48000, size: 1536)) }
+  precondition(!budget.reserve(duration: 3, size: 1))
+  precondition(!budget.reserve(duration: 0.1, size: 24 * 1024 * 1024))
   // Force continuous speech independently of Silero to exercise the hard cap.
   var lengths: [Int] = []
   var continuous = Phrases(score: { _ in 1 }, activity: { _, _ in }) { pcm, _ in
@@ -18,18 +22,26 @@ func checkAudio(_ paths: [String]) throws {
   var start = Date()
   let mic = Microphone()
   let origin = st_ms()
-  let stream = try AudioPipeline(format, decoder: decoder, activity: { state, offset in
+  let stress = format.sampleRate == 48000
+  let queue = PhraseQueue { error in fatalError(error) }
+  let gate = DispatchSemaphore(value: 0)
+  var completed: [(String, UInt64)] = []
+  if stress {
+    try queue.submit([0]) { precondition(gate.wait(timeout: .now() + 30) == .success) }
+  }
+  let stream = try AudioPipeline(format, decoder: decoder, inference: stress ? queue : nil, activity: { state, offset in
     mic.update(state, origin + offset)
     if state == .speech {
       precondition(Entry.read().last?.pending == true)
-      if results.isEmpty { st_add("Typed while speaking", false, 0) }
+      if Entry.read().count == 1 { st_add("Typed while speaking", false, 0) }
     }
     if state == .processing { start = Date() }
   }) { text, offset in
+    if stress { completed.append((text, offset)); return }
     let label = results.isEmpty ? "Maya (Samantha)" : "Leo (Eddy)"
     print("Synthetic \(label), onset \(offset) ms, decode \(Int(-start.timeIntervalSinceNow * 1000)) ms: \(text)")
     results.append(text.lowercased())
-    mic.commit(text)
+    mic.commit(text, origin + offset)
   }
   func replay(_ buffer: AVAudioPCMBuffer) throws {
     let format = buffer.format
@@ -51,7 +63,7 @@ func checkAudio(_ paths: [String]) throws {
   func read(_ file: AVAudioFile, until end: AVAudioFramePosition) throws {
     while file.framePosition < end {
       let format = file.processingFormat
-      let capacity = AVAudioFrameCount(min(1024, end - file.framePosition))
+      let capacity = AVAudioFrameCount(min(stress ? 64 : 1024, end - file.framePosition))
       let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity)!
       try file.read(into: buffer)
       precondition(buffer.frameLength > 0)
@@ -73,11 +85,22 @@ func checkAudio(_ paths: [String]) throws {
     }
     if index == 0 {
       try replay(silence)
-      precondition(results.count == 1)
+      precondition(results.count == (stress ? 0 : 1))
     }
   }
-  precondition(results.count == 1)
+  precondition(results.count == (stress ? 0 : 1))
   try stream.finish()
+  if stress {
+    precondition(Entry.read().filter(\.pending).count == 2)
+    gate.signal()
+    queue.drain()
+    for (text, offset) in completed {
+      results.append(text.lowercased())
+      mic.commit(text, origin + offset)
+    }
+    precondition(completed.count == 2 && completed[0].1 < completed[1].1)
+    print("64-frame delayed decode, two pending, interleaving, drain passed. Peak ms:", queue.budget.highWaterMS)
+  }
   precondition(results == ["the quick brown fox jumps over the lazy dog.", "the train leaves tomorrow morning."])
   let rows = Entry.read()
   precondition(rows.map(\.speech) == [true, false, true] && !rows.contains(where: \.pending))

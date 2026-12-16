@@ -3,25 +3,27 @@ set -eu
 cd "$(dirname "$0")"
 ./native.sh
 cargo build --locked
-bundle=target/Steno.app
-if [ "${1:-}" = --preview ]; then bundle=target/StenoPreview.app; fi
-if [ "${1:-}" = --review ]; then bundle=target/StenoReview.app; fi
-if [ "${1:-}" = --showcase ]; then bundle=target/StenoShowcase.app; fi
+variant=""
+case "${1:-}" in
+  "") ;;
+  --preview) variant=Preview ;;
+  --review) variant=Review ;;
+  --showcase) variant=Showcase ;;
+  --stream) variant=Stream ;;
+  --notes) variant=Notes ;;
+  *) echo "Unknown build variant: $1" >&2; exit 1 ;;
+esac
+bundle="target/Steno$variant.app"
 if [ -f "$bundle/Contents/MacOS/Steno" ] && /usr/sbin/lsof -t "$bundle/Contents/MacOS/Steno" >/dev/null; then
   echo "$bundle is running. Use a separate bundle to preserve the session." >&2
   exit 1
 fi
 mkdir -p "$bundle/Contents/MacOS"
 /bin/cp mac/Info.plist "$bundle/Contents/"
-if [ "$bundle" = target/StenoPreview.app ]; then
-  plutil -replace CFBundleName -string "Steno Preview" "$bundle/Contents/Info.plist"
-  plutil -replace CFBundleIdentifier -string local.steno.preview "$bundle/Contents/Info.plist"
-elif [ "$bundle" = target/StenoShowcase.app ]; then
-  plutil -replace CFBundleName -string "Steno Showcase" "$bundle/Contents/Info.plist"
-  plutil -replace CFBundleIdentifier -string local.steno.showcase "$bundle/Contents/Info.plist"
-elif [ "$bundle" = target/StenoReview.app ]; then
-  plutil -replace CFBundleName -string "Steno Review" "$bundle/Contents/Info.plist"
-  plutil -replace CFBundleIdentifier -string local.steno.review "$bundle/Contents/Info.plist"
+if [ -n "$variant" ]; then
+  suffix=$(printf '%s' "$variant" | tr '[:upper:]' '[:lower:]')
+  plutil -replace CFBundleName -string "Steno $variant" "$bundle/Contents/Info.plist"
+  plutil -replace CFBundleIdentifier -string "local.steno.$suffix" "$bundle/Contents/Info.plist"
 fi
 mkdir -p "$bundle/Contents/Resources"
 model=cohere-transcribe-2.0-nano-Q8_0.gguf
