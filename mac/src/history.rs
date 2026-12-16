@@ -6,6 +6,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Mutex;
 
+#[path = "agent.rs"]
+mod agent;
+
 const SCHEMA: &str = "
 BEGIN IMMEDIATE;
 CREATE TABLE records (
@@ -109,6 +112,21 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
     let body = q["text"].as_str().unwrap_or("").trim();
     let wall = q["unixMS"].as_i64().unwrap_or_default();
     let elapsed = q["ms"].as_i64().unwrap_or_default();
+    if op == "grant" && id > 0 {
+        return agent::issue(
+            db,
+            id,
+            match body {
+                "bookmarks" => true,
+                "speech" => false,
+                _ => return Err(invalid()),
+            },
+        );
+    }
+    if op == "revoke" {
+        agent::revoke();
+        return Ok(json!({}));
+    }
     if op == "marks" && id > 0 {
         let mut stmt = db.prepare(
             "SELECT id,parent,kind,body,wall,elapsed,removed,NULL FROM records
@@ -205,6 +223,7 @@ pub unsafe extern "C" fn st_history_open(
     let Ok(mut slot) = STORE.lock() else {
         return false;
     };
+    agent::revoke();
     *slot = None;
     if key.is_null() || path.is_null() {
         return false;

@@ -1020,10 +1020,14 @@ version = "0.1.0"
 name = "steno-mac"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.4",
+ "libc",
  "rusqlite",
  "serde_json",
  "steno-core",
  "steno-relay",
+ "subtle",
+ "tempfile",
 ]
 
 [[package]]

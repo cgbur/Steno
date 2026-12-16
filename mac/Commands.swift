@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Panel { case settings, commands, switcher, search, invite }
+enum Panel { case settings, commands, switcher, search, invite, agent }
 
 enum Destination: String, CaseIterable {
   case solo = "My transcripts", night = "Night train", maya = "Maya", leo = "Leo"

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NotesView: View {
   @ObservedObject var book: Notebook
+  let share: (Record) -> Void
   let captureTitle: String
   let speaking: Bool
   let wide: Bool
@@ -47,6 +48,8 @@ struct NotesView: View {
           do { TranscriptCopy.copy(try HistoryDB.transcript(item.id)) }
           catch { copyError = true }
         }
+        Button("Copy Agent Reference…") { share(item) }
+        Divider()
         Button("Rename…") { title = item.text; renaming = item }
         Button("Delete transcript…", role: .destructive) { deleting = item }.disabled(book.active == item.id)
       } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Transcript options")

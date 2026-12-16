@@ -6,6 +6,7 @@ cargo build --locked
 variant=""
 case "${1:-}" in
   "") ;;
+  --studio) variant=Studio ;;
   --preview) variant=Preview ;;
   --review) variant=Review ;;
   --showcase) variant=Showcase ;;
@@ -36,4 +37,7 @@ cp models/silero-vad-v6.2-F32.gguf "models/$model" "$bundle/Contents/Resources/"
   -lc++ -framework Accelerate -swift-version 5 -parse-as-library \
   -module-cache-path target/modules -import-objc-header mac/Bridge.h \
   mac/*.swift target/debug/libsteno_mac.a -o "$bundle/Contents/MacOS/Steno"
+mkdir -p "$bundle/Contents/Helpers"
+cp target/debug/steno-mcp "$bundle/Contents/Helpers/steno-mcp"
+/usr/bin/codesign --force --sign - "$bundle/Contents/Helpers/steno-mcp"
 /usr/bin/codesign --force --sign - "$bundle"

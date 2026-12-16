@@ -1,5 +1,6 @@
 //! Single-window bridge. Input strings are borrowed for the call only.
 mod history;
+pub use history::{st_history, st_history_open};
 use serde_json::json;
 use std::{
     ffi::{c_char, CStr, CString},

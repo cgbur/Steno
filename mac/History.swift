@@ -52,6 +52,8 @@ struct Record: Decodable, Identifiable {
 }
 
 struct HistoryReply: Decodable {
+  var reference: String?
+  var lifetime: UInt64?
   var id: UInt64?
   var rows: [Record]?
 }

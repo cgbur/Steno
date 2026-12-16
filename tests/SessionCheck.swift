@@ -178,6 +178,16 @@ extension SessionView {
       precondition(!mic.active && book.active == nil && !book.expanded.contains(id))
       precondition(book.items.first { $0.id == id }?.markCount == 2)
       await SessionCheck.render("finished")
+      let finished = book.items.first { $0.id == id }!
+      sharing = finished
+      panel = .agent
+      await SessionCheck.render("agent-consent")
+      try! access.share(finished, bookmarks: true)
+      panel = nil
+      precondition(access.transcript == id && access.bookmarksOnly)
+      await SessionCheck.render("agent-access", dark: true, compact: true)
+      access.revoke()
+      precondition(access.transcript == nil)
       try! HistoryDB.open(file.path, key, false)
       book.activate()
       let restored = try! HistoryDB.call("marks", id: id).rows!

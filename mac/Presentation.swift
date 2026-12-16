@@ -22,6 +22,10 @@ struct Preferences: View {
   @ObservedObject var mic: Microphone
   @AppStorage("appearance") var appearance = Appearance.auto
   let dismiss: () -> Void
+  @ViewState private var copied = false
+  private var helper: String {
+    Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/steno-mcp").path
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
@@ -31,6 +35,19 @@ struct Preferences: View {
       Text("Speech is transcribed on this Mac. Your transcripts are encrypted on this Mac until you delete them. Steno saves no audio. Shared examples are temporary.")
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       Divider()
+      if FileManager.default.isExecutableFile(atPath: helper) {
+        HStack {
+          Text("Agent connection").fontWeight(.medium)
+          Spacer()
+          Button(copied ? "Path copied" : "Copy MCP helper path") {
+            NSPasteboard.general.clearContents()
+            copied = NSPasteboard.general.setString(helper, forType: .string)
+          }.help(helper)
+        }
+        Text("Use this command in a local MCP client. Allow access from a finished transcript’s menu.")
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Divider()
+      }
       Picker("Appearance", selection: $appearance) {
         ForEach(Appearance.allCases, id: \.self) { choice in
           Text(choice.rawValue).tag(choice)

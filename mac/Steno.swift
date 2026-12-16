@@ -107,6 +107,8 @@ struct SessionView: View {
   @ViewState private var correction: Correction?
   @ViewState private var demoMarks: [Room: Set<UInt64>] = [:]
   @StateObject private var book = Notebook()
+  @StateObject private var access = AgentAccess()
+  @ViewState private var sharing: Record?
   @ViewState private var highlight: UInt64?
   @ViewState private var jumpToken = UUID()
   private var demo: Bool { room != .solo }
@@ -325,6 +327,7 @@ struct SessionView: View {
         }
       }
       Spacer()
+      AccessIndicator(access: access)
       if room == .library && current == nil {
         Button("Start demo…") { perform(.invite) }
       }
@@ -500,7 +503,8 @@ struct SessionView: View {
           timeline(wide: wide)
         }
       } else if book.ready {
-        NotesView(book: book, captureTitle: mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Paused",
+        NotesView(book: book, share: { item in sharing = item; panel = .agent },
+                  captureTitle: mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Paused",
                   speaking: mic.active && mic.status == Activity.speech.rawValue, wide: wide, edit: edit)
         captureControls.disabled(ending)
       } else if book.problem.isEmpty {
@@ -520,7 +524,9 @@ struct SessionView: View {
       ZStack {
         Color.clear.contentShape(Rectangle()).onTapGesture { self.panel = nil }
         Group {
-          if panel == .settings {
+          if panel == .agent, let sharing {
+            AgentConsent(record: sharing, access: access) { self.panel = nil }
+          } else if panel == .settings {
             Preferences(mic: mic) { self.panel = nil }
           } else if panel == .search || panel == .switcher {
             SearchPane(panel: $panel, room: room, select: select,
@@ -599,7 +605,16 @@ struct SessionView: View {
         .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification),
                NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
         .receive(on: DispatchQueue.main)) { _ in mic.refreshInputs() }
+      .onChange(of: panel) { _, newValue in if newValue != .agent { sharing = nil } }
+      .onChange(of: book.revision) { _, _ in
+        if let id = access.transcript, !book.items.contains(where: { $0.id == id }) { access.revoke() }
+      }
+      .onChange(of: book.ready) { _, ready in if !ready { access.revoke() } }
+      .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+        access.revoke()
+      }
       .onDisappear {
+        access.revoke()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         if book.active != nil || mic.active { stopTranscript() }

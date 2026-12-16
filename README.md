@@ -2,7 +2,7 @@
 
 Steno is a private transcript library for macOS. Start your microphone, mark a decision as it happens, and return to the exact words later. Speech recognition and search run on your Mac. Keep using your usual calling app for audio.
 
-**Local developer preview.** Personal transcription, encrypted history, bookmarks, search, editing and copying work locally. Steno hears the selected microphone only. It does no speaker identification. Shared transcripts are scripted examples. There are no live invites, calls, hosted accounts, or connected agents. The goal is a permissioned reference to a passage that an agent can read with your approval. Today you can select and copy it yourself.
+**Local developer preview.** Personal transcription, encrypted history, bookmarks, search, editing and copying work locally. Steno hears the selected microphone only. It does no speaker identification. Shared transcripts are scripted examples. There are no live invites, calls or hosted accounts. The bundled [read-only MCP helper](docs/agent.md) can give a local agent temporary access to one finished transcript or its bookmarked phrases. It requires explicit approval.
 
 ## Run on Apple silicon
 
@@ -23,7 +23,8 @@ For a separate installation alongside an older build, run `./build.sh --preview`
 2. Press **⌘B** to bookmark the current phrase, or the last completed phrase during silence. Click a marked moment to jump to it. The timestamp menu also lets you bookmark, correct or redact a specific phrase.
 3. **Pause** and **Resume** keep one transcript. **Stop** drains the last phrase and closes it. Stop before quitting. Use the ellipsis menu to rename, copy or delete a finished transcript. Notes saved by older builds remain readable in their original library.
 4. **⌘K** opens a transcript by name or participant from the loaded library. **⌘F** searches passages. Tab switches between them. **⇧⌘P** opens commands. Use **⌘+**, **⌘−** and **⌘0** for reading size.
-5. Open **Shared examples** to try the fictional flow. Filter past transcripts by participant. **Join** opens the hikers example from the point of entry. **Next phrase** adds scripted speech. Browse elsewhere and **Return** without leaving. **Leave** ends your participation. The examples never turn on your microphone or send data. A private recording already in progress continues independently.
+5. To work with an agent, copy the MCP helper path in Settings and configure your local client. Choose **… → Copy agent reference** on a finished transcript. Review the scope, then paste the reference into your client. Use **Agent access** to revoke it early. The reference expires after 15 minutes. Your client may send text to the cloud.
+6. Open **Shared examples** to try the fictional flow. Filter past transcripts by participant. **Join** opens the hikers example from the point of entry. **Next phrase** adds scripted speech. Browse elsewhere and **Return** without leaving. **Leave** ends your participation. The examples never turn on your microphone or send data. A private recording already in progress continues independently.
 
 An explicitly chosen missing input stops capture. Reconnect it or choose another input and retry. System default resolves on each start. Check System Settings → Privacy & Security → Microphone if needed. Rebuilding an ad hoc signed app can trigger permission prompts.
 

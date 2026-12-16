@@ -4,9 +4,15 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 [lib]
-crate-type = ["staticlib"]
+crate-type = ["staticlib", "rlib"]
 [dependencies]
 steno-core = { path = "../core" }
 steno-relay = { path = "../relay" }
 serde_json = "1"
 rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }
+getrandom = "0.4"
+libc = "0.2"
+subtle = "2"
+
+[dev-dependencies]
+tempfile = "3"
