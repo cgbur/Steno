@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Panel { case settings, commands, switcher, search }
+enum Panel { case settings, commands, switcher, search, invite, history }
 
 enum Destination: String, CaseIterable {
   case solo = "Solo session", night = "Night train", maya = "Maya", leo = "Leo"
@@ -27,7 +27,7 @@ enum Destination: String, CaseIterable {
   func score(_ query: String) -> Int? {
     let needle = query.lowercased().filter { !$0.isWhitespace }
     if needle.isEmpty { return 0 }
-    let name = rawValue.lowercased()
+    let name = (display + " " + handle).lowercased()
     if name == needle { return 0 }
     if name.hasPrefix(needle) { return 1 }
     var remaining = (name + " " + kind.lowercased() + " " + name)[...]
@@ -42,12 +42,11 @@ enum Destination: String, CaseIterable {
 }
 
 enum Action: Hashable {
-  case open(Destination), switcher
+  case switcher
   case settings, find, compose, demo, solo, newSession, stopMic, theme(Appearance)
 
   var label: String {
     switch self {
-    case .open(let target): target.rawValue
     case .switcher: "Switch chats, people or groups"
     case .settings: "Open Settings"
     case .find: "Find in timeline"
@@ -61,7 +60,6 @@ enum Action: Hashable {
   }
   var icon: String {
     switch self {
-    case .open(let target): target.symbol
     case .switcher: "arrow.left.arrow.right"
     case .settings: "gearshape"
     case .find: "magnifyingglass"
@@ -92,7 +90,6 @@ enum Action: Hashable {
 }
 
 struct CommandPalette: View {
-  let current: Destination?
   let actions: [Action]
   let perform: (Action) -> Void
   @AppStorage("appearance") var appearance = Appearance.auto
@@ -100,10 +97,7 @@ struct CommandPalette: View {
   @ViewState private var index = 0
   @FocusState private var focused: Bool
   private var results: [Action] {
-    guard current != nil else { return actions.filter { $0.matches(query) } }
-    return Destination.allCases.compactMap { target in
-      target.score(query).map { (target, $0) }
-    }.sorted { $0.1 < $1.1 }.map { .open($0.0) }
+    actions.filter { $0.matches(query) }
   }
 
   func move(_ delta: Int) -> KeyPress.Result {
@@ -115,8 +109,8 @@ struct CommandPalette: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 12) {
-        Image(systemName: current == nil ? "command" : "magnifyingglass").foregroundStyle(.secondary)
-        TextField(current == nil ? "Search commands…" : "Switch chats, people or groups…", text: $query).textFieldStyle(.plain)
+        Image(systemName: "command").foregroundStyle(.secondary)
+        TextField("Search commands…", text: $query).textFieldStyle(.plain)
           .focused($focused)
           .onChange(of: query) { _, _ in index = 0 }
           .onKeyPress(.downArrow) { move(1) }
@@ -126,7 +120,7 @@ struct CommandPalette: View {
       Divider()
       VStack(spacing: 2) {
         if results.isEmpty {
-          Text(current == nil ? "No matching commands" : "No matching chats, people or groups").foregroundStyle(.secondary).padding(20)
+          Text("No matching commands").foregroundStyle(.secondary).padding(20)
         }
         ForEach(Array(results.enumerated()), id: \.element) { i, action in
           Button { perform(action) } label: {
@@ -134,10 +128,6 @@ struct CommandPalette: View {
               Image(systemName: action.icon).frame(width: 18)
               Text(action.label)
               Spacer()
-              if case .open(let target) = action {
-                if current == target { Image(systemName: "checkmark") }
-                Text(target.kind).foregroundStyle(.secondary)
-              }
               if action == .switcher { Text("⌘K").foregroundStyle(.secondary) }
               if action == .settings { Text("⌘,").foregroundStyle(.secondary) }
               if action == .theme(appearance) { Image(systemName: "checkmark") }
@@ -155,6 +145,6 @@ struct CommandPalette: View {
         Spacer()
         Text("↩  Run     esc  Close")
       }.font(.caption).foregroundStyle(.secondary).padding(12)
-    }.id(current).frame(width: 460).onAppear { DispatchQueue.main.async { focused = true } }
+    }.frame(width: 520).onAppear { DispatchQueue.main.async { focused = true } }
   }
 }

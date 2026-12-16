@@ -61,28 +61,15 @@ struct Message: Identifiable {
         unixMS: UInt64(start.timeIntervalSince1970 + Double(second)) * 1000,
         pending: false, text: text, speech: speech), author: name, fixture: fixture)
     }
-    switch destination {
-    case .solo: return []
-    case .maya: return [
-      item(3, "Maya", false, "I saved a window seat for you."),
-      item(16, "You", false, "Thanks! I’ll bring breakfast."),
-      item(32, "Maya", false, "Meet by the station clock?")
-    ]
-    case .leo: return [
-      item(5, "Leo", false, "The platform changed to four."),
-      item(19, "You", false, "Got it. I’ll tell the others.")
-    ]
-    case .nora: return [
-      item(9, "Nora", false, "Is there room for a bike on the train?"),
-      item(30, "You", false, "Yes, in the last carriage.")
-    ]
-    case .group: return [
-      item(1, "Nora", false, "Which trail should we take on Saturday?"),
-      item(13, "Maya", true, "The lake loop is open again."),
-      item(29, "Leo", false, "I’ll pack a picnic."),
-      item(45, "Nora", true, "Great, let’s start at nine.")
-    ]
-    case .night: break
+    if destination.isPerson { return Room.direct(destination, now: now) }
+    if destination == .solo { return [] }
+    if destination == .group {
+      return [
+        item(1, "Nora", false, "Which trail should we take on Saturday?"),
+        item(13, "Maya", true, "The lake loop is open again."),
+        item(29, "Leo", false, "I’ll pack a picnic."),
+        item(45, "Nora", true, "Great, let’s start at nine.")
+      ]
     }
     return [
       item(2, "Maya", true, "Let’s take the first train and meet by the ticket office."),
@@ -117,7 +104,7 @@ struct MessageRow: View {
       HStack(spacing: 6) {
         Image(systemName: notice ? "info.circle" : row.speech ? "waveform" : "keyboard")
           .foregroundStyle(color)
-        Text(message.author).fontWeight(.semibold)
+        Text(message.display).fontWeight(.semibold)
         Spacer(minLength: 2)
         Text(message.date, format: .dateTime.month().day().hour().minute())
           .help(message.date.formatted(date: .long, time: .standard))
@@ -156,7 +143,7 @@ struct MessageRow: View {
     if wide && notice {
       VStack(spacing: 5) {
         HStack(spacing: 8) {
-          Label(message.author, systemImage: "info.circle")
+          Label(message.display, systemImage: "info.circle")
             .frame(maxWidth: .infinity, alignment: .trailing)
           Text(clock(row.ms)).monospacedDigit().frame(width: 72)
           Text(message.date, format: .dateTime.month().day().hour().minute())

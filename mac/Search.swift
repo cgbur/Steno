@@ -48,7 +48,8 @@ struct Hit: Identifiable {
   let room: Room
   let message: Message
   let score: Int
-  var id: String { "\(room.name)/\(room.label)/\(message.id)" }
+  struct Key: Hashable { let room: Room; let id: UInt64 }
+  var id: Key { Key(room: room, id: message.id) }
 
   static func find(_ query: String, rooms: [Room], library: [Room: [Message]],
                    person: String = "Everyone", media: Media = .any) -> [Hit] {
@@ -58,7 +59,7 @@ struct Hit: Identifiable {
         guard !row.pending, message.fixture != .removed, message.fixture != .join,
           person == "Everyone" || person == message.author,
           media == .any || row.speech == (media == .speech),
-          let score = Fuzzy.score(query, in: message.author + " " + row.text)
+          let score = Fuzzy.score(query, in: message.display + " " + row.text)
         else { return nil }
         return Hit(room: room, message: message, score: score)
       }
@@ -77,12 +78,26 @@ struct Hit: Identifiable {
     precondition(find("tickets", rooms: [.night], library: data, person: "Leo").isEmpty)
     precondition(find("camping", rooms: [.night], library: data).isEmpty)
     precondition(find("camping", rooms: Room.all, library: data).first?.room.day == 4)
+    let dm = Room.list(.maya)[0]
+    let simulated = Room(destination: .maya, day: nil, simulatedAt: Date())
+    precondition(dm.isDM && !simulated.isDM && simulated.home == dm)
+    precondition(!simulated.simulation().contains { $0.entry.text.contains("lighthouse") })
+    precondition(find("lighthouse", rooms: [.night, simulated], library: data).isEmpty)
+    let erased = data[dm]!.first(where: { $0.canRedact })!.erased
+    precondition(!erased.canRedact && find("", rooms: [dm], library: [dm: [erased]]).isEmpty)
+    precondition(ChatCommand.matches("/sta", demo: true) == [.start])
+    precondition(ChatCommand.matches("/start", demo: false).isEmpty)
+    for literal in ["a/b", "https://example.com", "/tmp/path", "note /start"] {
+      precondition(ChatCommand.matches(literal, demo: true).isEmpty)
+    }
     precondition(Fuzzy.score("cafe", in: "CAFÉ") == 0)
   }
 }
 
 struct SearchPane: View {
+  @Binding var panel: Panel?
   let room: Room
+  let select: (Room) -> Void
   let library: [Room: [Message]]
   let canSwitch: Bool
   let jump: (Hit) -> Void
@@ -94,21 +109,79 @@ struct SearchPane: View {
   @ViewState private var index = 0
   @FocusState private var focused: Bool
 
+  var destinations: [Destination] {
+    Destination.allCases.compactMap { target in
+      target.score(query).map { (target, $0) }
+    }.sorted { $0.1 < $1.1 }.map { $0.0 }
+  }
+
+  @ViewBuilder func conversations(_ items: [Destination]) -> some View {
+    if !canSwitch {
+      Text("Stop the microphone or end the simulation to switch.").padding()
+    } else if items.isEmpty {
+      Text("No matching conversations").foregroundStyle(.secondary).padding()
+    } else {
+      ScrollViewReader { reader in
+        ScrollView {
+          VStack(spacing: 3) {
+            ForEach(Array(items.enumerated()), id: \.element) { i, target in
+              Button {
+                select(Room.list(target)[0])
+                close()
+              } label: {
+                HStack(spacing: 12) {
+                  if target.isPerson { Avatar(name: target.rawValue) }
+                  else { Image(systemName: target.symbol).frame(width: 32) }
+                  Text(target.display).fontWeight(.medium)
+                  Text(target.handle).foregroundStyle(.secondary)
+                  Spacer()
+                  Text(target.kind).foregroundStyle(.secondary)
+                }.padding(.horizontal, 10).frame(height: 44)
+                  .background(i == index ? Color.accentColor.opacity(0.14) : .clear,
+                              in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+              }.buttonStyle(.plain).focusable(false).id(target)
+                .accessibilityAddTraits(i == index ? .isSelected : [])
+            }
+          }
+        }.onChange(of: index) { _, i in if items.indices.contains(i) { reader.scrollTo(items[i]) } }
+      }
+    }
+  }
+
   var body: some View {
-    let rooms = all && canSwitch ? [room] + Room.all.filter { $0 != room } : [room]
-    let hits = Hit.find(query, rooms: rooms, library: library, person: person, media: media)
-    return VStack(alignment: .leading, spacing: 14) {
+    let switching = panel == .switcher
+    let rooms = all && canSwitch ? [room] + library.keys.filter { $0 != room }.sorted { $0.name + $0.label < $1.name + $1.label } : [room]
+    let hits = switching ? [] : Hit.find(query, rooms: rooms, library: library, person: person, media: media)
+    let items = destinations
+    let count = max(1, switching ? items.count : hits.count)
+    return VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Text("Search").font(.title2.bold())
-        Spacer()
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField(switching ? "Find people, groups or chats…" : "Search messages and speech…", text: $query)
+          .textFieldStyle(.plain).font(.title3).focused($focused)
+          .onKeyPress(.downArrow) { index = (index + 1) % count; return .handled }
+          .onKeyPress(.upArrow) { index = (index + count - 1) % count; return .handled }
+          .onSubmit {
+            if switching && canSwitch && items.indices.contains(index) {
+              select(Room.list(items[index])[0])
+              close()
+            } else if hits.indices.contains(index) { jump(hits[index]) }
+          }
         Button(action: close) { Image(systemName: "xmark.circle.fill") }
           .buttonStyle(.plain).help("Close (Esc)")
       }
-      TextField("Find words or fragments…", text: $query)
-        .textFieldStyle(.roundedBorder).controlSize(.large).focused($focused)
-        .onKeyPress(.downArrow) { index = (index + 1) % max(1, hits.count); return .handled }
-        .onKeyPress(.upArrow) { index = (index + hits.count - 1) % max(1, hits.count); return .handled }
-        .onSubmit { if hits.indices.contains(index) { jump(hits[index]) } }
+      HStack {
+        Picker("Category", selection: Binding(get: { switching }, set: { panel = $0 ? .switcher : .search })) {
+          Text("Conversations  ⌘K").tag(true)
+          Text("Content  ⌘F").tag(false)
+        }.labelsHidden().pickerStyle(.segmented)
+        Spacer()
+        Text("Tab to switch").font(.caption).foregroundStyle(.secondary)
+      }
+      Divider()
+      if switching {
+        conversations(items)
+      } else {
       Picker("Scope", selection: $all) {
         Text("Here").tag(false)
         Text("All conversations").tag(true)
@@ -133,9 +206,11 @@ struct SearchPane: View {
                   HStack {
                     Text(hit.room.name + " · " + hit.room.label).fontWeight(.medium)
                     Spacer()
-                    Text(clock(hit.message.entry.ms)).monospacedDigit()
+                    if hit.room.isDM {
+                      Text(hit.message.date, format: .dateTime.month().day().hour().minute())
+                    } else { Text(clock(hit.message.entry.ms)).monospacedDigit() }
                   }.font(.caption).foregroundStyle(.secondary)
-                  Label(hit.message.author, systemImage: hit.message.entry.speech ? "waveform" : "keyboard")
+                  Label(hit.message.display, systemImage: hit.message.entry.speech ? "waveform" : "keyboard")
                     .font(.callout.bold())
                   Text(verbatim: hit.message.entry.text).lineLimit(3).multilineTextAlignment(.leading)
                 }.padding(11).frame(maxWidth: .infinity, alignment: .leading)
@@ -152,8 +227,10 @@ struct SearchPane: View {
           if let first = ids.first { reader.scrollTo(first, anchor: .top) }
         }
       }
-    }.padding(20).frame(width: 400).background(Color(nsColor: .windowBackgroundColor))
-      .shadow(color: .black.opacity(0.10), radius: 12, x: -4)
+      }
+    }.padding(18).frame(width: 550, height: 470)
+      .onChange(of: panel) { _, _ in index = 0; focused = true }
+      .onChange(of: query) { _, _ in index = 0 }
       .onAppear { DispatchQueue.main.async { focused = true } }
       .onChange(of: all) { _, _ in focused = true }
       .onChange(of: person) { _, _ in focused = true }

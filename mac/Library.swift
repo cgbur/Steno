@@ -3,6 +3,7 @@ import SwiftUI
 struct Room: Hashable {
   let destination: Destination
   let day: Int?
+  var simulatedAt: Date? = nil
   static let solo = Room(destination: .solo, day: nil)
   static let night = Room(destination: .night, day: 0)
 
@@ -14,8 +15,9 @@ struct Room: Hashable {
   }
 
   static let all = Destination.allCases.flatMap(list)
-  var name: String { destination.rawValue }
+  var name: String { destination.display }
   var label: String {
+    if let simulatedAt { return simulatedAt.formatted(date: .abbreviated, time: .standard) }
     guard let day else { return self == .solo ? "This session" : "Private DM" }
     let date = Calendar.current.date(byAdding: .day, value: -day, to: Library.today)!
     let end = date.formatted(.dateTime.month().day())
@@ -27,6 +29,7 @@ struct Room: Hashable {
   }
 
   var title: String {
+    if simulatedAt != nil { return "Practice session" }
     if day == nil { return label }
     switch destination {
     case .night: return day == 0 ? "Station meetup" : "Route planning"
@@ -43,7 +46,7 @@ enum Library {
   static let today = Calendar.current.startOfDay(for: Date())
 
   static func seed(_ room: Room) -> [Message] {
-    guard let day = room.day else { return Message.examples(room.destination) }
+    guard let day = room.day else { return Room.direct(room.destination) }
     let date = Calendar.current.date(byAdding: .day, value: -day, to: today)!
     if room.destination == .night && day == 0 { return Message.examples(now: date) }
     let lines: [(String, Bool, String)]
@@ -91,7 +94,6 @@ enum Library {
 
 struct Sidebar: View {
   let room: Room
-  let recent: [Room]
   let enabled: Bool
   let select: (Room) -> Void
   @Binding var panel: Panel?
@@ -112,19 +114,24 @@ struct Sidebar: View {
       .padding(.leading, 10).padding(.top, 10).padding(.bottom, 2)
   }
 
-  func item(_ target: Room, detail: Bool = false) -> some View {
-    let selected = detail ? room == target : room.destination == target.destination && !recent.contains(room)
+  func item(_ target: Room) -> some View {
+    let selected = room.destination == target.destination
     return Button { select(target) } label: {
-      HStack(spacing: 9) {
-        Image(systemName: target.destination.symbol).frame(width: 20)
-          .foregroundStyle(selected ? Color.accentColor : .secondary)
+      HStack(spacing: 10) {
+        if target.destination.isPerson { Avatar(name: target.destination.rawValue) }
+        else {
+          Image(systemName: target.destination.symbol).frame(width: 32, height: 32)
+            .foregroundStyle(selected ? Color.accentColor : .secondary)
+        }
         VStack(alignment: .leading, spacing: 2) {
-          Text(target.name).fontWeight(selected ? .semibold : .regular)
-          if detail { Text(target.title).font(.caption).foregroundStyle(.secondary) }
+          Text(target.name).fontWeight(selected ? .semibold : .medium)
+          if target.destination.isPerson {
+            Text(target.destination.handle).font(.caption).foregroundStyle(.secondary)
+          }
         }
         Spacer()
-      }.padding(.horizontal, 9).padding(.vertical, 6).contentShape(Rectangle())
-        .background(selected ? Color.accentColor.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 8))
+      }.padding(.horizontal, 8).padding(.vertical, 6).contentShape(Rectangle())
+        .background(selected ? Color.accentColor.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
     }.buttonStyle(.plain).disabled(!enabled)
   }
 
@@ -137,15 +144,13 @@ struct Sidebar: View {
         Button { panel = .settings } label: { Image(systemName: "gearshape") }
           .buttonStyle(.plain).help("Settings (⌘,)").accessibilityLabel("Settings")
       }.padding(10)
-      shortcut("Search", "/", "magnifyingglass", .search)
-      shortcut("Quick switcher", "⌘K", "arrow.left.arrow.right", .switcher)
+      shortcut("Content", "⌘F", "magnifyingglass", .search)
+      shortcut("Conversations", "⌘K", "arrow.left.arrow.right", .switcher)
       shortcut("Commands", "⇧⌘P", "command", .commands)
       Divider().padding(.vertical, 8)
       item(.solo)
       ScrollView {
         VStack(alignment: .leading, spacing: 2) {
-          heading("Recent · Demo")
-          ForEach(recent, id: \.self) { item($0, detail: true) }
           heading("People · Demo")
           ForEach([Destination.maya, .leo, .nora], id: \.self) { item(Room.list($0)[0]) }
           heading("Groups · Demo")
@@ -154,6 +159,6 @@ struct Sidebar: View {
         }
       }
       Label("Local only", systemImage: "lock").foregroundStyle(.secondary).font(.caption).padding(10)
-    }.padding(.horizontal, 12).padding(.top, 9).frame(width: 216).background(.bar)
+    }.padding(.horizontal, 12).padding(.top, 9).frame(width: 216).background(Color(nsColor: .windowBackgroundColor))
   }
 }
