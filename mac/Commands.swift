@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Panel { case settings, commands, switcher }
+enum Panel { case settings, commands, switcher, search }
 
 enum Destination: String, CaseIterable {
   case solo = "Solo session", night = "Night train", maya = "Maya", leo = "Leo"
@@ -155,6 +155,6 @@ struct CommandPalette: View {
         Spacer()
         Text("↩  Run     esc  Close")
       }.font(.caption).foregroundStyle(.secondary).padding(12)
-    }.id(current).frame(width: 460).onAppear { focused = true }
+    }.id(current).frame(width: 460).onAppear { DispatchQueue.main.async { focused = true } }
   }
 }

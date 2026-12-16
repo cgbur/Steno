@@ -58,16 +58,16 @@ struct Message: Identifiable {
     switch destination {
     case .solo: return []
     case .maya: return [
-      item(3, "Maya", true, "I saved a window seat for you."),
+      item(3, "Maya", false, "I saved a window seat for you."),
       item(16, "You", false, "Thanks! I’ll bring breakfast."),
       item(32, "Maya", false, "Meet by the station clock?")
     ]
     case .leo: return [
       item(5, "Leo", false, "The platform changed to four."),
-      item(19, "You", true, "Got it. I’ll tell the others.")
+      item(19, "You", false, "Got it. I’ll tell the others.")
     ]
     case .nora: return [
-      item(9, "Nora", true, "Is there room for a bike on the train?"),
+      item(9, "Nora", false, "Is there room for a bike on the train?"),
       item(30, "You", false, "Yes, in the last carriage.")
     ]
     case .group: return [
@@ -92,6 +92,8 @@ struct Message: Identifiable {
 
 struct MessageRow: View {
   let message: Message
+  let wide: Bool
+  let highlighted: Bool
   let redact: () -> Void
   private var row: Entry { message.entry }
   private var notice: Bool { message.fixture == .join || message.fixture == .removed }
@@ -104,36 +106,58 @@ struct MessageRow: View {
     }
   }
 
-  var body: some View {
-    HStack(alignment: .top, spacing: 12) {
-      Text(clock(row.ms)).monospacedDigit().font(.caption).foregroundStyle(.secondary)
-        .padding(.top, 4)
-      Image(systemName: notice ? "info.circle" : row.speech ? "waveform" : "keyboard")
-        .foregroundStyle(color).frame(width: 32, height: 32)
-        .background(color.opacity(0.12), in: Circle())
-      VStack(alignment: .leading, spacing: 5) {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-          Text(message.author).fontWeight(.semibold)
-          Text(notice ? "Session" : row.speech ? "Speech" : "Typed").foregroundStyle(.secondary)
-          Spacer()
-          Text(message.date, style: .date).foregroundStyle(.secondary)
-          Text(message.date, style: .time).foregroundStyle(.secondary)
-        }.font(.callout)
-        if row.pending {
-          Text("Speech in progress…").italic().foregroundStyle(.secondary)
-        } else if notice {
-          Text(row.text).italic().foregroundStyle(.secondary)
-        } else if message.fixture == .timetable {
-          Text("Here’s the timetable. [example.com/trains](https://example.com/trains)").font(.system(size: 16))
-        } else {
-          Text(verbatim: row.text).font(.system(size: 16)).lineSpacing(3)
-            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+  var card: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      HStack(spacing: 6) {
+        Image(systemName: notice ? "info.circle" : row.speech ? "waveform" : "keyboard")
+          .foregroundStyle(color)
+        Text(message.author).fontWeight(.semibold)
+        Spacer(minLength: 2)
+        Text(message.date, format: .dateTime.month().day().hour().minute())
+          .help(message.date.formatted(date: .long, time: .standard))
+          .foregroundStyle(.secondary)
+        if !row.pending && !notice {
+          Button(action: redact) { Image(systemName: "eraser") }
+            .buttonStyle(.plain).foregroundStyle(.secondary).help("Redact message")
         }
+      }.font(.callout)
+      if row.pending {
+        Text("Speech in progress…").italic().foregroundStyle(.secondary)
+      } else if notice {
+        Text(row.text).italic().foregroundStyle(.secondary)
+      } else if message.fixture == .timetable {
+        Text("Here’s the timetable. [example.com/trains](https://example.com/trains)").font(.body)
+      } else {
+        Text(verbatim: row.text).font(.system(size: 15)).lineSpacing(2)
+          .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       }
-      if !row.pending && !notice {
-        Button(action: redact) { Image(systemName: "eraser") }
-          .buttonStyle(.plain).foregroundStyle(.secondary).help("Redact message")
-      } else { Color.clear.frame(width: 15, height: 1) }
+    }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+      .background(row.speech || notice ? Color.clear : Color.secondary.opacity(0.08),
+                  in: RoundedRectangle(cornerRadius: 12))
+      .overlay {
+        RoundedRectangle(cornerRadius: 12)
+          .stroke(highlighted ? Color.accentColor : Color.secondary.opacity(row.speech ? 0.22 : 0),
+                  lineWidth: highlighted ? 2 : 1)
+      }
+  }
+
+  private var elapsed: some View {
+    Text(clock(row.ms)).monospacedDigit().font(.caption).foregroundStyle(.secondary)
+      .frame(width: 72).padding(.top, 14)
+  }
+
+  var body: some View {
+    if wide && notice {
+      HStack { elapsed; card }.frame(maxWidth: 540)
+        .frame(maxWidth: .infinity)
+    } else {
+      HStack(alignment: .top, spacing: 8) {
+        if wide {
+          if row.speech { card } else { Color.clear.frame(height: 1).frame(maxWidth: .infinity) }
+        }
+        elapsed
+        if !wide || !row.speech { card } else { Color.clear.frame(height: 1).frame(maxWidth: .infinity) }
+      }
     }
   }
 }

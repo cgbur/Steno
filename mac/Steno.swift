@@ -39,9 +39,10 @@ func clock(_ ms: UInt64) -> String {
       st_end()
       st_reset()
       precondition(Entry.read().isEmpty)
+      Hit.check()
       let examples = Message.examples()
       precondition(!Calendar.current.isDate(examples.first!.date, inSameDayAs: examples.last!.date))
-      print("Swift / Rust passed. Relay ready =", st_probe())
+      print("Search, date boundary and Swift / Rust passed. Relay ready =", st_probe())
       exit(0)
     }
   }
@@ -50,12 +51,13 @@ func clock(_ ms: UInt64) -> String {
       SessionView(panel: $panel).preferredColorScheme(appearance.scheme)
         .onChange(of: appearance, initial: true) { _, choice in NSApp.appearance = choice.native }
     }
-      .defaultSize(width: 850, height: 700)
+      .defaultSize(width: 1180, height: 780)
       .windowStyle(.hiddenTitleBar)
       .commands {
         CommandGroup(replacing: .appSettings) {
           Button("Settings…") { panel = .settings }.keyboardShortcut(",")
           Button("Command Palette…") { panel = .commands }.keyboardShortcut("p", modifiers: [.command, .shift])
+          Button("Search…") { panel = .search }.keyboardShortcut("f")
           Button("Quick Switcher…") { panel = .switcher }.keyboardShortcut("k")
         }
       }
@@ -66,17 +68,24 @@ func clock(_ ms: UInt64) -> String {
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 struct SessionView: View {
-  @ViewState private var destination: Destination = CommandLine.arguments.contains("--demo") ? .night : .solo
+  @ViewState private var room: Room = CommandLine.arguments.contains("--demo") ? .night : .solo
   @ViewState private var conversations = Dictionary(uniqueKeysWithValues:
-    Destination.allCases.map { ($0, Message.examples($0)) })
-  @ViewState private var searches: [Destination: String] = [:]
-  private var demo: Bool { destination != .solo }
-  private var examples: [Message] { conversations[destination] ?? [] }
-  private var demoSearch: String { searches[destination] ?? "" }
+    Room.all.map { ($0, Library.seed($0)) })
+  @ViewState private var recent: [Room] = [.night, Room.list(.maya)[1]]
+  @ViewState private var highlight: UInt64?
+  @ViewState private var jumpToken = UUID()
+  private var demo: Bool { room != .solo }
+  private var destination: Destination { room.destination }
+  private var library: [Room: [Message]] {
+    var copy = conversations
+    copy[.solo] = rows.map { Message(entry: $0, author: "You") }
+    return copy
+  }
+  private var messages: [Message] { library[room] ?? [] }
+  @ViewState private var keyMonitor: Any?
   @ViewState private var ending = false
   @StateObject var mic = Microphone()
   @ViewState private var draft = ""
-  @ViewState private var query = ""
   @ViewState private var rows: [Entry] = []
   @ViewState private var ended = false
   @ViewState private var online = false
@@ -84,8 +93,6 @@ struct SessionView: View {
   @FocusState private var typing: Bool
   @Binding var panel: Panel?
   @AppStorage("appearance") var appearance = Appearance.auto
-  @FocusState private var finding: Bool
-  @ViewState private var afterClose: Action?
   private let accent = Color.accentColor
   private var canSwitch: Bool { !mic.active && !mic.finishing && !ending }
   private var actions: [Action] {
@@ -96,100 +103,90 @@ struct SessionView: View {
     return available + Appearance.allCases.map(Action.theme)
   }
 
-  func switchSession(to target: Destination) {
-    guard canSwitch else { return }
-    destination = target
-    typing = !demo && !ended
+  func select(_ target: Room) {
+    guard canSwitch || target == room else { return }
+    room = target
+    highlight = nil
+    if target != .solo {
+      recent = [target] + recent.filter { $0 != target }.prefix(1)
+    }
+    DispatchQueue.main.async { typing = !demo && !ended }
   }
 
   func perform(_ action: Action) {
-    if case .open(let target) = action {
-      switchSession(to: target)
-      panel = nil
-      return
-    }
-    guard actions.contains(action) else { return }
+    panel = nil
     switch action {
-    case .open: return
-    case .switcher: panel = .switcher; return
-    case .settings: panel = .settings; return
-    case .find, .compose, .newSession: afterClose = action
-    case .demo, .solo: switchSession(to: demo ? .solo : .night)
+    case .open(let target): select(Room.list(target)[0])
+    case .switcher: panel = .switcher
+    case .settings: panel = .settings
+    case .find: panel = .search
+    case .compose: DispatchQueue.main.async { typing = true }
+    case .newSession: reset = true
+    case .demo: select(.night)
+    case .solo: select(.solo)
     case .theme(let choice): appearance = choice
     case .stopMic: mic.stop()
     }
-    panel = nil
   }
 
-  func restoreFocus() {
-    switch afterClose {
-    case .find: finding = true
-    case .compose: typing = true
-    case .newSession: reset = true
-    default: break
-    }
-    afterClose = nil
-  }
-
-  private var filter: Binding<String> { demo ? Binding(get: { demoSearch }, set: { searches[destination] = $0 }) : $query }
-  private var messages: [Message] {
-    if demo {
-      return examples.filter { demoSearch.isEmpty || $0.entry.text.localizedCaseInsensitiveContains(demoSearch)
-        || $0.author.localizedCaseInsensitiveContains(demoSearch) }
-    }
-    return rows.map { Message(entry: $0, author: "You") }
-  }
-
-  func refresh() { rows = Entry.read(query) }
+  func refresh() { rows = Entry.read() }
   func send() {
     guard !ended, !ending, !demo, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
     st_add(draft, false, 0)
     draft = ""
-    query = ""
     refresh()
     typing = true
   }
 
   var header: some View {
-    HStack(spacing: 12) {
-      Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(.white).frame(
-        width: 38, height: 38
-      ).background(accent.gradient, in: RoundedRectangle(cornerRadius: 11))
-      VStack(alignment: .leading, spacing: 3) {
-        Text("Steno").font(.title2.bold())
-        Text(demo ? "Demo · " + destination.rawValue : ended ? "Session ended" : "Solo session").foregroundStyle(.secondary)
-      }
-      Spacer()
-      Button("Switch  ⌘K") { panel = .switcher }.disabled(!canSwitch).help("Quick switcher (⌘K)")
-      Button("Commands  ⇧⌘P") { panel = .commands }.help("Command palette (⇧⌘P)")
-      Button { panel = .settings } label: {
-        Image(systemName: "gearshape").accessibilityLabel("Settings")
-      }.help("Settings (⌘,)")
-      Button(demo ? "Back to solo" : "Try demo") { switchSession(to: demo ? .solo : .night) }.disabled(!canSwitch)
-      TimelineView(.periodic(from: .now, by: 1)) { _ in
-        Text(clock(demo ? 53000 : st_ms())).font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(room.name).font(.title.bold()).lineLimit(1)
+          Text(demo ? "Fictional demo · " + room.title : ended ? "Session ended" : "On this Mac")
+            .foregroundStyle(.secondary).lineLimit(1)
+        }
+        Spacer()
+        if demo {
+          Button("Back to solo") { select(.solo) }
+        } else {
+          TimelineView(.periodic(from: .now, by: 1)) { _ in
+            Text(clock(st_ms())).monospacedDigit().foregroundStyle(.secondary)
+          }
+          if ended {
+            Button("New session") { reset = true }.buttonStyle(.borderedProminent)
+          } else {
+            Button("End session") {
+              ending = true
+              mic.stop { st_end(); ended = true; ending = false }
+            }.disabled(ending)
+          }
+        }
       }
       if demo {
-        Text("Fictional").foregroundStyle(accent)
-      } else if ended {
-        Button("New session") { reset = true }.buttonStyle(.borderedProminent)
-      } else {
-        Button("End session") {
-          ending = true
-          mic.stop { st_end(); ended = true; ending = false }
-        }.disabled(ending)
+        HStack {
+          ForEach(Room.list(destination), id: \.self) { target in
+            Button { select(target) } label: {
+              Label(target.label, systemImage: target.day == nil ? "lock" : "calendar")
+                .font(.callout.weight(.medium)).padding(.horizontal, 11).padding(.vertical, 6)
+                .background(target == room ? Color.accentColor.opacity(0.15) : .clear,
+                            in: RoundedRectangle(cornerRadius: 7))
+            }.buttonStyle(.plain).help(target.title)
+          }
+        }
       }
-    }.controlSize(.regular)
+    }.padding(.vertical, 18)
   }
 
-  var timeline: some View {
+  func timeline(wide: Bool) -> some View {
     ScrollViewReader { reader in
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 20) {
+        LazyVStack(alignment: .leading, spacing: 12) {
+          Color.clear.frame(height: 0).id("top")
           ForEach(messages) { message in
-            MessageRow(message: message) {
+            MessageRow(message: message, wide: wide, highlighted: highlight == message.id) {
               if demo {
-                conversations[destination, default: []].removeAll { $0.id == message.id }
+                conversations[room, default: []].removeAll { $0.id == message.id }
               } else {
                 st_redact(message.id)
                 refresh()
@@ -197,26 +194,29 @@ struct SessionView: View {
             }.id(message.id)
           }
           Color.clear.frame(height: 1).id("bottom")
-        }.padding(.vertical, 22)
+        }.padding(.bottom, 16)
       }
-      .onChange(of: rows.count) { _, _ in if query.isEmpty { reader.scrollTo("bottom") } }
+      .onChange(of: rows.count) { _, _ in
+        if !demo && panel == nil { reader.scrollTo("bottom") }
+      }
+      .onChange(of: room) { _, _ in
+        if highlight == nil {
+          if demo { reader.scrollTo("top", anchor: .top) }
+          else { reader.scrollTo("bottom") }
+        }
+      }
+      .onChange(of: jumpToken) { _, _ in
+        if let highlight { reader.scrollTo(highlight, anchor: .center) }
+      }
       .overlay {
-        if messages.isEmpty && demo && demoSearch.isEmpty {
-          Text("All demo messages redacted").foregroundStyle(.secondary)
-        } else if messages.isEmpty {
+        if messages.isEmpty {
           VStack(spacing: 10) {
-            Image(systemName: filter.wrappedValue.isEmpty ? "text.bubble" : "magnifyingglass").font(
-              .system(size: 30)
-            ).foregroundStyle(accent).padding(16).background(accent.opacity(0.09), in: Circle())
-            Text(!filter.wrappedValue.isEmpty ? "No matches" : ended ? "No entries" : "Start your timeline").font(
-              .title2.weight(.semibold))
-            Text(
-              !filter.wrappedValue.isEmpty
-                ? "Try another phrase."
-                : ended
-                  ? "Start a new session when you’re ready."
-                  : "Type a message or turn on the mic for on-device transcription."
-            ).foregroundStyle(.secondary)
+            Image(systemName: "text.bubble").font(.largeTitle).foregroundStyle(accent)
+            Text(demo || ended ? "No entries" : "Start your timeline").font(.title2.bold())
+            if !demo && !ended {
+              Text("Type a message or start the mic to transcribe locally.").foregroundStyle(.secondary)
+              Button("Explore the demo") { select(.night) }.disabled(!canSwitch)
+            }
           }
         }
       }
@@ -255,59 +255,99 @@ struct SessionView: View {
       RoundedRectangle(cornerRadius: 18).stroke(.quaternary))
   }
 
-  var body: some View {
+  func detail(wide: Bool) -> some View {
     VStack(spacing: 0) {
-      header.padding(.vertical, 22)
-      HStack {
-        Text("Timeline").font(.headline)
-        Spacer()
-        Image(systemName: "magnifyingglass")
-        TextField("Search session", text: filter).focused($finding).textFieldStyle(.plain).frame(width: 145)
-        if !filter.wrappedValue.isEmpty {
-          Button {
-            filter.wrappedValue = ""
-          } label: {
-            Image(systemName: "xmark.circle.fill")
-          }.buttonStyle(.plain)
-        }
-      }.foregroundStyle(.secondary).padding(.bottom, 12)
+      header
       Divider()
-      timeline
+      if wide {
+        HStack {
+          Label("Speech", systemImage: "waveform").frame(maxWidth: .infinity, alignment: .trailing)
+          Text("Elapsed").frame(width: 72)
+          Label("Messages", systemImage: "text.bubble").frame(maxWidth: .infinity, alignment: .leading)
+        }.font(.callout.weight(.medium)).foregroundStyle(.secondary).padding(.top, 12)
+      }
+      timeline(wide: wide)
       if demo {
-        Label("Scripted demo · Try search or redact a message. Your solo timeline is preserved.",
-          systemImage: "person.3").foregroundStyle(accent).padding(14)
-          .frame(maxWidth: .infinity).background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
-      } else if !ended { composer.disabled(ending) }
-      else if !mic.problem.isEmpty { Text(mic.problem).foregroundStyle(.orange) }
-      HStack {
-        Label("Memory only · Cleared when you quit", systemImage: "lock")
-        Spacer()
-        Circle().fill(online ? accent : Color.secondary).frame(width: 7, height: 7)
-        Text(online ? "Local relay ready" : "On-device transcription")
-      }.font(.caption).foregroundStyle(.secondary).padding(.vertical, 14)
-    }.padding(.horizontal, 30).frame(minWidth: 825, minHeight: 460).tint(accent)
-      .sheet(isPresented: Binding(get: { panel != nil }, set: { if !$0 { panel = nil } }),
-             onDismiss: restoreFocus) {
-        Group {
-          if panel == .settings { Preferences() }
-          else if panel == .switcher && !canSwitch {
-            Text("Stop the microphone before switching.").padding(32)
-          } else {
-            CommandPalette(current: panel == .switcher ? destination : nil,
-                           actions: actions, perform: perform).id(panel)
-          }
-        }.onExitCommand { panel = nil }
+        Divider()
+        Text("Fictional examples · Your solo session stays in memory.")
+          .font(.callout).foregroundStyle(.secondary).padding(.vertical, 14)
+      } else {
+        if !ended { composer.disabled(ending) }
+        else if !mic.problem.isEmpty { Text(mic.problem).foregroundStyle(.orange) }
+        HStack {
+          Label("Memory only · Cleared when you quit", systemImage: "lock")
+          Spacer()
+          Text(online ? "Local relay ready" : "On-device transcription")
+        }.font(.caption).foregroundStyle(.secondary).padding(.vertical, 14)
+      }
+    }.padding(.horizontal, 22)
+  }
+
+  @ViewBuilder var overlay: some View {
+    if let panel, panel != .settings {
+      ZStack(alignment: panel == .search ? .trailing : .center) {
+        Color.black.opacity(0.18).onTapGesture { self.panel = nil }
+        if panel == .search {
+          SearchPane(room: room, library: library, canSwitch: canSwitch) { hit in
+            select(hit.room)
+            highlight = hit.message.id
+            jumpToken = UUID()
+            self.panel = nil
+          } close: { self.panel = nil }
+        } else if panel == .switcher && !canSwitch {
+          Text("Stop the microphone before switching.").padding(32).background(.regularMaterial)
+        } else {
+          CommandPalette(current: panel == .switcher ? destination : nil,
+                         actions: actions, perform: perform).id(panel)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .shadow(color: .black.opacity(0.2), radius: 25, y: 8)
+        }
+      }
+    }
+  }
+
+  var body: some View {
+    HStack(spacing: 0) {
+      Sidebar(room: room, recent: recent, enabled: canSwitch, select: select, panel: $panel)
+      Divider()
+      GeometryReader { geometry in
+        detail(wide: geometry.size.width >= 790 && (room.day != nil || !demo))
+          .frame(maxWidth: 1160).frame(maxWidth: .infinity)
+      }
+    }.frame(minWidth: 740, minHeight: 540)
+      .disabled(panel != nil)
+      .overlay { overlay }
+      .sheet(isPresented: Binding(get: { panel == .settings }, set: { if !$0 { panel = nil } })) {
+        Preferences().onExitCommand { panel = nil }
       }
       .onAppear {
+        // Window shortcuts also work when no SwiftUI control has focus.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+          guard event.window == NSApp.keyWindow, event.window?.sheetParent == nil,
+            event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+          else { return event }
+          if event.keyCode == 53 {
+            if panel != nil { panel = nil }
+            else { typing = false; highlight = nil }
+            return nil
+          }
+          if event.characters == "/", panel == nil,
+            !(event.window?.firstResponder is NSTextView) {
+            panel = .search
+            return nil
+          }
+          return event
+        }
         mic.changed = { refresh() }
         refresh()
-        typing = true
+        typing = !demo
       }
       .onDisappear {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
         mic.stop()
         mic.changed = {}
       }
-      .onChange(of: query) { _, _ in refresh() }
       .task {
         while !Task.isCancelled {
           online = await Task.detached { st_probe() }.value
@@ -320,7 +360,6 @@ struct SessionView: View {
           mic.clearError()
           st_reset()
           draft = ""
-          query = ""
           refresh()
           ended = false
           typing = true
