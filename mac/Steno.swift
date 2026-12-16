@@ -83,6 +83,7 @@ struct SessionView: View {
   @ViewState private var room: Room = CommandLine.arguments.contains("--demo") ? .night : .solo
   @ViewState private var conversations = Dictionary(uniqueKeysWithValues:
     Room.all.map { ($0, Library.seed($0)) })
+  @ViewState private var readingPractice = Set<Room>()
   @ViewState private var simulations = Set<Room>()
   private var practicing: Bool { simulations.contains(room) }
   @ViewState private var correction: Correction?
@@ -110,18 +111,25 @@ struct SessionView: View {
   private var destination: Destination { room.destination }
   private var messages: [Message] { conversations[room] ?? [] }
   @ViewState private var keyMonitor: Any?
-  @ViewState private var focusedRooms = Set<Room>()
-  private var quiet: Bool { focusedRooms.contains(room) }
-  func showTranscript() { focusedRooms.remove(room) }
+  @AppStorage("largeTranscript") private var large = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @ViewState private var ending = false
   @StateObject var mic = Microphone()
   @FocusState private var typing: Bool
   @Binding var panel: Panel?
   @AppStorage("appearance") var appearance = Appearance.auto
   private let accent = Color.accentColor
+  private var primaryAction: Action? {
+    if demo { return practicing ? nil : .invite }
+    guard book.ready, !ending, !mic.finishing else { return nil }
+    if mic.active { return .pauseMic }
+    return book.active == nil ? .startMic : .resumeMic
+  }
+
   private var actions: [Action] {
     var available: [Action] = [.settings, .find]
     available += [.switcher, demo ? .solo : .demo]
+    if let primaryAction { available.append(primaryAction) }
     if !demo && book.ready { available.append(.compose) }
     if (mic.active || book.active != nil) && !ending { available.append(.stopMic) }
     return available + Appearance.allCases.map(Action.theme)
@@ -146,6 +154,11 @@ struct SessionView: View {
     case .demo: select(.night)
     case .solo: select(.solo)
     case .theme(let choice): appearance = choice
+    case .invite, .startMic, .resumeMic, .pauseMic:
+      guard action == primaryAction, correction == nil else { return }
+      if action == .invite { panel = .invite }
+      else if action == .pauseMic { mic.stop() }
+      else { mic.start() }
     case .stopMic: stopTranscript()
     }
   }
@@ -201,10 +214,11 @@ struct SessionView: View {
     highlight = nil
   }
 
-  func joinDemo() {
+  func joinDemo(preview: Bool = false) {
     guard demo && !practicing else { return }
-    let target = Room(destination: destination, day: nil, simulatedAt: Date())
-    conversations[target] = target.simulation()
+    let start = Date().addingTimeInterval(preview ? -120 : 0)
+    let target = Room(destination: destination, day: nil, simulatedAt: start)
+    conversations[target] = preview ? Room.practice(start) : target.simulation()
     panel = nil
     select(target)
     simulations.insert(target)
@@ -213,7 +227,16 @@ struct SessionView: View {
   func endDemo() {
     let target = room.home
     simulations.remove(room)
+    readingPractice.remove(room)
     select(target)
+  }
+
+  func handleCaptureKey(_ event: NSEvent) -> Bool {
+    guard event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .shift],
+      event.charactersIgnoringModifiers?.lowercased() == "r", panel == nil, correction == nil,
+      let action = primaryAction else { return false }
+    if !event.isARepeat { perform(action) }
+    return true
   }
 
   var header: some View {
@@ -230,18 +253,25 @@ struct SessionView: View {
           }
         }
         Spacer()
-        if (!demo && book.ready) || (demo && !room.isThread && !FocusTimeline.lanes(messages).isEmpty) {
-          Button {
-            if quiet { showTranscript() } else { focusedRooms.insert(room) }
-          } label: {
-            Label(quiet ? "Show transcript" : "Focus", systemImage: quiet ? "text.alignleft" : "chart.bar.xaxis")
-          }.help("Hide or reveal notes without changing microphone capture")
+        if practicing && readingPractice.contains(room) {
+          Button("Hide transcript") { readingPractice.remove(room) }
+        }
+        if demo ? !room.isThread && (!practicing || readingPractice.contains(room)) : book.ready && !book.expanded.isEmpty {
+          if demo {
+            Button { TranscriptCopy.copy(messages) } label: {
+              Image(systemName: "doc.on.doc")
+            }.help("Copy Transcript")
+          }
+          Button { large.toggle() } label: {
+            Image(systemName: "textformat.size").foregroundStyle(large ? Color.accentColor : Color.primary)
+          }.help(large ? "Use regular transcript text" : "Enlarge transcript text")
         }
         if demo {
           if practicing {
             Button("End simulation", action: endDemo).buttonStyle(.borderedProminent)
           } else {
-            Button("Start Session") { panel = .invite }.buttonStyle(.borderedProminent)
+            Button("Start Session") { if panel == nil { perform(.invite) } }
+              .buttonStyle(.borderedProminent).help("Preview a demo invitation (⇧⌘R)")
           }
         }
       }
@@ -277,14 +307,14 @@ struct SessionView: View {
                 DirectRow(message: message, highlighted: highlight == message.id, edit: { edit(message) }) { redact(message) }
               }.id(message.id)
             }
-          } else {
-            SpeakerIndex(messages: items) { id in
-              highlight = id
-              jumpToken = UUID()
-            }.id(room)
-            ForEach(Moment.group(items)) { moment in
-              TranscriptBlock(moment: moment, wide: wide, highlight: highlight, edit: { edit($0) }, redact: redact).id(moment.id)
+          } else if practicing, !readingPractice.contains(room), let start = room.simulatedAt {
+            VoiceEntry(title: "Practice session", date: start) { readingPractice.insert(room) }
+            ForEach(items.filter { !$0.entry.speech && $0.fixture == nil }) { note in
+              WrittenNote(message: note, personal: false, edit: { edit(note) }, remove: { redact(note) }).id(note.id)
             }
+          } else {
+            TranscriptPage(blocks: Moment.group(items), wide: wide,
+              highlight: highlight, edit: { edit($0) }, redact: redact)
           }
           Color.clear.frame(height: 1).id("bottom")
         }.padding(.bottom, 16).padding(.trailing, 16)
@@ -303,7 +333,7 @@ struct SessionView: View {
       }
       .onChange(of: jumpToken) { _, _ in
         if let highlight {
-          let id = room.isThread ? highlight : Moment.group(messages).first { $0.contains(highlight) }?.id ?? highlight
+          let id = room.isThread ? highlight : Moment.anchor(for: highlight, in: Moment.group(messages))
           DispatchQueue.main.async { reader.scrollTo(id, anchor: .center) }
         }
       }
@@ -357,32 +387,43 @@ struct SessionView: View {
       .overlay(RoundedRectangle(cornerRadius: 14).stroke(.quaternary))
   }
 
+  private var micButton: some View {
+    let label = mic.active ? "Pause" : !mic.problem.isEmpty ? "Retry" : book.active == nil ? "Start" : "Resume"
+    return Button {
+      if panel == nil, let primaryAction { perform(primaryAction) }
+    } label: {
+      HStack(spacing: 5) {
+        Image(systemName: mic.active ? "pause.fill" : "mic.fill")
+        Text(label)
+      }.fontWeight(.medium).padding(.horizontal, 10).frame(height: 30)
+        .foregroundStyle(mic.active ? Color.primary : Color.white)
+        .background(mic.active ? Color.secondary.opacity(0.1) : Color.accentColor, in: Capsule())
+    }.buttonStyle(.plain).fixedSize().disabled(mic.finishing)
+      .help(label + " transcript (⇧⌘R)")
+  }
+
+  private var micInput: some View {
+    let speaking = mic.active && mic.status == Activity.speech.rawValue
+    return Button { panel = .settings } label: {
+      HStack(spacing: 3) {
+        if mic.active || mic.finishing {
+          Image(systemName: speaking ? "waveform" : "mic.fill")
+            .foregroundStyle(mic.active ? Color.red : Color.secondary)
+            .frame(width: 26, height: 26)
+            .background(Color.red.opacity(speaking ? 0.12 : 0), in: Circle())
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: speaking)
+        }
+        Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
+      }.frame(minWidth: 18, minHeight: 28).contentShape(Rectangle())
+    }.buttonStyle(.plain).help(mic.deviceLabel + (mic.active ? " · " + mic.status : " · Choose microphone"))
+      .accessibilityLabel("Microphone · " + mic.deviceLabel + " " + mic.status)
+  }
+
   var composer: some View {
-    VStack(alignment: .leading, spacing: 15) {
-      HStack(spacing: 12) {
-        Button {
-          if mic.active { mic.stop() } else { mic.start() }
-        } label: {
-          Label(mic.active ? "Pause" : !mic.problem.isEmpty ? "Retry mic" : book.active == nil ? "Start" : "Resume",
-                systemImage: mic.active ? "pause.fill" : "mic.fill")
-        }.controlSize(.large).buttonStyle(.borderedProminent)
-          .tint(mic.active ? .red : accent).disabled(mic.finishing)
-        if book.active != nil {
-          Button("Stop", action: stopTranscript).controlSize(.large).disabled(ending || mic.finishing)
-        }
-        if mic.finishing || (mic.active && book.active == nil) {
-          Label(mic.status, systemImage: "mic.fill")
-            .foregroundStyle(accent).fontWeight(.medium)
-            .accessibilityLabel(mic.status).help(mic.status)
-        }
-        Spacer()
-        Button { panel = .settings } label: {
-          HStack(spacing: 6) {
-            Text(mic.deviceLabel).lineLimit(1).truncationMode(.middle)
-            Image(systemName: "chevron.down").font(.caption)
-          }
-        }.buttonStyle(.plain).foregroundStyle(.secondary).help("Choose microphone in Settings")
-      }.padding(.horizontal, 4)
+    VStack(alignment: .leading, spacing: 9) {
+      if mic.finishing || (mic.active && book.active == nil) {
+        Text(mic.status).foregroundStyle(.secondary)
+      }
       if !mic.problem.isEmpty {
         Label(mic.problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
       }
@@ -390,17 +431,23 @@ struct SessionView: View {
         Link("Open Microphone settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
       }
       slashMenu
-      HStack(spacing: 12) {
-        if !draft.isEmpty {
-          Text(book.active == nil ? "My Notes" : "Transcript").font(.caption).foregroundStyle(.secondary)
+      HStack(spacing: 8) {
+        micButton
+        if book.active != nil {
+          Button(action: stopTranscript) {
+            Image(systemName: "stop.fill").foregroundStyle(.red).frame(width: 28, height: 28)
+              .background(Color.red.opacity(0.09), in: Circle())
+          }.buttonStyle(.plain).disabled(ending || mic.finishing).help("Stop transcript").accessibilityLabel("Stop transcript")
         }
+        micInput
+        Divider().frame(height: 21).padding(.horizontal, 4)
         chatField.disabled(mic.active && book.active == nil)
         Button(action: send) {
-          Image(systemName: "arrow.up.circle.fill").font(.system(size: 28))
+          Image(systemName: "arrow.up.circle.fill").font(.system(size: 26))
             .foregroundStyle(draft.isEmpty ? Color.secondary : accent)
         }.buttonStyle(.plain).disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           .disabled(mic.active && book.active == nil).help("Save note (Return)")
-      }.padding(.horizontal, 15).padding(.vertical, 12)
+      }.padding(11)
         .background(.background, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary))
     }.padding(.top, 12).padding(.bottom, 20)
@@ -412,33 +459,10 @@ struct SessionView: View {
       Divider()
       if demo {
         timeline(wide: wide)
-          .opacity(quiet ? 0 : 1).allowsHitTesting(!quiet).accessibilityHidden(quiet)
-          .overlay {
-            if quiet {
-              FocusTimeline(messages: messages) { id in
-                showTranscript(); highlight = id; jumpToken = UUID()
-              }
-            }
-          }
         if room.isThread || practicing { demoComposer.padding(.bottom, 18) }
       } else if book.ready {
-        NotesView(book: book, wide: wide, quiet: quiet, edit: edit)
-          .opacity(quiet ? 0 : 1).allowsHitTesting(!quiet).accessibilityHidden(quiet)
-          .overlay {
-            if quiet {
-              let id = book.active ?? book.items.first(where: { $0.kind == "session" })?.id
-              let entries = id.flatMap { book.children[$0] } ?? []
-              FocusTimeline(messages: entries.map(\.message) + book.pending) { target in
-                if let record = entries.first(where: { $0.id == target }) {
-                  showTranscript(); book.reveal(record)
-                }
-              }.onAppear {
-                if let id, book.children[id] == nil { book.reload(id) }
-              }.onChange(of: book.active) { _, active in
-                if active == nil, let id { book.reload(id) }
-              }
-            }
-          }
+        NotesView(book: book, captureTitle: mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Paused",
+                  wide: wide, edit: edit)
         composer.disabled(ending)
       } else if book.problem.isEmpty {
         ProgressView("Opening encrypted notes…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -460,15 +484,15 @@ struct SessionView: View {
           if panel == .search || panel == .switcher {
             SearchPane(panel: $panel, room: room, select: select,
                        library: conversations.filter { $0.key != .solo },
-                       notes: book, reveal: { record in showTranscript(); book.reveal(record); self.panel = nil }) { hit in
+                       notes: book, reveal: { record in book.reveal(record); self.panel = nil }) { hit in
               select(hit.room)
-              showTranscript()
+              if simulations.contains(hit.room) { readingPractice.insert(hit.room) }
               highlight = hit.message.id
               jumpToken = UUID()
               self.panel = nil
             } close: { self.panel = nil }
           } else if panel == .invite {
-            Invite(destination: destination, join: joinDemo) { self.panel = nil }
+            Invite(destination: destination, join: { joinDemo() }) { self.panel = nil }
           } else if panel == .history {
             SessionHistory(rooms: history, current: room) { target in
               self.panel = nil
@@ -507,7 +531,9 @@ struct SessionView: View {
         // Window shortcuts also work when no SwiftUI control has focus.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
           guard event.window == NSApp.keyWindow, event.window?.sheetParent == nil,
-            event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+            event.window?.attachedSheet == nil else { return event }
+          if handleCaptureKey(event) { return nil }
+          guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
           else { return event }
           if event.keyCode == 48 && (panel == .search || panel == .switcher) {
             panel = panel == .search ? .switcher : .search
@@ -532,6 +558,7 @@ struct SessionView: View {
         #else
         mic.refreshInputs()
         if !demo { book.open() }
+        if demo && CommandLine.arguments.contains("--practice") { joinDemo(preview: true) }
         typing = !demo
         #endif
       }

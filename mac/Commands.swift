@@ -42,7 +42,7 @@ enum Destination: String, CaseIterable {
 }
 
 enum Action: Hashable {
-  case switcher
+  case switcher, invite, startMic, pauseMic, resumeMic
   case settings, find, compose, demo, solo, stopMic, theme(Appearance)
 
   var label: String {
@@ -53,7 +53,11 @@ enum Action: Hashable {
     case .compose: "Type a message"
     case .demo: "Try Night train demo"
     case .solo: "Open My Notes"
-    case .stopMic: "Stop transcript"
+    case .invite: "Start Session…"
+    case .startMic: "Start Transcript"
+    case .pauseMic: "Pause Transcript"
+    case .resumeMic: "Resume Transcript"
+    case .stopMic: "Stop Transcript"
     case .theme(let value): "Appearance · \(value.rawValue)"
     }
   }
@@ -65,6 +69,9 @@ enum Action: Hashable {
     case .compose: "square.and.pencil"
     case .demo: "person.3"
     case .solo: "person"
+    case .invite: "person.2"
+    case .startMic, .resumeMic: "mic"
+    case .pauseMic: "pause.circle"
     case .stopMic: "stop.circle"
     case .theme(.auto): "circle.lefthalf.filled"
     case .theme(.light): "sun.max"
@@ -75,6 +82,9 @@ enum Action: Hashable {
   func matches(_ query: String) -> Bool {
     let keywords: String
     switch self {
+    case .invite: keywords = "invite demo meeting transcript"
+    case .startMic, .resumeMic: keywords = "start session record microphone dictation"
+    case .pauseMic, .stopMic: keywords = "session record microphone dictation"
     case .theme: keywords = "theme color mode"
     case .find: keywords = "search messages"
     case .compose: keywords = "compose write"
@@ -126,6 +136,9 @@ struct CommandPalette: View {
               Image(systemName: action.icon).frame(width: 18)
               Text(action.label)
               Spacer()
+              if [.invite, .startMic, .pauseMic, .resumeMic].contains(action) {
+                Text("⇧⌘R").foregroundStyle(.secondary)
+              }
               if action == .switcher { Text("⌘K").foregroundStyle(.secondary) }
               if action == .settings { Text("⌘,").foregroundStyle(.secondary) }
               if action == .theme(appearance) { Image(systemName: "checkmark") }

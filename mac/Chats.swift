@@ -92,6 +92,23 @@ extension Room {
     }
   }
 
+  static func practice(_ start: Date) -> [Message] {
+    let script: [(UInt64, String, Bool, String)] = [
+      (2, "Maya", true, "Can we pick one meeting spot? Last time we waited at opposite ends of the station."),
+      (10, "You", true, "How about the clock inside the north entrance? We can see the departure board from there."),
+      (23, "Maya", false, "Meet under the clock at 7:15."),
+      (39, "Leo", true, "I’ll grab the tickets on the way in. Has anyone checked which carriage we’re in?"),
+      (56, "You", false, "Carriage C · Seats 12–15"),
+      (75, "Maya", true, "Perfect. I’ll bring breakfast for the train."),
+      (92, "Leo", false, "I’ve got coffee covered.")
+    ]
+    return script.map { seconds, author, speech, text in
+      Message(entry: Entry(id: seconds, ms: seconds * 1000,
+        unixMS: UInt64(start.timeIntervalSince1970 * 1000) + seconds * 1000,
+        pending: false, text: text, speech: speech), author: author)
+    }
+  }
+
   func simulation() -> [Message] {
     guard let date = simulatedAt else { return [] }
     let speaker = destination.speaker

@@ -14,12 +14,17 @@ struct Moment: Identifiable {
     return notice?.id == target || speech.contains { $0.id == target } || notes.contains { $0.id == target }
   }
 
+  static func anchor(for id: UInt64, in blocks: [Moment]) -> UInt64 {
+    blocks.first { $0.speech.contains(where: { $0.id == id }) }?.speech.first?.id ?? id
+  }
+
   static func group(_ messages: [Message]) -> [Moment] {
     var groups: [Moment] = []
     var previous: Message?
     for message in messages {
       if message.fixture == .join || message.fixture == .removed {
         groups.append(Moment(notice: message))
+        previous = nil
         continue
       }
       if !message.entry.speech {
@@ -32,8 +37,8 @@ struct Moment: Identifiable {
       let gap = previous.map { message.date.timeIntervalSince($0.date) } ?? 0
       let newSpeaker = previous?.author != message.author || gap >= 20
       if let last = groups.last, last.notice == nil,
-         (last.speech.isEmpty || (!newSpeaker && gap < 12 && last.speech.count < 5
-          && last.speech.reduce(0, { $0 + $1.entry.text.count }) < 480)) {
+         (last.speech.isEmpty || (!newSpeaker && (message.entry.pending || (gap < 12 && last.speech.count < 5
+          && last.speech.reduce(0, { $0 + $1.entry.text.count }) < 480)))) {
         if last.speech.isEmpty { groups[groups.count - 1].showName = newSpeaker }
         groups[groups.count - 1].speech.append(message)
       } else {
@@ -66,9 +71,6 @@ struct Moment: Identifiable {
   static func check() {
     let rows = fixtures()
     let groups = group(rows)
-    let speakers = SpeakerIndex.speakers(rows)
-    precondition(speakers.flatMap { $0 }.count == 64)
-    precondition(SpeakerIndex.speakers([rows[0].erased]).isEmpty)
     precondition(rows[0].corrected("Change")?.entry.ms == rows[0].entry.ms)
     precondition(rows[0].erased.corrected("Change") == nil && rows[39].corrected("Change") == nil)
     precondition(groups.count < 22 && groups.flatMap(\.speech).count == 64)
@@ -80,118 +82,249 @@ struct Moment: Identifiable {
   }
 }
 
-struct TranscriptBlock: View {
-  let moment: Moment
-  let wide: Bool
-  let highlight: UInt64?
-  let edit: (Message) -> Void
-  let redact: (Message) -> Void
-  var visibility: (UInt64, Bool) -> Void = { _, _ in }
-
-  private var text: AttributedString {
-    var line = AttributedString()
-    for phrase in moment.speech where !phrase.entry.pending {
-      if !line.characters.isEmpty { line += AttributedString(" ") }
-      var part = AttributedString(phrase.entry.text)
-      if phrase.id == highlight { part.backgroundColor = .accentColor.opacity(0.25) }
-      line += part
-    }
-    return line
+// Copy from records, never from the display (which can contain pending marks).
+enum TranscriptCopy {
+  static func text(_ messages: [Message]) -> String {
+    messages.filter { !$0.entry.pending && $0.fixture != .removed && $0.fixture != .join }
+      .sorted { ($0.entry.unixMS, $0.id) < ($1.entry.unixMS, $1.id) }
+      .map { row in
+        let author = row.display + (row.entry.speech ? "" : " (note)")
+        return "[\(clock(row.entry.ms))] \(author)  \(row.entry.text)"
+      }.joined(separator: "\n")
   }
 
-  @ViewBuilder private var paragraph: some View {
-    if let first = moment.speech.first {
-      HStack(alignment: .firstTextBaseline, spacing: 10) {
-        Menu {
-          ForEach(moment.speech) { phrase in
-            Section(phrase.date.formatted(date: .abbreviated, time: .standard)) {
-              Text(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
-              if phrase.canRedact {
-                Button("Edit phrase…") { edit(phrase) }
-                Button("Redact this phrase", role: .destructive) { redact(phrase) }
-              }
-            }
-          }
-        } label: {
-          Text(clock(first.entry.ms)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-          .help("Phrase times, edit and redaction")
-        VStack(alignment: .leading, spacing: 5) {
-          if moment.showName {
-            HStack(spacing: 8) {
-              Text(first.display).fontWeight(.semibold)
-              Text(first.date, format: .dateTime.month().day().hour().minute().second())
-                .foregroundStyle(.secondary)
-            }.font(.callout)
-          }
-          if !text.characters.isEmpty {
-            Text(text).font(.system(size: 16)).lineSpacing(4).textSelection(.enabled)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-          if moment.speech.contains(where: { $0.entry.pending }) { PendingMark() }
-        }.frame(maxWidth: .infinity, alignment: .leading)
-      }
-    }
+  static func copy(_ messages: [Message]) {
+    let value = text(messages)
+    guard !value.isEmpty else { NSSound.beep(); return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(value, forType: .string)
   }
+}
 
-  private var notes: some View {
-    VStack(spacing: 8) {
-      ForEach(moment.notes) { note in
-        MessageRow(message: note, wide: false, highlighted: note.id == highlight,
-                   edit: { edit(note) }, redact: { redact(note) }).card
-          .id(note.id)
-          .onScrollVisibilityChange(threshold: 0.001) { visibility(note.id, $0) }
-      }
-    }
-  }
+struct Passage: Identifiable {
+  let messages: [Message]
+  let named: Bool
+  var first: Message { messages[0] }
+  var id: UInt64 { first.id }
 
-  var body: some View {
-    if let notice = moment.notice {
-      MessageRow(message: notice, wide: wide, highlighted: false, redact: {})
-    } else if wide {
-      HStack(alignment: .top, spacing: 18) {
-        VStack(alignment: .leading) { paragraph }.frame(maxWidth: .infinity)
-        notes.frame(width: 295)
-      }.padding(.top, moment.showName ? 8 : 0)
-    } else {
-      VStack(alignment: .leading, spacing: 8) { paragraph; notes }
+  static func rows(_ blocks: [Moment], wide: Bool) -> [Passage] {
+    blocks.flatMap { block -> [Passage] in
+      if let notice = block.notice { return [Passage(messages: [notice], named: false)] }
+      var rows: [Passage] = []
+      if !block.speech.isEmpty { rows.append(Passage(messages: block.speech, named: block.showName)) }
+      if !wide { rows += block.notes.map { Passage(messages: [$0], named: true) } }
+      return rows
     }
   }
 }
 
-// Only actual phrase onsets are known. Never infer duration or speaker volume.
-struct SpeakerIndex: View {
-  let messages: [Message]
-  let jump: (UInt64) -> Void
-  @ViewState private var expanded = false
+// Keep timestamps outside the selection. One text storage spans all the loaded
+// paragraphs, so standard macOS selection works across line and speaker breaks.
+struct TranscriptDocument {
+  let text = NSMutableAttributedString()
+  var offsets: [UInt64: Int] = [:]
 
-  static func speakers(_ messages: [Message]) -> [[Message]] {
-    let spoken = messages.filter { $0.entry.speech && !$0.entry.pending && $0.fixture == nil }
-    return Dictionary(grouping: spoken, by: \.author).values.sorted {
-      $0[0].entry.ms < $1[0].entry.ms
+  init(rows: [Passage], highlight: UInt64?, large: Bool, solo: Bool) {
+    let size: CGFloat = large ? 19 : 15.5
+    let style = NSMutableParagraphStyle()
+    style.lineSpacing = large ? 6 : 4
+    style.paragraphSpacing = 15
+    let font = NSFont.systemFont(ofSize: size)
+    func append(_ string: String, _ color: NSColor, _ face: NSFont, selected: Bool = false) {
+      var attributes: [NSAttributedString.Key: Any] = [
+        .font: face, .foregroundColor: color, .paragraphStyle: style
+      ]
+      if selected { attributes[.backgroundColor] = NSColor.controlAccentColor.withAlphaComponent(0.22) }
+      text.append(NSAttributedString(string: string, attributes: attributes))
     }
+    for row in rows {
+      if text.length > 0 { append("\n", .labelColor, font) }
+      offsets[row.id] = text.length
+      let note = !row.first.entry.speech
+      if row.named && (!solo || note) {
+        let label = (solo ? "" : row.first.display) + (note ? (solo ? "Note" : " · Note") : "")
+        append(label + "   ", note ? .controlAccentColor : .labelColor, .systemFont(ofSize: 13, weight: .semibold))
+      }
+      var written = false
+      var pending = false
+      for message in row.messages {
+        if message.entry.pending { pending = true; continue }
+        if written { append(" ", .labelColor, font) }
+        let muted = message.fixture == .removed || message.fixture == .join
+        append(message.entry.text, muted ? .secondaryLabelColor : .labelColor,
+               muted ? .systemFont(ofSize: 13) : font, selected: message.id == highlight)
+        written = true
+      }
+      if pending {
+        append((written ? "\u{00a0}" : "") + "…", .secondaryLabelColor, font)
+      }
+    }
+  }
+}
+
+final class TranscriptTextView: NSTextView {
+  var offsets: [UInt64: Int] = [:]
+  var positions: [UInt64: CGFloat] = [:]
+  var report: (([UInt64: CGFloat]) -> Void)?
+  var selecting: (() -> Void)?
+
+  override func mouseDown(with event: NSEvent) {
+    selecting?()
+    super.mouseDown(with: event)
+  }
+
+  func display(_ document: TranscriptDocument) {
+    offsets = document.offsets
+    guard let storage = textStorage, !storage.isEqual(to: document.text) else { return }
+    let selection = selectedRange()
+    let old = storage.string as NSString
+    let new = document.text.string as NSString
+    // Keep only a selection whose entire prefix is unchanged after an edit.
+    let end = NSMaxRange(selection)
+    let keep = selection.length > 0 && end <= min(old.length, new.length)
+      && old.substring(to: end) == new.substring(to: end)
+    storage.setAttributedString(document.text)
+    setSelectedRange(keep ? selection : NSRange(location: 0, length: 0))
+  }
+
+  func measuredHeight(width: CGFloat) -> CGFloat {
+    guard let container = textContainer, let manager = layoutManager else { return 0 }
+    if container.containerSize.width != width {
+      container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+    }
+    manager.ensureLayout(for: container)
+    var next: [UInt64: CGFloat] = [:]
+    let length = textStorage?.length ?? 0
+    for (id, start) in offsets where start < length {
+      let glyph = manager.glyphIndexForCharacter(at: start)
+      next[id] = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+    }
+    if positions != next {
+      positions = next
+      DispatchQueue.main.async { [weak self] in
+        if let self, self.positions == next { self.report?(next) }
+      }
+    }
+    return ceil(manager.usedRect(for: container).height) + 4
+  }
+}
+
+struct SelectableTranscript: NSViewRepresentable {
+  let document: TranscriptDocument
+  @Binding var positions: [UInt64: CGFloat]
+  var selecting: () -> Void
+
+  func makeNSView(context: Context) -> TranscriptTextView {
+    let view = TranscriptTextView(frame: .zero)
+    view.isEditable = false
+    view.isSelectable = true
+    view.drawsBackground = false
+    view.isRichText = false
+    view.isVerticallyResizable = false
+    view.isHorizontallyResizable = false
+    view.textContainer?.widthTracksTextView = false
+    view.textContainer?.lineFragmentPadding = 0
+    view.textContainerInset = .zero
+    view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    return view
+  }
+
+  func updateNSView(_ view: TranscriptTextView, context: Context) {
+    view.report = { if positions != $0 { positions = $0 } }
+    view.selecting = selecting
+    view.display(document)
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: TranscriptTextView, context: Context) -> CGSize? {
+    guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+    return CGSize(width: width, height: nsView.measuredHeight(width: width))
+  }
+}
+
+// Align typed notes with their paragraph without forcing the speech column
+// to break into separate text controls. Tall notes push only later notes down.
+struct AlignedColumn: Layout {
+  let tops: [CGFloat]
+  let width: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    CGSize(width: width, height: arrange(subviews, origin: nil))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    _ = arrange(subviews, origin: bounds.origin)
+  }
+
+  private func arrange(_ subviews: Subviews, origin: CGPoint?) -> CGFloat {
+    var bottom: CGFloat = 0
+    let proposal = ProposedViewSize(width: width, height: nil)
+    for (index, view) in subviews.enumerated() {
+      let top = max(tops.indices.contains(index) ? tops[index] : 0, bottom == 0 ? 0 : bottom + 10)
+      if let origin { view.place(at: CGPoint(x: origin.x, y: origin.y + top), proposal: proposal) }
+      bottom = top + view.sizeThatFits(proposal).height
+    }
+    return bottom
+  }
+}
+
+struct TranscriptPage: View {
+  let blocks: [Moment]
+  let wide: Bool
+  let highlight: UInt64?
+  var solo = false
+  let edit: (Message) -> Void
+  let redact: (Message) -> Void
+  var visibility: (UInt64, Bool) -> Void = { _, _ in }
+  var selecting: () -> Void = {}
+  @AppStorage("largeTranscript") private var large = false
+  @ViewState private var positions: [UInt64: CGFloat] = [:]
+
+  private func timestamp(_ row: Passage) -> some View {
+    Menu {
+      ForEach(row.messages.filter { !$0.entry.pending }) { phrase in
+        Section(phrase.date.formatted(date: .abbreviated, time: .standard)) {
+          Text(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
+          if phrase.canRedact {
+            Button("Edit…") { edit(phrase) }
+            Button("Redact", role: .destructive) { redact(phrase) }
+          }
+        }
+      }
+    } label: {
+      Text(clock(row.first.entry.ms)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+      .disabled(row.messages.allSatisfy { $0.entry.pending })
+      .help("Phrase times, edit and redaction")
   }
 
   var body: some View {
-    let groups = Self.speakers(messages)
-    if !groups.isEmpty {
-      DisclosureGroup("Speaker activity", isExpanded: $expanded) {
-        VStack(alignment: .leading, spacing: 8) {
-          ForEach(groups, id: \.first!.author) { group in
-            HStack {
-              Text(group[0].display).fontWeight(.medium).frame(width: 110, alignment: .leading)
-              ScrollView(.horizontal) {
-                LazyHStack(spacing: 8) {
-                  ForEach(group) { message in
-                    Button(clock(message.entry.ms)) { jump(message.id) }
-                      .monospacedDigit().help(message.entry.text)
-                  }
-                }
-              }.frame(height: 30)
+    let rows = Passage.rows(blocks, wide: wide)
+    let notes = blocks.flatMap(\.notes)
+    HStack(alignment: .top, spacing: 18) {
+      SelectableTranscript(document: TranscriptDocument(rows: rows, highlight: highlight, large: large, solo: solo),
+                           positions: $positions, selecting: selecting)
+        .frame(maxWidth: .infinity, minHeight: 25)
+        .padding(.leading, 72)
+        .overlay(alignment: .topLeading) {
+          let tops = rows.map { (positions[$0.id] ?? 0) + (large ? 4 : 2) }
+          AlignedColumn(tops: tops, width: 58) {
+            ForEach(rows) { row in
+              timestamp(row).opacity(positions[row.id] == nil ? 0 : 1).id(row.id)
             }
           }
         }
-      }.font(.callout).padding(.vertical, 4)
-    }
+      if wide && !notes.isEmpty {
+        let tops = blocks.flatMap { block in
+          block.notes.map { _ in positions[block.speech.first?.id ?? block.id] ?? 0 }
+        }
+        AlignedColumn(tops: tops, width: 276) {
+          ForEach(notes) { note in
+            MessageRow(message: note, wide: false, highlighted: note.id == highlight,
+              edit: { edit(note) }, redact: { redact(note) }).card
+              .id(note.id).onScrollVisibilityChange(threshold: 0.001) { visibility(note.id, $0) }
+          }
+        }
+      }
+    }.padding(.vertical, 6)
   }
 }

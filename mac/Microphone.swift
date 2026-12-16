@@ -181,7 +181,8 @@ final class Microphone: ObservableObject {
 
   private var token = UUID()
   private var capture: Capture?
-  private var pending: [UInt64: UInt64] = [:]
+  // Capture onset → phrase ID. Use the same onset for pending and final rows.
+  private(set) var pending: [UInt64: UInt64] = [:]
   private var decoding: Set<UInt64> = []
   var didBegin: () -> Void = {}
   var didFinish: () -> Void = {}
@@ -191,6 +192,9 @@ final class Microphone: ObservableObject {
 
   func start() {
     guard !active && !finishing else { return }
+    #if STENO_UI_CHECK
+    simulateInput()
+    #else
     active = true
     clearError()
     status = "Checking microphone access…"
@@ -216,6 +220,7 @@ final class Microphone: ObservableObject {
         capture.start(selected)
       }
     }
+    #endif
   }
 
   func clearError() {

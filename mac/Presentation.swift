@@ -118,7 +118,7 @@ struct MessageRow: View {
         }
       }.font(.callout)
       if row.pending {
-        PendingMark()
+        Text("…").foregroundStyle(.secondary)
       } else if notice {
         Text(row.text).italic().foregroundStyle(.secondary)
       } else if message.fixture == .timetable {

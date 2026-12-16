@@ -116,7 +116,7 @@ struct SearchPane: View {
   let room: Room
   let select: (Room) -> Void
   let library: [Room: [Message]]
-  let notes: Notebook
+  @ObservedObject var notes: Notebook
   let reveal: (Record) -> Void
   let jump: (Hit) -> Void
   let close: () -> Void
@@ -180,6 +180,86 @@ struct SearchPane: View {
     } catch { records = []; searchError = true }
   }
 
+  private func tab(_ title: String, _ target: Panel) -> some View {
+    let selected = panel == target
+    return Button { panel = target; focused = true } label: {
+      Text(title).font(.callout.weight(.medium))
+        .foregroundStyle(selected ? Color.primary : Color.secondary)
+        .padding(.vertical, 10)
+        .overlay(alignment: .bottom) {
+          if selected { Capsule().fill(Color.accentColor).frame(height: 2) }
+        }
+    }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
+  private var filters: [String] {
+    [all ? "All demos" : nil, person == "Everyone" ? nil : person,
+     media == .any ? nil : media.rawValue].compactMap { $0 }
+  }
+
+  private func filterMenu(_ people: [String]) -> some View {
+    Menu {
+      Picker("Search in", selection: $all) {
+        Text(room == .solo ? "My Notes" : "This conversation").tag(false)
+        Text("All demo conversations").tag(true)
+      }.pickerStyle(.inline)
+      Divider()
+      if people.count > 1 {
+        Picker("From", selection: $person) {
+          Text("Everyone").tag("Everyone")
+          ForEach(people, id: \.self) { author in
+            Text(Destination(rawValue: author)?.display ?? author).tag(author)
+          }
+        }.pickerStyle(.menu)
+      }
+      Picker("Type", selection: $media) {
+        ForEach(Media.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      }.pickerStyle(.menu)
+      if !filters.isEmpty {
+        Divider()
+        Button("Clear filters") { clearFilters() }
+      }
+    } label: {
+      HStack(spacing: 5) {
+        Image(systemName: filters.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+        Text(filters.isEmpty ? "Filters" : filters.joined(separator: " · ")).lineLimit(1)
+      }.font(.callout).foregroundStyle(filters.isEmpty ? Color.secondary : Color.accentColor)
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+      .accessibilityLabel("Search filters")
+  }
+
+  private func clearFilters() {
+    all = false
+    person = "Everyone"
+    media = .any
+    focused = true
+  }
+
+  private func result(_ hit: Hit, selected: Bool) -> some View {
+    Button { choose(hit) } label: {
+      HStack(alignment: .top, spacing: 12) {
+        Image(systemName: hit.message.entry.speech ? "waveform" : "text.bubble")
+          .frame(width: 18).foregroundStyle(selected ? Color.accentColor : Color.secondary)
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 6) {
+            if hit.room != .solo { Text(hit.message.display).fontWeight(.medium) }
+            if all { Text(hit.room.name).foregroundStyle(.secondary).lineLimit(1) }
+            if !hit.room.isThread && hit.room != .solo {
+              Text(hit.room.title).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Text(hit.message.date, format: .dateTime.month().day().hour().minute())
+              .foregroundStyle(.secondary).font(.caption)
+          }.font(.callout)
+          Text(verbatim: hit.message.entry.text).lineLimit(2).multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }.padding(11).background(selected ? Color.accentColor.opacity(0.11) : .clear,
+        in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
+    }.buttonStyle(.plain).focusable(false).id(hit.id)
+      .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
   var body: some View {
     let switching = panel == .switcher
     let rooms = all ? library.keys.filter { $0 != .solo }.sorted { $0.name + $0.label < $1.name + $1.label } : [room]
@@ -189,10 +269,10 @@ struct SearchPane: View {
     let hits = switching ? [] : Hit.find(query, rooms: rooms, library: source, person: person, media: media)
     let items = destinations
     let count = max(1, switching ? items.count : hits.count)
-    return VStack(alignment: .leading, spacing: 12) {
-      HStack {
+    return VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 11) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField(switching ? "Find people, groups or chats…" : "Search messages and speech…", text: $query)
+        TextField(switching ? "Find people, groups or chats…" : "Search " + (all ? "all demo conversations" : room.name) + "…", text: $query)
           .textFieldStyle(.plain).font(.title3).focused($focused)
           .onKeyPress(.downArrow) { index = (index + 1) % count; return .handled }
           .onKeyPress(.upArrow) { index = (index + count - 1) % count; return .handled }
@@ -204,65 +284,34 @@ struct SearchPane: View {
           }
         Button(action: close) { Image(systemName: "xmark.circle.fill") }
           .buttonStyle(.plain).help("Close (Esc)")
-      }
-      HStack {
-        Picker("Category", selection: Binding(get: { switching }, set: { panel = $0 ? .switcher : .search })) {
-          Text("Conversations  ⌘K").tag(true)
-          Text("Content  ⌘F").tag(false)
-        }.labelsHidden().pickerStyle(.segmented)
+      }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 6)
+      HStack(spacing: 18) {
+        tab("Conversations", .switcher).help("⌘K")
+        tab("Content", .search).help("⌘F")
         Spacer()
-        Text("Tab to switch").font(.caption).foregroundStyle(.secondary)
-      }
+        if !switching {
+          filterMenu(people)
+          if !filters.isEmpty {
+            Button(action: clearFilters) { Image(systemName: "xmark") }
+              .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear filters")
+          }
+        }
+      }.padding(.horizontal, 20)
       Divider()
       if switching {
-        conversations(items)
+        conversations(items).padding(10)
       } else {
-      HStack {
-        Picker("Scope", selection: $all) {
-          Text(room == .solo ? "My Notes" : "Here").tag(false)
-          Text("All demo conversations").tag(true)
-        }.pickerStyle(.segmented)
-        Button("Reset") { all = false; person = "Everyone"; media = .any; focused = true }
-          .disabled(!all && person == "Everyone" && media == .any)
-      }
-      HStack(spacing: 16) {
-        Picker("From", selection: $person) {
-          Text("Everyone").tag("Everyone")
-          ForEach(people, id: \.self) { author in
-            Text(Destination(rawValue: author)?.display ?? author).tag(author)
-          }
-        }.frame(width: 196)
-        Picker("Type", selection: $media) {
-          ForEach(Media.allCases, id: \.self) { Text($0.rawValue) }
-        }.pickerStyle(.segmented)
-      }
-      if personal && searchError { Text("History search unavailable").foregroundStyle(.secondary) }
-      Text("\(hits.count) \(hits.count == 1 ? "result" : "results") · ↑ ↓ Navigate · ↩ Jump").font(.caption).foregroundStyle(.secondary)
-      Divider()
       ScrollViewReader { reader in
         ScrollView {
-          LazyVStack(spacing: 6) {
-            if hits.isEmpty { Text("No matches. Try fewer letters or widen the scope.").padding() }
-            ForEach(Array(hits.enumerated()), id: \.element.id) { i, hit in
-              Button { choose(hit) } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                  HStack {
-                    Text(hit.room.name + " · " + hit.room.label + (hit.room == .solo ? "" : " · Demo")).fontWeight(.medium)
-                    Spacer()
-                    if hit.room.isThread || hit.room == .solo {
-                      Text(hit.message.date, format: .dateTime.month().day().hour().minute())
-                    } else { Text(clock(hit.message.entry.ms)).monospacedDigit() }
-                  }.font(.caption).foregroundStyle(.secondary)
-                  Label(hit.message.display, systemImage: hit.message.entry.speech ? "waveform" : "keyboard")
-                    .font(.callout.bold())
-                  Text(verbatim: hit.message.entry.text).lineLimit(3).multilineTextAlignment(.leading)
-                }.padding(11).frame(maxWidth: .infinity, alignment: .leading)
-                  .background(i == index ? Color.accentColor.opacity(0.14) : .clear,
-                    in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
-              }.buttonStyle(.plain).focusable(false).id(hit.id)
-                .accessibilityAddTraits(i == index ? .isSelected : [])
+          LazyVStack(spacing: 2) {
+            if hits.isEmpty {
+              Text(personal && searchError ? "History search unavailable" : "No matching messages")
+                .foregroundStyle(.secondary).padding(.top, 50)
             }
-          }
+            ForEach(Array(hits.enumerated()), id: \.element.id) { i, hit in
+              result(hit, selected: i == index)
+            }
+          }.padding(10)
         }.onChange(of: index) { _, i in
           if hits.indices.contains(i) { reader.scrollTo(hits[i].id) }
         }.onChange(of: hits.map(\.id)) { _, ids in
@@ -271,12 +320,19 @@ struct SearchPane: View {
         }
       }
       }
-    }.padding(18).frame(width: 550, height: 470)
+      Divider()
+      HStack {
+        Text("⇥  Switch tab")
+        Spacer()
+        Text("↑ ↓  Navigate     ↩  Open")
+      }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.vertical, 10)
+    }.frame(width: 560, height: 450)
       .onChange(of: panel) { _, _ in index = 0; focused = true; lookup() }
       .onChange(of: query) { _, _ in index = 0; lookup() }
       .onChange(of: notes.revision) { _, _ in lookup() }
       .onAppear { lookup(); DispatchQueue.main.async { focused = true } }
       .onChange(of: all) { _, _ in person = "Everyone"; focused = true; lookup() }
+      .onChange(of: people) { _, names in if !names.contains(person) { person = "Everyone" } }
       .onChange(of: person) { _, _ in focused = true }
       .onChange(of: media) { _, _ in focused = true }
   }

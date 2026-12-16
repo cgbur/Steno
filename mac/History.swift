@@ -88,6 +88,19 @@ enum HistoryDB {
     return try JSONDecoder().decode(HistoryReply.self, from: Data(bytes: ptr, count: strlen(ptr)))
   }
 
+  // Copy the whole transcript without expanding history or changing the scroll position.
+  static func transcript(_ id: UInt64) throws -> [Message] {
+    guard id > 0 else { throw HistoryError.invalid }
+    var result: [Message] = []
+    var cursor: UInt64?
+    while true {
+      guard let rows = try call("page", id: id, before: cursor).rows else { throw HistoryError.invalid }
+      result += rows.map(\.message)
+      guard rows.count == 51 else { return result }
+      cursor = rows.last?.id
+    }
+  }
+
   static func checkKeychain() throws {
     let service = "local.steno.test." + UUID().uuidString
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -254,7 +267,6 @@ final class Notebook: ObservableObject {
       accumulated = 0
       guard let id = write("session") else { return }
       active = id
-      expanded.insert(id)
       reload()
     }
     captureWall = UInt64(Date().timeIntervalSince1970 * 1000)
@@ -283,9 +295,10 @@ final class Notebook: ObservableObject {
     guard ready else { return }
     revision += 1
     let start = origin ?? 0
-    pending = Entry.read().filter(\.pending).map { row in
-      Message(entry: Entry(id: UInt64.max - row.id,
-        ms: accumulated + row.ms - min(start, row.ms), unixMS: row.unixMS,
+    pending = (microphone?.pending ?? [:]).map { onset, id in
+      let offset = onset - min(start, onset)
+      return Message(entry: Entry(id: UInt64.max - id,
+        ms: accumulated + offset, unixMS: captureWall + offset,
         pending: true, text: "", speech: true), author: "You")
     }
   }
@@ -400,6 +413,9 @@ final class Notebook: ObservableObject {
     book.redact(first.id, parent: long)
     precondition(book.children[long]!.last!.removed && book.items.first?.preview == "Segment 1")
     book.finish()
+    let full = TranscriptCopy.text(try HistoryDB.transcript(long))
+    precondition(full.split(separator: "\n").count == 64 && !full.contains("Segment 0"))
+    precondition(full.contains("Segment 1") && full.contains("Segment 64"))
     book.reveal(first)
     precondition(book.children[long]?.count == 65)
     print("Pending/paused transcript notes, edits, redaction, stop, reopen, jump and independent note passed")
