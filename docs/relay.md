@@ -1,0 +1,46 @@
+# Relay operations and hosting proposal
+
+## What runs today
+
+The standalone relay listens on loopback for a fixed status check. It has four blocking workers, each with a two-second socket read and write timeout. Start it with `cargo run --locked -p steno-relay`. Run `target/debug/steno-relay --probe` in another terminal. The encrypted two-peer experiment starts a separate, short-lived listener in its own process. Neither listener provides public accounts, room authorization or remote delivery. Keep both on loopback.
+
+The status process writes a startup event and a JSON summary every 15 seconds to stderr. Run `cargo test --locked -p steno-peer --test pair -- --nocapture` for the pair summary. Each process has independent counters. No external monitoring service receives these events.
+
+| Field in `relay.totals` | Meaning |
+| --- | --- |
+| `unix_s`, `schema` | UTC snapshot time in seconds and schema version |
+| `active`, `peak_active` | Current and peak operations. One pair is one operation. |
+| `probes_ok`, `probes_rejected`, `probe_failures`, `accept_failures` | Valid status requests, unexpected messages, handshake or I/O failures, and listener errors |
+| `pairs_closed`, `pairs_interrupted`, `pair_failures` | WebSocket close, deliberate test interruption, and other failed exchanges |
+| `frames_forwarded`, `bytes_forwarded` | Successful binary writes, including handshakes, counted on exchange completion |
+| `duration_le_10ms`, `duration_le_100ms`, `duration_le_1s`, `duration_over_1s` | Disjoint duration buckets. Pair latency includes waiting for both peers. |
+
+Counters reset when the process restarts. Compute rates from successive deltas within one process lifetime. A WebSocket write or clean close cannot establish delivery. Only the authenticated recipient's receipt confirms local commit. A relay cannot reliably diagnose an incorrect encryption key from a socket close.
+
+Only fixed field names, a snapshot time and numbers enter the summary. Keep payloads, keys, raw errors, request headers, tokens, URLs, addresses and user, room and device identifiers out of diagnostics. Even aggregate counts can reveal usage in a small deployment. Restrict log access and keep retention short. The fixture scripts print the two synthetic sentences for test verification.
+
+## Proposed first hosted deployment
+
+Start in one region with invite-only one-to-one sessions. Keep the local and hosted transports behind the same interface. The existing paired loopback code uses synchronous, alternating binary exchanges. It needs a hosted transport adapter and independent endpoint identity before this can ship.
+
+1. **API Gateway WebSocket** owns each secure connection. Authenticate the registered device during connection. Use a short-lived credential and require possession of that device's key. Client-side verification of the peer's key remains independent.
+2. **Stateless Rust Lambda handlers** handle connect, route and disconnect. Authorize the current sender, room membership, recipient and limits on every send. Authentication on connect alone cannot cover later removal or revocation. Bound frame size, invitation creation, connections, fan-out and bytes per account. Reject unrecognized routes. Never accept a raw target connection ID from a sender.
+3. **DynamoDB on demand** holds durable device approvals and membership plus expiring connection records. Key connections by opaque device ID and store the current connection ID, generation and expiry. Use conditional writes so a late disconnect cannot remove a newer connection. Use strongly consistent authorization reads where a stale allow would leak access. Keep room access bounded and avoid any shared global traffic counter on the write path.
+4. The handler sends opaque encrypted envelopes through the [connection management API](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-how-to-call-websocket-api-connections.html). The sending Mac keeps an encrypted outbox until the receiving Mac acknowledges the committed revision. A lost acknowledgment causes an idempotent retry. Keep audio, transcripts and offline queues on devices for this version. Both Macs must overlap online to sync. Asynchronous delivery while the sender is offline would require a separate decision about encrypted mailbox retention.
+
+An individual function failure loses no durable peer state. On delivery uncertainty, reconnect with jittered backoff, reauthenticate, establish fresh encryption state and retry outstanding revisions. Preserve redactions across retries. During a regional outage, continue local capture and queue pending changes on the device. This proposal has no cross-region failover.
+
+## Limits to test before launch
+
+- [API Gateway rejects incoming binary messages](https://docs.aws.amazon.com/apigateway/latest/developerguide/websocket-api-develop-binary-media-types.html). Base64-encode ciphertext inside a text envelope and cap the entire serialized envelope below 32 KiB. The current 65,535-byte wire limit is too large. Bound batching before encryption and test exact encoded lengths.
+- [WebSocket quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-execution-service-websocket-limits-table.html) include a two-hour maximum connection, ten-minute idle timeout and a default regional limit of 500 new connections per second per account. Test staggered renewal, idle recovery, delayed callbacks and mass reconnection. Check Lambda concurrency, management API and database limits under the same test.
+- [Disconnect is best effort](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-websocket-api-route-keys-connect-disconnect.html). Invalidate stale destinations on failed sends. Check expiry on each read. [DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html) may take days to clean up.
+- [On-demand capacity](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/on-demand-capacity-mode.html) can throttle during sudden growth. Test throttling, a hot room, downstream timeouts, offline peers, duplicate sends and revocation during retry. A healthy status probe alone says little about these failures.
+
+## Cost and visibility
+
+Model connection minutes, messages in both directions, acknowledgments, group fan-out and reconnect traffic separately. Never send samples, partial words or mic activity for each audio frame.
+
+For illustration, 1,000 people in 500 pairs talking for one hour daily for 30 days use 1.8 million connection minutes. Six finalized phrases per pair per minute produce 5.4 million updates. One inbound send, one outbound delivery and the same two legs for a receipt give 21.6 million billable messages assuming one small frame each. At the [US East (N. Virginia) pricing example](https://aws.amazon.com/api-gateway/pricing/), the gateway subtotal is $21.60 for messages and $0.45 for connections. This excludes handshakes, presence, retries, other messages, Lambda, database operations, logs, metrics, alarms, transfer and tax. Verify current regional pricing and traffic assumptions before deploying.
+
+Use aggregate CloudWatch metrics for connection attempts, authorization denials, bytes, stale destinations, handler errors, throttles, latency and capacity. Keep dimensions limited to environment, region, route and result class. Disable payload tracing and review platform access logs separately. Use a recurring synthetic two-device exchange to measure end-to-end receipt latency and failures without collecting real message contents. Alert on repeated synthetic failures, sustained throttles, high error rates and unexpected spend. Set concurrency and rate limits as well as budget alerts. Compare managed gateway costs with a pool of long-lived Rust workers only after measuring actual traffic.

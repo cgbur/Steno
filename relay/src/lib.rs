@@ -1,8 +1,10 @@
+pub mod telemetry;
 use std::{
     net::{SocketAddr, TcpStream},
     time::Duration,
 };
 use steno_protocol::Status;
+use telemetry::{Outcome, Telemetry, METRICS};
 use tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const ADDRESS: SocketAddr =
@@ -19,13 +21,23 @@ fn config() -> WebSocketConfig {
         .max_frame_size(Some(32))
 }
 pub fn serve(stream: TcpStream) -> Option<()> {
+    serve_with(stream, &METRICS)
+}
+
+fn serve_with(stream: TcpStream, metrics: &Telemetry) -> Option<()> {
+    let mut operation = metrics.begin(Outcome::ProbeFailure);
     limit(&stream).ok()?;
     let mut ws = tungstenite::accept_with_config(stream, Some(config())).ok()?;
     match ws.read().ok()? {
         Message::Text(s) if Status::parse(&s) == Some(Status::Probe) => {
-            ws.send(Message::text(Status::Ready.wire())).ok()
+            ws.send(Message::text(Status::Ready.wire())).ok()?;
+            operation.outcome = Outcome::ProbeOk;
+            Some(())
         }
-        _ => None,
+        _ => {
+            operation.outcome = Outcome::ProbeRejected;
+            None
+        }
     }
 }
 
@@ -87,6 +99,8 @@ pub fn forward_pair(
         .map_err(|_| "WebSocket upgrade failed")?;
         Ok((ws, role.ok_or("invalid route")?))
     };
+    // Duration includes waiting for both test peers.
+    let mut operation = METRICS.begin(Outcome::PairFailure);
     let (mut first, a) = accept()?;
     let (mut second, b) = accept()?;
     if a == b {
@@ -100,13 +114,63 @@ pub fn forward_pair(
             Message::Binary(bytes) => {
                 let mut bytes = bytes.to_vec();
                 if !forward(&mut bytes) {
+                    operation.outcome = Outcome::PairInterrupted;
                     return Ok(());
                 }
+                let len = bytes.len();
                 second.send(Message::binary(bytes))?;
+                operation.frames += 1;
+                operation.bytes += len as u64;
             }
-            Message::Close(_) => return Ok(()),
+            Message::Close(_) => {
+                operation.outcome = Outcome::PairClosed;
+                return Ok(());
+            }
             _ => return Err("binary frames only".into()),
         }
         std::mem::swap(&mut first, &mut second);
+    }
+}
+
+#[test]
+fn status_telemetry_excludes_client_data() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let metrics = Telemetry::default();
+    std::thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            for _ in 0..3 {
+                serve_with(listener.accept().unwrap().0, &metrics);
+            }
+        });
+        assert_eq!(check(addr), Some(Status::Ready));
+        let (mut ws, _) = tungstenite::client(
+            format!("ws://{addr}/sensitive-path?token=secret-token"),
+            TcpStream::connect(addr).unwrap(),
+        )
+        .unwrap();
+        ws.send(Message::text("private-message")).unwrap();
+        drop(ws);
+        drop(TcpStream::connect(addr).unwrap());
+        server.join().unwrap();
+    });
+    let report = metrics.snapshot();
+    let counts = &report["counts"];
+    assert_eq!(counts["probes_ok"], 1);
+    assert_eq!(counts["probes_rejected"], 1);
+    assert_eq!(counts["probe_failures"], 1);
+    assert_eq!(counts["active"], 0);
+    assert!(counts
+        .as_object()
+        .unwrap()
+        .values()
+        .all(serde_json::Value::is_u64));
+    for forbidden in [
+        "sensitive-path",
+        "secret-token",
+        "private-message",
+        "127.0.0.1",
+    ] {
+        assert!(!report.to_string().contains(forbidden));
     }
 }

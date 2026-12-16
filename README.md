@@ -56,3 +56,7 @@ Run `./test-pair.sh target/StenoFlow.app` after building the Flow variant. For t
 The two clients run on separate threads with independent keys and temporary SQLCipher files. They authenticate pinned keys with [Noise KK](https://noiseprotocol.org/noise.html) via [snow](https://docs.rs/snow/latest/snow/) and exchange encrypted updates and receipts over actual loopback WebSockets. Tests cover rejected keys and altered ciphertext, lost receipts, duplicate delivery, offline edits, restart, ordering, redaction and batch limits. A plaintext scan of frames and files is a regression check, not a security audit.
 
 The harness supplies the trusted public keys directly. It has no user-facing pairing, account authentication, remote mailbox, group membership or GUI integration. Both devices must reconnect together. See [interaction decisions and remaining work](docs/interaction.md).
+
+## Relay operations
+
+Run `cargo run --locked -p steno-relay` for the local status listener. It emits aggregate JSON counters to stderr every 15 seconds. See [relay operations and the proposed AWS design](docs/relay.md) for the metric definitions, failure behavior, capacity limits and an example cost calculation. No hosted services are required.

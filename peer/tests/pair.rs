@@ -165,6 +165,18 @@ fn paired_websockets() -> Result<()> {
     drop(b);
     let b = Device::open(&bob, &kb, addr, false)?;
     assert_eq!(a.timeline()?, b.timeline()?);
+    let totals = steno_relay::telemetry::METRICS.snapshot();
+    let counts = &totals["counts"];
+    assert_eq!(counts["active"], 0);
+    assert_eq!(counts["pairs_interrupted"], 1);
+    assert_eq!(counts["pair_failures"], 2);
+    assert_eq!(counts["pairs_closed"], 5);
+    assert_eq!(counts["frames_forwarded"], 39);
+    assert!(counts["bytes_forwarded"].as_u64().unwrap() > 0);
+    for secret in [typed, &spoken, &earlier, "127.0.0.1", "revision"] {
+        excludes(totals.to_string().as_bytes(), secret);
+    }
+    eprintln!("{totals}");
     println!("Verified independent SQLCipher stores, restart, offline outbox, stable ordering, edits, tombstones and bounded sync");
     Ok(())
 }
