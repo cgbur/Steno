@@ -26,11 +26,20 @@ Demo content search scopes to here or all examples, with media and exact From fi
 
 Search folds case and accents, accepts fragments and ordered noncontiguous characters, and checks word edit distance. Terms of four or five characters allow one edit and longer terms allow two. Each query term must match. Exact fragments rank before approximate matches. Notices, pending rows and removed entries are excluded.
 
+## Local pair experiment
+
+The peer library accepts loopback socket addresses only. Each encrypted store binds to one endpoint and one pinned peer. The harness compares public keys with independently generated device values held in the test process. Database secrets are separate from Noise private keys. The test keeps database secrets in memory for reopening and deletes temporary stores on completion.
+
+The test relay accepts two WebSocket connections on an ephemeral loopback port. Routes assign roles only. Device authentication comes from a fresh `Noise_KK_25519_ChaChaPoly_BLAKE2s` handshake with a versioned endpoint prologue. Peers exchange no application data before the handshake completes. The relay can observe addresses, traffic sizes, timing and roles, interrupt delivery or deny service. The status listener never forwards content.
+
+Each client queues the latest version of each local entry in SQLCipher. One sync exchanges up to eight pending entries per side, each at most 1024 UTF-8 bytes. The receiver derives authorship from the paired channel and commits a batch before acknowledging the exact numbers and revisions. A lost receipt leaves updates queued. A duplicate cannot append another copy. A removed row cannot be edited back into existence. Peers order by capture wall time, author public key and local sequence. This resolves ties deterministically but cannot correct clock skew. This is a pair prototype with no remote queue, automatic retries or recovery after device loss.
+
 ## Remaining work
 
 - [ ] Test real microphone authorization, hot disconnects, long sessions, noise, sleep and recovery. Exercise VoiceOver, keyboard focus and scroll preservation under load.
 - [ ] Plan recovery and migration for local keys and databases. Preview retention effects before offering any purge. Keep manual deletion as the default and never delete automatically today.
 - [ ] Keep personal storage independent of accounts and relay addresses. Design configurable endpoints and replaceable authentication behind a common interface. Scope identity, sessions, device trust and credentials per server. Reject cross-endpoint credential forwarding, including redirects.
-- [ ] Replace the loopback status experiment with authenticated encrypted transport, verified device invitations, end-to-end content protection and membership key changes.
+- [x] Exercise encrypted two-client delivery on loopback with independent identity keys, encrypted stores and authenticated updates.
+- [ ] Design human-verifiable device invitations, app pairing, protected network transport, account authentication, mailbox limits and membership key changes. Review the protocol and key lifecycle before enabling real private communication.
 - [ ] Test separate DM and group access, late joins, author ordering, reconnect, revocation and redaction propagation across two Macs.
 - [ ] Review redistribution terms, signing, notarization and upgrade permissions before distribution.

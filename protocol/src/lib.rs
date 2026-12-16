@@ -1,4 +1,4 @@
-//! Entire wire vocabulary. No user-supplied fields.
+//! Status listener vocabulary. The isolated peer experiment uses its own encrypted channel.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Status {
     Probe,

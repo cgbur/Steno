@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "protocol", "relay", "mac"]
+members = ["core", "protocol", "relay", "mac", "peer"]
 resolver = "2"
 
 [workspace.package]

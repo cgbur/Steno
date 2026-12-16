@@ -2,7 +2,7 @@
 
 Steno is a native macOS timeline for keeping spoken ideas and typed notes together. Start a solo session, talk, type a link while you speak, then search for the moment you need. English transcription runs on the Mac.
 
-**Local developer preview.** My Notes saves typed notes and transcripts in an encrypted database on this Mac. People, groups, private chats and invitations are fictional examples. Two Macs can use My Notes independently. They cannot exchange messages or join a shared session.
+**Local developer preview.** My Notes saves typed notes and transcripts in an encrypted database on this Mac. People, groups, private chats and invitations are fictional examples. Two Macs can use My Notes independently. The SwiftUI app cannot exchange messages or join a shared session. A separate Rust harness exercises encrypted one-to-one delivery on loopback.
 
 ## Run on Apple silicon
 
@@ -33,6 +33,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 target/Steno.app/Contents/MacOS/Steno --check
 ./test-audio.sh
 ./test-ui.sh
+./test-pair.sh
 codesign --verify --deep --strict target/Steno.app
 ```
 
@@ -46,4 +47,12 @@ Microphone audio is processed in memory. There is no cloud fallback or system-au
 
 Redaction removes local text from the live database, previews and search. It cannot recall copies or guarantee forensic erasure. Unlocked processes, backups, OS snapshots, swap and crash reports remain relevant. Opening a link may launch a browser.
 
-The development relay understands only two fixed WebSocket status strings on loopback. The app’s `--check` probe can report false normally. No account, authenticated channel, shared content protocol or remote redaction exists. See [interaction decisions and remaining work](docs/interaction.md).
+The standalone development relay and the app’s optional `--check` probe use only fixed status messages. A false probe is normal. The separate encrypted test runs its own short-lived loopback relay. It never reads My Notes.
+
+## Two-client local test
+
+Run `./test-pair.sh target/StenoFlow.app` after building the Flow variant. For the default bundle use `./test-pair.sh`. The script passes the two recognized synthetic sentences from the audio check to independent Rust devices. For a faster protocol-only test with fixed strings, run `cargo test --locked -p steno-peer -- --nocapture`.
+
+The two clients run on separate threads with independent keys and temporary SQLCipher files. They authenticate pinned keys with [Noise KK](https://noiseprotocol.org/noise.html) via [snow](https://docs.rs/snow/latest/snow/) and exchange encrypted updates and receipts over actual loopback WebSockets. Tests cover rejected keys and altered ciphertext, lost receipts, duplicate delivery, offline edits, restart, ordering, redaction and batch limits. A plaintext scan of frames and files is a regression check, not a security audit.
+
+The harness supplies the trusted public keys directly. It has no user-facing pairing, account authentication, remote mailbox, group membership or GUI integration. Both devices must reconnect together. See [interaction decisions and remaining work](docs/interaction.md).
