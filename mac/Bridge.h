@@ -1,0 +1,10 @@
+#include <stdint.h>
+#include <stdbool.h>
+bool st_probe(void);
+void st_reset(void);
+void st_end(void);
+uint64_t st_ms(void);
+void st_redact(uint64_t);
+void st_add(const char *, bool, uint64_t);
+char * _Nonnull st_rows(const char *);
+void st_free(char * _Nonnull);

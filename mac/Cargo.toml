@@ -1,0 +1,11 @@
+[package]
+name = "steno-mac"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+[lib]
+crate-type = ["staticlib"]
+[dependencies]
+steno-core = { path = "../core" }
+steno-relay = { path = "../relay" }
+serde_json = "1"

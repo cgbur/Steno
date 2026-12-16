@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Steno</string>
+<key>CFBundleIdentifier</key><string>local.steno.mac</string>
+<key>CFBundleName</key><string>Steno</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>NSMicrophoneUsageDescription</key><string>Transcribe your microphone on this Mac while you choose to listen.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Steno requires on-device English recognition and disables cloud fallback.</string>
+</dict></plist>

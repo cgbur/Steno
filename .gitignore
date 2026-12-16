@@ -1,0 +1,11 @@
+/target/
+.DS_Store
+.env
+.env.*
+/models/
+/data/
+*.wav
+*.m4a
+*.sqlite*
+*.gguf
+*.safetensors

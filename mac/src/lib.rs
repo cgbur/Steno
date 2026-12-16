@@ -1,0 +1,55 @@
+//! Single-window bridge. Input strings are borrowed for the call only.
+use serde_json::json;
+use std::{
+    ffi::{c_char, CStr, CString},
+    sync::{LazyLock, Mutex},
+};
+use steno_core::{Kind, Session};
+static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(Default::default);
+#[no_mangle]
+pub extern "C" fn st_probe() -> bool {
+    steno_relay::probe()
+}
+#[no_mangle]
+pub extern "C" fn st_reset() {
+    *SESSION.lock().unwrap() = Session::default()
+}
+#[no_mangle]
+pub extern "C" fn st_end() {
+    SESSION.lock().unwrap().end()
+}
+#[no_mangle]
+pub extern "C" fn st_ms() -> u64 {
+    SESSION.lock().unwrap().elapsed()
+}
+#[no_mangle]
+pub extern "C" fn st_redact(id: u64) {
+    SESSION.lock().unwrap().redact(id)
+}
+/// # Safety
+/// text must be a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn st_add(text: *const c_char, speech: bool, ms: u64) {
+    SESSION.lock().unwrap().add(
+        &CStr::from_ptr(text).to_string_lossy(),
+        speech.then_some(ms),
+    );
+}
+/// # Safety
+/// query must be a valid NUL-terminated string. Release result with st_free.
+#[no_mangle]
+pub unsafe extern "C" fn st_rows(query: *const c_char) -> *mut c_char {
+    let rows: Vec<_> = SESSION
+        .lock()
+        .unwrap()
+        .search(&CStr::from_ptr(query).to_string_lossy())
+        .map(|e| json!({"id":e.id,"ms":e.ms,"speech":e.kind==Kind::Speech,"text":e.text}))
+        .collect();
+    CString::new(json!(rows).to_string()).unwrap().into_raw()
+}
+/// # Safety
+/// Pass a live st_rows result exactly once.
+#[no_mangle]
+pub unsafe extern "C" fn st_free(ptr: *mut c_char) {
+    drop(CString::from_raw(ptr))
+}
