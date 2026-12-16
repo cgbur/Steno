@@ -100,6 +100,7 @@ enum Library {
 struct Sidebar: View {
   let room: Room
   @ObservedObject var mic: Microphone
+  let openWorkspace: () -> Void
   let directory: [DemoAudience.Reader]
   let joined: [Room]
   let personal: [Record]
@@ -209,6 +210,11 @@ struct Sidebar: View {
       if !joined.isEmpty {
         heading("Joined · Demo")
         ForEach(joined, id: \.self) { item($0) }
+      }
+      if PilotConfig.current != nil {
+        Button(action: openWorkspace) {
+          Label("Workspace", systemImage: "person.2.wave.2").padding(.horizontal, 9).frame(height: 32)
+        }.buttonStyle(.plain).disabled(hasTranscript || mic.active || mic.finishing)
       }
       item(.library)
     }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 216).background(Color(nsColor: .windowBackgroundColor))

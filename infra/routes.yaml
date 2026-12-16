@@ -1,0 +1,53 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: WebSocket routes for the single Steno pilot workspace
+Parameters:
+  ApiId:
+    Type: String
+    AllowedPattern: '[a-z0-9]+'
+Resources:
+  Invoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: steno-pilot
+      Principal: apigateway.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/pilot/*'
+  Handler:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ApiId
+      IntegrationType: AWS_PROXY
+      IntegrationMethod: POST
+      IntegrationUri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:steno-pilot/invocations'
+  Connect:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: $connect
+      Target: !Sub 'integrations/${Handler}'
+  Disconnect:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: $disconnect
+      Target: !Sub 'integrations/${Handler}'
+  Command:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ApiId
+      RouteKey: $default
+      Target: !Sub 'integrations/${Handler}'
+  Pilot:
+    DependsOn: [Connect, Disconnect, Command, Invoke]
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref ApiId
+      AutoDeploy: true
+      StageName: pilot
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 15
+        ThrottlingRateLimit: 8
+Outputs:
+  Endpoint:
+    Value: !Sub 'wss://${ApiId}.execute-api.${AWS::Region}.amazonaws.com/pilot'

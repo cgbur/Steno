@@ -1,0 +1,300 @@
+use data_encoding::{BASE64, HEXLOWER};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub type Result<T> = std::result::Result<T, &'static str>;
+pub fn digest(s: &str) -> String {
+    HEXLOWER.encode(&Sha256::digest(s.as_bytes()))
+}
+fn valid_id(s: &str) -> bool {
+    s.len() == 64 && HEXLOWER.decode(s.as_bytes()).is_ok()
+}
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Workspace {
+    pub version: u64,
+    owner: String,
+    invite: Option<(String, u64)>,
+    members: BTreeMap<String, Member>,
+    rooms: BTreeMap<String, Room>,
+}
+#[derive(Serialize, Deserialize, Clone)]
+struct Member {
+    name: String,
+    key: String,
+    socket: String,
+    until: u64,
+}
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Room {
+    readers: BTreeSet<String>,
+    joined: BTreeSet<String>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Action {
+    Sync {},
+    Invite {
+        digest: String,
+    },
+    Revoke {
+        id: String,
+    },
+    Start {
+        room: String,
+        readers: Vec<String>,
+    },
+    Join {
+        room: String,
+    },
+    Leave {
+        room: String,
+    },
+    Send {
+        room: String,
+        id: String,
+        boxes: BTreeMap<String, String>,
+    },
+    Ack {
+        id: String,
+    },
+}
+pub struct Admission {
+    pub id: String,
+    pub name: String,
+    pub key: String,
+    pub until: u64,
+    pub code: String,
+}
+pub enum Effect {
+    Notify,
+    Sync,
+    Send(Vec<Packet>),
+    Ack(String),
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Packet {
+    pub id: String,
+    pub room: String,
+    pub sender: String,
+    pub recipient: String,
+    pub sealed: String,
+    pub created: u64,
+}
+
+impl Workspace {
+    pub fn connect(
+        &mut self,
+        socket: &str,
+        a: &Admission,
+        bootstrap: &str,
+        now: u64,
+    ) -> Result<()> {
+        if socket.is_empty()
+            || a.until <= now
+            || !valid_id(&a.id)
+            || a.name.trim().is_empty()
+            || a.name.chars().any(char::is_control)
+            || a.name.len() > 100
+            || BASE64
+                .decode(a.key.as_bytes())
+                .map_or(true, |x| x.len() != 32 || x.iter().all(|&b| b == 0))
+        {
+            return Err("identity");
+        }
+        if let Some(m) = self.members.get_mut(&a.id) {
+            if m.key != a.key {
+                return Err("changed key");
+            }
+            if m.until <= now {
+                self.leave_all(&a.id)
+            }
+        } else {
+            let hash = digest(&a.code);
+            if !valid_id(&a.code)
+                || self.members.len() >= 8
+                || self.members.values().any(|m| m.key == a.key)
+            {
+                return Err("invite");
+            }
+            if self.owner.is_empty() && hash == bootstrap {
+                self.owner = a.id.clone()
+            } else if self
+                .invite
+                .as_ref()
+                .is_some_and(|(h, end)| h == &hash && *end > now)
+            {
+                self.invite = None
+            } else {
+                return Err("invite");
+            }
+        }
+        self.members.insert(
+            a.id.clone(),
+            Member {
+                name: a.name.clone(),
+                key: a.key.clone(),
+                socket: socket.into(),
+                until: a.until,
+            },
+        );
+        Ok(())
+    }
+    pub fn actor(&self, socket: &str, now: u64) -> Result<String> {
+        self.members
+            .iter()
+            .find(|(_, m)| !socket.is_empty() && m.socket == socket && m.until > now)
+            .map(|(id, _)| id.clone())
+            .ok_or("expired")
+    }
+    fn leave_all(&mut self, id: &str) {
+        self.rooms.retain(|_, r| {
+            r.joined.remove(id);
+            !r.joined.is_empty()
+        });
+    }
+    pub fn disconnect(&mut self, socket: &str) -> bool {
+        if let Some((id, m)) = self
+            .members
+            .iter_mut()
+            .find(|(_, m)| !socket.is_empty() && m.socket == socket)
+        {
+            m.socket.clear();
+            let id = id.clone();
+            self.leave_all(&id);
+            true
+        } else {
+            false
+        }
+    }
+    pub fn prune(&mut self, now: u64) -> bool {
+        let expired: Vec<_> = self
+            .members
+            .values()
+            .filter(|m| m.until <= now && !m.socket.is_empty())
+            .map(|m| m.socket.clone())
+            .collect();
+        for s in &expired {
+            self.disconnect(s);
+        }
+        !expired.is_empty()
+    }
+    pub fn live(&self, now: u64) -> impl Iterator<Item = (&String, &str)> {
+        self.members
+            .iter()
+            .filter(move |(_, m)| m.until > now && !m.socket.is_empty())
+            .map(|(id, m)| (id, m.socket.as_str()))
+    }
+    pub fn view(&self, id: &str) -> Value {
+        let members: Vec<_> = self
+            .members
+            .iter()
+            .map(|(id, m)| json!({"id":id,"name":m.name,"key":m.key}))
+            .collect();
+        let rooms: Vec<_> = self
+            .rooms
+            .iter()
+            .filter(|(_, r)| r.readers.contains(id))
+            .map(|(room, r)| json!({"room":room,"readers":r.readers,"joined":r.joined}))
+            .collect();
+        json!({"type":"workspace","version":self.version,"me":id,"owner":self.owner==id,"members":members,"rooms":rooms})
+    }
+    pub fn apply(&mut self, id: &str, action: &Action, now: u64) -> Result<Effect> {
+        if !self.members.contains_key(id) {
+            return Err("forbidden");
+        }
+        match action {
+            Action::Sync {} => return Ok(Effect::Sync),
+            Action::Invite { digest } if id == self.owner && valid_id(digest) => {
+                self.invite = Some((digest.clone(), now + 900));
+            }
+            Action::Revoke { id: other } if id == self.owner && id != other => {
+                self.members.remove(other).ok_or("unknown")?;
+                self.invite = None;
+                // Close affected rooms. A replacement needs a fresh roster and fresh keys.
+                self.rooms.retain(|_, r| !r.readers.contains(other));
+            }
+            Action::Start { room, readers } => {
+                let set: BTreeSet<_> = readers.iter().cloned().collect();
+                if !valid_id(room)
+                    || set.len() != readers.len()
+                    || set.len() < 2
+                    || !set.contains(id)
+                    || !set.iter().all(|x| self.members.contains_key(x))
+                    || self.rooms.contains_key(room)
+                    || self
+                        .rooms
+                        .values()
+                        .any(|r| r.joined.contains(id) || r.readers == set)
+                {
+                    return Err("roster");
+                }
+                self.rooms.insert(
+                    room.clone(),
+                    Room {
+                        readers: set,
+                        joined: BTreeSet::from([id.into()]),
+                    },
+                );
+            }
+            Action::Join { room } => {
+                if self
+                    .rooms
+                    .iter()
+                    .any(|(k, r)| k != room && r.joined.contains(id))
+                {
+                    return Err("already joined");
+                }
+                let r = self
+                    .rooms
+                    .get_mut(room)
+                    .filter(|r| r.readers.contains(id))
+                    .ok_or("forbidden")?;
+                r.joined.insert(id.into());
+            }
+            Action::Leave { room } => {
+                let r = self.rooms.get_mut(room).ok_or("unknown")?;
+                if !r.joined.remove(id) {
+                    return Err("not joined");
+                }
+                if r.joined.is_empty() {
+                    self.rooms.remove(room);
+                }
+            }
+            Action::Ack { id } if valid_id(id) => return Ok(Effect::Ack(id.clone())),
+            Action::Send {
+                room,
+                id: nonce,
+                boxes,
+            } => {
+                let r = self
+                    .rooms
+                    .get(room)
+                    .filter(|r| r.joined.contains(id))
+                    .ok_or("not joined")?;
+                if !valid_id(nonce) || !boxes.keys().eq(r.readers.iter().filter(|x| *x != id)) {
+                    return Err("recipients");
+                }
+                let mut packets = vec![];
+                for (to, b) in boxes {
+                    if b.len() > 4096 || BASE64.decode(b.as_bytes()).map_or(true, |x| x.len() < 28)
+                    {
+                        return Err("envelope");
+                    }
+                    packets.push(Packet {
+                        id: digest(&format!("{id}{room}{nonce}")),
+                        room: room.clone(),
+                        sender: id.to_owned(),
+                        recipient: to.clone(),
+                        sealed: b.clone(),
+                        created: now,
+                    });
+                }
+                return Ok(Effect::Send(packets));
+            }
+            _ => return Err("forbidden"),
+        }
+        Ok(Effect::Notify)
+    }
+}

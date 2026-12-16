@@ -4,9 +4,11 @@ Steno is a private transcript library for macOS. Transcribe a conversation, find
 
 **Local developer preview.** Personal transcription, encrypted history, search, editing and copying work locally. Steno hears the selected microphone only. It does no speaker identification. Shared delivery uses the [local relay and encrypted mailbox](docs/mailbox.md) in developer exercises. Remote invitations are unavailable. Shared examples and the pairing demo use scripted speech. There are no audio calls or hosted accounts. Use **Copy thread link** to ask your agent about a conversation while it’s happening or revisit a saved decision later. The [read-only MCP helper](docs/agent.md) requires explicit approval for one thread at a time.
 
+The [workspace pilot](infra/README.md) is a separate opt-in test path. The default build includes no hosted credentials. For a local Apple silicon disk image, run `./tools/package-mac.sh`. The script verifies the mounted app, helper and checksum. Distribution with Developer ID and notarization uses `--distribute` and requires a configured signing identity and notary profile.
+
 ## Run on Apple silicon
 
-Use installed Cargo and rustc, Apple Command Line Tools (Swift and Clang), Git and CMake. Tested with Rust 1.100.1 and Swift 6.4.4. Build a separate variant if an older build is running. Older memory-only builds lose their contents on quit and have no automatic import path.
+Use installed Cargo and rustc, Apple Command Line Tools (Swift and Clang), Git and CMake. Tested with Rust 1.100.1 and Swift 6.4.4. Finish recording and quit Steno before rebuilding. Older memory-only builds lose their contents on quit and have no automatic import path.
 
 ```sh
 ./build.sh
@@ -15,7 +17,7 @@ open target/Steno.app
 
 The first build needs internet access to fetch locked Rust crates, a pinned [Handy transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) checkout and roughly 505 MiB of checksum-verified GGUF weights. The build copies Cohere Transcribe 2.0 Nano Q8_0 and Silero VAD 6.2 F32 into the ad hoc signed bundle. Git ignores the local models/ and target/ directories.
 
-Run `./build.sh --directory` for a separate installation. Each bundle identifier has independent preferences, history and key. Open the fictional library with `open target/StenoDirectory.app --args --demo`.
+Open the fictional library with `open target/Steno.app --args --demo`. All preview modes use one app. Quit before switching launch modes. Older test bundles used separate keys and histories. Rebuilding leaves those libraries untouched.
 
 ## Try it
 
@@ -24,7 +26,7 @@ Run `./build.sh --directory` for a separate installation. Each bundle identifier
 3. **Mute** and **Unmute** control only Steno and keep one transcript. **Stop** drains the last phrase and closes it. Stop before quitting. Use the ellipsis menu to rename, copy or delete a finished transcript. Notes saved by older builds remain readable in their original library.
 4. **⌘K** finds transcripts by title, opening words or names. **⌘F** searches passages. Choose **Filters → With** to revisit a conversation with one person. Tab switches between them. **⇧⌘P** opens commands. Use **⌘+**, **⌘−** and **⌘0** for reading size.
 5. [Connect your agent](docs/agent.md) once. Choose **Copy thread link** while transcribing, or click the chain beside a finished transcript. Review the selection and paste the link with any question. Live links exclude later phrases and expire when the transcript ends. All links expire within 15 minutes. Revoke with **Agent access**. Your agent may send text to the cloud.
-6. Open **Shared examples** to try the fictional flow. Filter past transcripts by participant. **Join** opens the hikers example from the point of entry. **Next phrase** adds scripted speech. Browse elsewhere and **Return** without leaving. **Leave** ends your participation. The examples never turn on your microphone or send data. A private recording already in progress continues independently.
+6. Open **Shared examples** to try the fictional flow. Use **Start again** to review a frequent group, or filter past transcripts by participant. **Join** opens the hikers example from the point of entry. **Next phrase** adds scripted speech. Browse elsewhere and **Return** without leaving. **Leave** ends your participation. The examples never turn on your microphone or send data. A private recording already in progress continues independently.
 
 ### Start with people
 
@@ -34,11 +36,10 @@ In **Shared examples**, press **⌘K**, type `mc lr` and select **Start with May
 
 ### Try offline delivery
 
-Open **Shared examples → Try sharing → Offline delivery** or choose **Try Offline Delivery** in ⇧⌘P. To launch directly in an isolated build, run
+Open **Shared examples → Try sharing → Offline delivery** or choose **Try Offline Delivery** in ⇧⌘P. To launch directly after quitting Steno, run
 
 ```sh
-./build.sh --mailbox
-open -n target/StenoMailbox.app --args --mailbox-demo
+open target/Steno.app --args --mailbox-demo
 ```
 
 Nora is an approved reader with her Mac offline. Try **Correct time** and **Redact code**, then **Take both speakers offline → Open Nora’s copy**. The app closes both writers and reopens the local [encrypted mailbox](docs/mailbox.md) to deliver her copy. Use **Copy thread link** to let a connected agent read it. The demo uses three temporary device stores and scripted speech. **Done** revokes its link and discards the example.
@@ -87,8 +88,7 @@ The standalone development relay and the app’s optional `--check` probe use on
 Open **Shared examples → Try sharing → Pairing demo** or use **⇧⌘P → Open Pairing Demo**. Finish any personal recording first. To launch an isolated build directly into this view, run the following from the repository.
 
 ```sh
-./build.sh --pair
-open target/StenoPair.app --args --pair-demo
+open target/Steno.app --args --pair-demo
 ```
 
 1. Compare the codes on Maya’s and Leo’s sides. Approve both within five minutes. **Start over** generates new identities and codes.
@@ -98,7 +98,7 @@ open target/StenoPair.app --args --pair-demo
 
 ## Two-client local test
 
-Run `./test-pair.sh target/StenoStudio.app` after `./build.sh --studio`. For the default bundle use `./test-pair.sh`. The script passes the two recognized synthetic sentences from the audio check to independent Rust devices. It also runs the routed WebSocket and offline mailbox tests. For a faster protocol-only test with fixed strings, run `cargo test --locked -p steno-peer -- --nocapture`.
+After building, run `./test-pair.sh`. The script passes the two recognized synthetic sentences from the audio check to independent Rust devices. It also runs the routed WebSocket and offline mailbox tests. For a faster protocol-only test with fixed strings, run `cargo test --locked -p steno-peer -- --nocapture`.
 
 The Rust pairing harness runs two clients on separate threads with independent keys and temporary SQLCipher files. They authenticate pinned keys with [Noise KK](https://noiseprotocol.org/noise.html) via [snow](https://docs.rs/snow/latest/snow/) and exchange encrypted updates and receipts over actual loopback WebSockets. Tests cover rejected keys and altered ciphertext, lost receipts, duplicate delivery, offline edits, restart, ordering, redaction and batch limits. A plaintext scan of frames and files is a regression check, not a security audit.
 

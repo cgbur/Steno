@@ -93,6 +93,7 @@ struct ExampleShelf: View {
   let library: [Room: [Message]]
   let audiences: [Room:DemoAudience]
   let open: (Room) -> Void
+  let review: (([String]) -> Void)?
   @ViewState private var selected = Set<String>()
 
   private func speakers(_ target: Room) -> [String] {
@@ -110,27 +111,22 @@ struct ExampleShelf: View {
     let results = archives.filter { selected.isSubset(of: speakers($0)) }
     let summary = people.filter(selected.contains).joined(separator: " + ")
     VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 8) {
-        ForEach(people, id: \.self) { name in
-          Button { if !selected.insert(name).inserted { selected.remove(name) } } label: {
-            HStack(spacing: 7) {
-              Avatar(name: name, size: 30)
-              Text(name).fontWeight(.medium)
-            }.padding(.leading, 4).padding(.trailing, 12).padding(.vertical, 4)
-              .background(selected.contains(name) ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.055), in: Capsule())
-              .overlay(Capsule().stroke(selected.contains(name) ? Color.accentColor : .clear))
-          }.buttonStyle(.plain).help("Filter by " + name)
-            .accessibilityAddTraits(selected.contains(name) ? .isSelected : [])
-        }
-        if !selected.isEmpty {
-          Button { selected = [] } label: { Image(systemName: "xmark.circle.fill") }
-            .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear filter")
-        }
-      }
+      if let review { StartAgain(groups: StartAgain.ranked(archives.map(speakers)), review: review) }
       HStack {
-        Text(summary.isEmpty ? "Past transcripts" : "With " + summary)
-          .font(.system(size: 18, weight: .semibold))
+        Text("Past transcripts").font(.title3.weight(.semibold))
         Spacer()
+        Menu {
+          ForEach(people, id: \.self) { name in
+            Button { if !selected.insert(name).inserted { selected.remove(name) } } label: {
+              if selected.contains(name) { Label(name, systemImage: "checkmark") }
+              else { Text(name) }
+            }
+          }
+          Divider()
+          Button("Clear filter") { selected = [] }.disabled(selected.isEmpty)
+        } label: {
+          Label(summary.isEmpty ? "Filter" : summary, systemImage: "line.3.horizontal.decrease")
+        }.menuStyle(.borderlessButton).fixedSize()
         Text(results.count.formatted()).foregroundStyle(.secondary)
       }.padding(.top, 12)
       if results.isEmpty {

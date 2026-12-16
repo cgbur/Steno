@@ -1,0 +1,176 @@
+import SwiftUI
+
+@MainActor final class Pilot: ObservableObject {
+  @Published private(set) var roster: PilotRoster?
+  @Published private(set) var vault: PilotVault?
+  @Published var issue = ""
+  @Published var connecting = false
+  @Published var awaiting = Set<String>()
+  let mic = Microphone()
+  private var login: DesktopLogin?
+  private var socket: URLSessionWebSocketTask?
+  private var client: URLSession?
+  private var generation = UUID()
+  private var receiveTask: Task<Void,Never>?
+  private var queue: Task<Void,Never>?
+  private var pendingInvite: String?
+  private var approvedRoom: PilotRoom?
+  private var heartbeat: Task<Void,Never>?
+  func stop() {
+    generation = UUID()
+    approvedRoom = nil
+    mic.stop()
+    login?.cancel()
+    login = nil
+    receiveTask?.cancel()
+    heartbeat?.cancel()
+    queue?.cancel()
+    socket?.cancel(with:.goingAway,reason:nil)
+    client?.invalidateAndCancel()
+    socket = nil
+    client = nil
+    connecting = false
+    roster = nil
+    vault = nil
+    pendingInvite = nil
+    if !awaiting.isEmpty { issue = "Some phrases were saved locally without delivery confirmation." }
+    awaiting.removeAll()
+  }
+  func connect(_ config: PilotConfig, invite: String) {
+    stop()
+    issue = ""
+    connecting = true
+    let attempt = generation
+    let auth = DesktopLogin()
+    login = auth
+    receiveTask = Task { [weak self] in
+      guard let self else { return }
+      do {
+        let token = try await auth.signIn(config)
+        guard generation == attempt else { return }
+        let store = try PilotVault.open(config.api)
+        vault = store
+        var request = URLRequest(url:config.endpoint)
+        request.setValue("Bearer " + token, forHTTPHeaderField:"Authorization")
+        request.setValue(store.publicKey,forHTTPHeaderField:"X-Steno-Key")
+        if !invite.isEmpty { request.setValue(invite,forHTTPHeaderField:"X-Steno-Invite") }
+        let client = URLSession(configuration:.ephemeral,delegate:NoRedirect(),delegateQueue:nil)
+        self.client = client
+        let socket = client.webSocketTask(with: request)
+        self.socket = socket
+        socket.maximumMessageSize = 32768
+        socket.resume()
+        send(["action":"sync"])
+        heartbeat = Task {
+          while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 240_000_000_000)
+            guard self.generation == attempt, !Task.isCancelled else { return }
+            socket.sendPing { _ in }
+          }
+        }
+        while !Task.isCancelled {
+          let frame = try await socket.receive()
+          guard generation == attempt else { return }
+          switch frame {
+          case .string(let s): try accept(Data(s.utf8))
+          case .data(let data): try accept(data)
+          @unknown default: throw PilotError.invalid
+          }
+        }
+      } catch {
+        guard generation == attempt else { return }
+        issue = connecting ? "Couldn’t sign in. Check the workspace invitation and try again." : "Disconnected. Sign in again to collect saved phrases."
+        stop()
+      }
+    }
+  }
+  func send(_ command: [String:Any]) {
+    guard let socket, let data = try? JSONSerialization.data(withJSONObject:command) else { return }
+    let prior = queue
+    let attempt = generation
+    queue = Task { [weak self] in
+      await prior?.value
+      guard let self, self.generation == attempt else { return }
+      do { try await socket.send(.string(String(decoding:data,as:UTF8.self))) }
+      catch { if self.generation == attempt { self.issue = "Connection lost."; self.stop() } }
+    }
+  }
+  func invite() {
+    guard roster?.owner == true else { return }
+    pendingInvite = freshCode()
+    send(["action":"invite","digest":fingerprint(pendingInvite!)])
+  }
+  func verify(_ member: PilotMember) {
+    do {
+      guard roster?.member(member.id)?.key == member.key else { throw PilotError.invalid }
+      try vault?.trust(member)
+      issue = ""
+      send(["action":"sync"])
+    } catch { issue = "This device could not be verified." }
+  }
+  private func accept(_ data: Data) throws {
+    guard let raw = try JSONSerialization.jsonObject(with:data) as? [String:Any] else {throw PilotError.invalid}
+    let decoder = JSONDecoder()
+    switch raw["type"] as? String {
+    case "workspace":
+      let next = try decoder.decode(PilotRoster.self,from:data)
+      if let old = roster, next.version < old.version {return}
+      try vault?.identify(next)
+      if let room = approvedRoom, room.readers != next.joined?.readers || room.id != next.joined?.id ||
+        !room.readers.allSatisfy({ $0 == next.me || next.member($0).map { vault?.verified($0) == true } == true }) {
+        approvedRoom = nil
+        mic.stop()
+        issue = "Readers changed. Microphone stopped."
+      }
+      roster = next
+      connecting = false
+    case "invited":
+      if let code = pendingInvite, raw["digest"] as? String == fingerprint(code) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(code,forType:.string)
+        let count = board.changeCount
+        DispatchQueue.main.asyncAfter(deadline:.now()+900){ if board.changeCount == count { board.clearContents() } }
+        pendingInvite = nil
+        issue = "One-time invite copied. Share it privately within 15 minutes."
+      }
+    case "sent":
+      if let id = raw["id"] as? String {awaiting.remove(id)}
+    case "packet","mail":
+      let items = raw["packets"] as? [Any] ?? raw["packet"].map { [$0] } ?? []
+      var held = false
+      for item in items {
+        let packet = try decoder.decode(PilotPacket.self, from:JSONSerialization.data(withJSONObject:item))
+        guard let peer = roster?.member(packet.sender), vault?.verified(peer) == true else {
+          held = true
+          issue = "Verify the sender to receive pending phrases."
+          continue
+        }
+        do {
+          try vault?.receive(packet,from:peer)
+          send(["action":"ack","id":packet.id])
+        } catch { held = true; issue = "A phrase couldn’t be verified or saved." }
+      }
+      if !held && raw["more"] as? Bool == true { send(["action":"sync"]) }
+    default:
+      mic.stop()
+      issue = "The relay declined a request. Reconnect to check access."
+    }
+  }
+  func contribute(_ room: PilotRoom) {
+    guard let roster, room.id == roster.joined?.id, room.readers == roster.joined?.readers else { return }
+    approvedRoom = room
+    mic.finalized = { [weak self] text,_ in self?.publish(text) }
+    mic.refreshInputs()
+    mic.start()
+  }
+  private func publish(_ text: String) {
+    guard let room = approvedRoom, let roster else { return }
+    let line = PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:text,date:Date(),readers:room.readers)
+    do {
+      guard let boxes = try vault?.send(line,to:roster) else {throw PilotError.invalid}
+      awaiting.insert(line.id)
+      send(["action":"send","room":room.id,"id":line.nonce,"boxes":boxes])
+    } catch { issue = "Couldn’t save and encrypt a phrase."; mic.stop() }
+  }
+}

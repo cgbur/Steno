@@ -1,0 +1,160 @@
+import CryptoKit
+import Foundation
+
+struct PilotMember: Codable, Identifiable { let id, name, key: String }
+struct PilotRoom: Codable, Identifiable {
+  let room: String
+  let readers, joined: [String]
+  var id: String { room }
+}
+struct PilotRoster: Codable {
+  let version: UInt64
+  let me: String
+  let owner: Bool
+  let members: [PilotMember]
+  let rooms: [PilotRoom]
+  func member(_ id: String) -> PilotMember? { members.first { $0.id == id } }
+  var joined: PilotRoom? { rooms.first { $0.joined.contains(me) } }
+}
+struct PilotPacket: Codable {
+  let id, room, sender, recipient, sealed: String
+}
+struct PilotLine: Codable, Identifiable {
+  let nonce, room, sender, text: String
+  let date: Date
+  let readers: [String]
+  var id: String { fingerprint(sender + room + nonce) }
+}
+
+// A pilot store is isolated from both personal transcripts and other workspaces.
+struct PilotVault {
+  struct Store: Codable {
+    let secret: Data
+    var pins: [String:String] = [:]
+    var lines: [String:PilotLine] = [:]
+    var me: String?
+  }
+  let api: String
+  private let file: URL
+  private let key: SymmetricKey
+  private(set) var store: Store
+  private let device: Curve25519.KeyAgreement.PrivateKey
+  var publicKey: String { device.publicKey.rawRepresentation.base64EncodedString() }
+
+  static func open(_ api: String) throws -> Self {
+    guard let bundle = Bundle.main.bundleIdentifier else { throw PilotError.invalid }
+    let folder = URL.applicationSupportDirectory.appendingPathComponent(bundle).appendingPathComponent("Pilot")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let url = folder.appendingPathComponent(api + ".sealed")
+    let secret = try LocalKey.load(service: bundle + ".workspace." + api,
+                                   existing: FileManager.default.fileExists(atPath: url.path))
+    return try Self(api: api, file: url, key: SymmetricKey(data: secret))
+  }
+  init(api: String, file: URL, key: SymmetricKey) throws {
+    self.api = api
+    self.file = file
+    self.key = key
+    if FileManager.default.fileExists(atPath: file.path) {
+      let box = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
+      store = try JSONDecoder().decode(Store.self, from: AES.GCM.open(box, using: key, authenticating: Data(api.utf8)))
+      device = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: store.secret)
+    } else {
+      device = Curve25519.KeyAgreement.PrivateKey()
+      store = Store(secret: device.rawRepresentation)
+      try save(store)
+    }
+  }
+  private mutating func save(_ next: Store) throws {
+    let data = try JSONEncoder().encode(next)
+    guard let bytes = try AES.GCM.seal(data, using: key, authenticating: Data(api.utf8)).combined else { throw PilotError.invalid }
+    try bytes.write(to: file, options: .atomic)
+    store = next
+  }
+  mutating func identify(_ roster: PilotRoster) throws {
+    guard roster.member(roster.me)?.key == publicKey, store.me == nil || store.me == roster.me,
+          Set(roster.members.map(\.id)).count == roster.members.count else { throw PilotError.invalid }
+    if store.me == nil { var next = store; next.me = roster.me; try save(next) }
+  }
+  func code(_ other: PilotMember) -> String {
+    let pair = [publicKey, other.key].sorted().joined(separator: ".")
+    let hex = fingerprint(api + "." + pair).prefix(16).uppercased()
+    return stride(from: 0, to: 16, by: 4).map { String(hex.dropFirst($0).prefix(4)) }.joined(separator: " ")
+  }
+  func verified(_ m: PilotMember) -> Bool { store.pins[m.id] == m.key }
+  mutating func trust(_ m: PilotMember) throws {
+    guard store.pins[m.id] == nil, let bytes = Data(base64Encoded: m.key), bytes.count == 32,
+          m.key != publicKey else { throw PilotError.invalid }
+    var next = store; next.pins[m.id] = m.key; try save(next)
+  }
+  private func shared(_ other: PilotMember, _ context: String) throws -> SymmetricKey {
+    guard verified(other), let raw = Data(base64Encoded: other.key) else { throw PilotError.unverified }
+    let publicKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: raw)
+    let secret = try device.sharedSecretFromKeyAgreement(with: publicKey)
+    return secret.hkdfDerivedSymmetricKey(using: SHA256.self, salt: Data("steno.v1.\(api)".utf8),
+                                         sharedInfo: Data(context.utf8), outputByteCount: 32)
+  }
+  mutating func send(_ line: PilotLine, to roster: PilotRoster) throws -> [String:String] {
+    guard line.sender == store.me, let room = roster.joined, room.id == line.room,
+          line.readers.sorted() == room.readers.sorted(), line.readers.count >= 2 else { throw PilotError.invalid }
+    let data = try JSONEncoder().encode(line)
+    var boxes = [String:String]()
+    for id in room.readers where id != line.sender {
+      guard let m = roster.member(id) else { throw PilotError.invalid }
+      let context = [line.room,line.sender,id,line.id].joined(separator: ".")
+      let box = try ChaChaPoly.seal(data, using: shared(m,context), authenticating: Data(context.utf8))
+      boxes[id] = box.combined.base64EncodedString()
+    }
+    guard boxes.values.allSatisfy({ $0.count <= 4096 }), boxes.values.map(\.count).reduce(0,+) < 23000 else { throw PilotError.invalid }
+    var next = store; next.lines[line.id] = line; try save(next)
+    return boxes
+  }
+  mutating func receive(_ packet: PilotPacket, from m: PilotMember) throws {
+    guard packet.recipient == store.me, packet.sender == m.id, let data = Data(base64Encoded: packet.sealed) else { throw PilotError.invalid }
+    let context = [packet.room,m.id,packet.recipient,packet.id].joined(separator: ".")
+    let text = try ChaChaPoly.open(ChaChaPoly.SealedBox(combined: data), using: shared(m,context), authenticating: Data(context.utf8))
+    let line = try JSONDecoder().decode(PilotLine.self, from: text)
+    guard line.id == packet.id, line.sender == m.id, line.room == packet.room, line.readers.contains(packet.recipient)
+    else { throw PilotError.invalid }
+    if store.lines[line.id] == nil { var next = store; next.lines[line.id] = line; try save(next) }
+  }
+}
+#if STENO_UI_CHECK
+extension PilotVault {
+  static func check() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let aKey = SymmetricKey(size: .bits256), bKey = SymmetricKey(size: .bits256)
+    let second = root.appendingPathComponent("b")
+    var a = try PilotVault(api:"sample", file:root.appendingPathComponent("a"), key:aKey)
+    var b = try PilotVault(api:"sample", file:second, key:bKey)
+    let first = PilotMember(id:freshCode(),name:"A",key:a.publicKey)
+    let recipient = PilotMember(id:freshCode(),name:"B",key:b.publicKey)
+    let room = PilotRoom(room:freshCode(),readers:[first.id,recipient.id],joined:[first.id])
+    let members = [first,recipient]
+    let author = PilotRoster(version:1,me:first.id,owner:true,members:members,rooms:[room])
+    try a.identify(author)
+    try b.identify(PilotRoster(version:1,me:recipient.id,owner:false,members:members,rooms:[room]))
+    let line = PilotLine(nonce:freshCode(),room:room.id,sender:first.id,text:"Confidential fixture",date:Date(),readers:room.readers)
+    precondition((try? a.send(line,to:author)) == nil)
+    precondition(a.code(recipient) == b.code(first))
+    try a.trust(recipient)
+    let boxes = try a.send(line,to:author)
+    let packet = PilotPacket(id:line.id,room:room.id,sender:first.id,recipient:recipient.id,sealed:boxes[recipient.id]!)
+    precondition((try? b.receive(packet,from:first)) == nil)
+    try b.trust(first)
+    let altered = PilotPacket(id:line.id,room:freshCode(),sender:first.id,recipient:recipient.id,sealed:packet.sealed)
+    precondition((try? b.receive(altered,from:first)) == nil)
+    try b.receive(packet,from:first)
+    try b.receive(packet,from:first)
+    let disk = try Data(contentsOf:second)
+    precondition(disk.range(of:Data(line.text.utf8)) == nil)
+    let reopened = try PilotVault(api:"sample",file:second,key:bKey)
+    precondition(reopened.store.lines.count == 1 && reopened.store.lines[line.id]?.text == line.text)
+    precondition((try? PilotVault(api:"sample",file:second,key:aKey)) == nil)
+    precondition(DesktopLogin.code("GET /?state=x&code=ok HTTP/1.1",state:"x") == "ok")
+    precondition(DesktopLogin.code("GET /?state=y&code=ok HTTP/1.1",state:"x") == nil)
+    print("Pilot verified two isolated stores, code comparison, altered room, duplicate delivery and sign-in state")
+  }
+}
+#endif

@@ -110,6 +110,7 @@ struct SessionView: View {
     }
   }
   @ViewState private var correction: Correction?
+  @ViewState private var workspace = false
   @StateObject private var book = Notebook()
   @StateObject private var access = AgentAccess()
   @StateObject private var offline = OfflineModel()
@@ -136,6 +137,7 @@ struct SessionView: View {
   @Binding var panel: Panel?
   @AppStorage("appearance") var appearance = Appearance.auto
   private var primaryAction: Action? {
+    if workspace { return nil }
     if demo {
       guard room == .library || practicing else { return nil }
       guard let current else { return .invite }
@@ -421,7 +423,8 @@ struct SessionView: View {
         ForEach(live.values.sorted { $0.title < $1.title }, id: \.self) { target in
           if let start = target.simulatedAt { sharedTile(target, start: start) }
         }
-        ExampleShelf(archives: archives, library: conversations, audiences: audiences, open: select)
+        ExampleShelf(archives: archives, library: conversations, audiences: audiences, open: select,
+                     review: live[.night] == nil ? reviewGroup : nil)
       }.padding(.top, 20).padding(.trailing, 16).padding(.bottom, 22)
     }
   }
@@ -528,15 +531,29 @@ struct SessionView: View {
     }.padding(.top, 12).padding(.bottom, 20)
   }
 
+  private func reviewGroup(_ names: [String]) {
+    let readers = DemoAudience.Reader.allCases.filter { names.contains($0.first) }
+    guard readers.count == names.count else { return }
+    openPeople(Set(readers))
+  }
+
+  private func joinedNames(_ target: Room) -> [String] {
+    if target.directoryDemo { return ["You"] }
+    return (simulations.contains(target) ? ["You"] : []) + ["Maya", "Leo"]
+  }
+
   @ViewBuilder func sharedTile(_ target: Room, start: Date) -> some View {
     let joined = simulations.contains(target)
     if practicing {
-      VoiceEntry(title: "Live transcript", date: start, expanded: readingPractice.contains(target),
-                 speech: messages, shared: true) {
-        if readingPractice.contains(target) { readingPractice.remove(target) }
-        else { readingPractice.insert(target) }
-      }
-      HStack {
+      let expanded = readingPractice.contains(target)
+      let speech = messages.filter { $0.entry.speech && !$0.entry.pending }
+      ThreadInk(names: joinedNames(target), speech: speech, activeVoice: nil, compact: expanded)
+      HStack(spacing: 12) {
+        Button {
+          if expanded { readingPractice.remove(target) } else { readingPractice.insert(target) }
+        } label: {
+          Label(expanded ? "Hide transcript" : "View transcript", systemImage: "text.alignleft")
+        }.buttonStyle(.borderless)
         Spacer()
         if nextExample != nil {
           Button("Next phrase", action: advanceExample).help("Add a scripted line to the demo")
@@ -544,13 +561,10 @@ struct SessionView: View {
           Text("End of sample").font(.callout).foregroundStyle(.secondary)
         }
         Button("Leave", action: endDemo)
-      }.padding(.horizontal, 6).padding(.vertical, 10)
+      }.padding(.horizontal, 6).padding(.vertical, 15)
     } else {
       HStack {
-        VoiceEntry(title: target.title, date: start, action: joined ? "Return" : "Join",
-                   subtitle: joined ? "You’re participating" : "Maya and Leo  ·  Live") {
-          joinDemo(target)
-        }
+        OpenThread(title: target.title, names: joinedNames(target), joined: joined) { joinDemo(target) }
         if !joined && target.destination == .group {
           Menu {
             Button("Simulate everyone leaving") { finishDemo(target) }
@@ -647,7 +661,7 @@ struct SessionView: View {
 
   var body: some View {
     HStack(spacing: 0) {
-      Sidebar(room: room, mic: mic, directory: managedChoices.isEmpty ? DemoAudience.Reader.allCases : managedChoices, joined: simulations.sorted { $0.title < $1.title },
+      Sidebar(room: room, mic: mic, openWorkspace: { workspace = true }, directory: managedChoices.isEmpty ? DemoAudience.Reader.allCases : managedChoices, joined: simulations.sorted { $0.title < $1.title },
               personal: book.items.filter { $0.kind == "session" && $0.id != book.active }, reveal: reveal, hasTranscript: book.active != nil,
               stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: select, openPeople: openPeople, panel: $panel)
       Divider()
@@ -659,6 +673,9 @@ struct SessionView: View {
     }.frame(minWidth: 740, minHeight: 540)
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
       .overlay { overlay }
+      .sheet(isPresented: $workspace) {
+        if let config = PilotConfig.current { PilotView(config: config) }
+      }
       .sheet(item: $correction) { change in
         CorrectionSheet(correction: change) { save(change, $0) }
       }

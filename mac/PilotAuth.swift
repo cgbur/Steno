@@ -1,0 +1,134 @@
+import AppKit
+import CryptoKit
+import Network
+
+enum PilotError: Error { case invalid, cancelled, expired, unverified }
+func fingerprint(_ value: String) -> String {
+  SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+}
+func freshCode() -> String {
+  SymmetricKey(size: .bits256).withUnsafeBytes { bytes in bytes.map { String(format: "%02x", $0) }.joined() }
+}
+
+// Enabled only for a specifically configured pilot. No sign-in in a local build.
+struct PilotConfig: Decodable {
+  let api: String
+  let installed: Credentials
+  struct Credentials: Decodable { let client_id, client_secret: String }
+  var endpoint: URL { URL(string: "wss://\(api).execute-api.us-west-2.amazonaws.com/pilot")! }
+  static let current: PilotConfig? = {
+    guard let url = Bundle.main.url(forResource: "Pilot", withExtension: "json")
+      ?? ProcessInfo.processInfo.environment["STENO_PILOT_FILE"].map({ URL(fileURLWithPath: $0) }),
+      let data = try? Data(contentsOf: url), let config = try? JSONDecoder().decode(Self.self, from: data),
+      config.api.range(of: "^[a-z0-9]{10}$", options: .regularExpression) != nil,
+      config.installed.client_id.hasSuffix(".apps.googleusercontent.com") else { return nil }
+    return config
+  }()
+}
+
+private func form(_ fields: [String:String]) -> String {
+  let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+  return fields.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed)!)" }.joined(separator: "&")
+}
+
+// One ephemeral IPv4 loopback callback. The listener never binds to an external interface.
+@MainActor final class DesktopLogin {
+  private let state = freshCode()
+  private let verifier = freshCode()
+  private var pending: CheckedContinuation<String,Error>?
+  private var listener: NWListener?
+  private var redirect = ""
+  private func finish(_ result: Result<String,Error>) {
+    listener?.cancel()
+    listener = nil
+    let resume = pending
+    pending = nil
+    resume?.resume(with: result)
+  }
+  func cancel() { finish(.failure(PilotError.cancelled)) }
+
+  nonisolated static func code(_ line: String, state: String) -> String? {
+    let tokens = line.split(separator: " ")
+    guard tokens.count == 3, tokens[0] == "GET", tokens[1].hasPrefix("/?"),
+          let query = URLComponents(string: String(tokens[1]))?.queryItems,
+          query.filter({ $0.name == "state" }).count == 1,
+          query.first(where: { $0.name == "state" })?.value == state,
+          query.filter({ $0.name == "code" }).count == 1 else { return nil }
+    return query.first(where: { $0.name == "code" })?.value
+  }
+  private func read(_ socket: NWConnection, _ data: Data = Data()) {
+    socket.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] bytes, _, done, error in
+      Task { @MainActor in
+        guard let self, self.pending != nil, let bytes, error == nil, data.count + bytes.count <= 8192
+        else { socket.cancel(); return }
+        let packet = data + bytes
+        guard let end = packet.range(of: Data("\r\n".utf8)) else {
+          if done { socket.cancel() } else { self.read(socket, packet) }
+          return
+        }
+        let line = String(decoding: packet[..<end.lowerBound], as: UTF8.self)
+        guard let code = Self.code(line, state: self.state), !code.isEmpty else { socket.cancel(); return }
+        let response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to Steno to finish signing in."
+        socket.send(content: Data(response.utf8), completion: .contentProcessed { _ in socket.cancel() })
+        self.finish(.success(code))
+      }
+    }
+  }
+  func signIn(_ config: PilotConfig) async throws -> String {
+    let params = NWParameters.tcp
+    params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let server = try NWListener(using: params)
+    listener = server
+    let code = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String,Error>) in
+      pending = cont
+      server.stateUpdateHandler = { [weak self] status in
+        Task { @MainActor in
+          guard let self, self.pending != nil else { return }
+          switch status {
+          case .ready:
+            guard let port = self.listener?.port else { self.cancel(); return }
+            self.redirect = "http://127.0.0.1:\(port.rawValue)/"
+            let hash = Data(SHA256.hash(data: Data(self.verifier.utf8))).base64EncodedString()
+              .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "+", with: "-")
+              .replacingOccurrences(of: "=", with: "")
+            let query = form(["client_id": config.installed.client_id, "redirect_uri": self.redirect,
+                              "response_type":"code", "scope":"openid profile", "state":self.state,
+                              "code_challenge":hash, "code_challenge_method":"S256", "access_type":"online"])
+            guard let url = URL(string: "https://accounts.google.com/o/oauth2/v2/auth?" + query),
+                  NSWorkspace.shared.open(url) else { self.cancel(); return }
+          case .failed: self.cancel()
+          default: break
+          }
+        }
+      }
+      server.newConnectionHandler = { [weak self] connection in
+        Task { @MainActor in
+          connection.start(queue: .main)
+          self?.read(connection)
+          DispatchQueue.main.asyncAfter(deadline: .now() + 6) { connection.cancel() }
+        }
+      }
+      server.start(queue: .main)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in self?.cancel() }
+    }
+    var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+    request.httpMethod = "POST"
+    request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+    request.httpBody = Data(form(["client_id":config.installed.client_id, "client_secret":config.installed.client_secret,
+      "code":code, "redirect_uri":redirect, "code_verifier":verifier, "grant_type":"authorization_code"]).utf8)
+    let client = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    defer { client.invalidateAndCancel() }
+    let (data,response) = try await client.data(for: request)
+    guard (response as? HTTPURLResponse)?.statusCode == 200,
+      let fields = try JSONSerialization.jsonObject(with: data) as? [String:Any],
+      let token = fields["id_token"] as? String else { throw PilotError.invalid }
+    return token
+  }
+}
+
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
+  func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+    completionHandler(nil)
+  }
+}

@@ -9,3 +9,8 @@
 *.sqlite*
 *.gguf
 *.safetensors
+
+# Local OAuth credentials and private workspace configuration
+client_secret*.json
+Pilot.json
+*.code

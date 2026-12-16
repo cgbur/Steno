@@ -1,37 +1,25 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-./native.sh
-cargo build --locked
-variant=""
-case "${1:-}" in
-  "") ;;
-  --directory) variant=Directory ;;
-  --pair) variant=Pair ;;
-  --mailbox) variant=Mailbox ;;
-  --people) variant=People ;;
-  --threads) variant=Threads ;;
-  --studio) variant=Studio ;;
-  --preview) variant=Preview ;;
-  --review) variant=Review ;;
-  --showcase) variant=Showcase ;;
-  --stream) variant=Stream ;;
-  --flow) variant=Flow ;;
-  --notes) variant=Notes ;;
-  *) echo "Unknown build variant: $1" >&2; exit 1 ;;
-esac
-bundle="target/Steno$variant.app"
-if [ -f "$bundle/Contents/MacOS/Steno" ] && /usr/sbin/lsof -t "$bundle/Contents/MacOS/Steno" >/dev/null; then
-  echo "$bundle is running. Use a separate bundle to preserve the session." >&2
+if [[ $# != 0 ]]; then
+  echo "Usage: ./build.sh  (pass --demo, --pair-demo or --mailbox-demo to the app)" >&2
   exit 1
 fi
+live="target/Steno.app"
+check_idle() {
+  if [[ -f "$live/Contents/MacOS/Steno" ]] && /usr/sbin/lsof -t "$live/Contents/MacOS/Steno" >/dev/null; then
+    echo "Finish transcription and quit Steno before rebuilding." >&2
+    exit 1
+  fi
+}
+check_idle
+./native.sh
+cargo build --locked
+stage=$(mktemp -d target/.build.XXXXXXXX)
+trap 'rm -rf "$stage"' EXIT
+bundle="$stage/Steno.app"
 mkdir -p "$bundle/Contents/MacOS"
-/bin/cp mac/Info.plist "$bundle/Contents/"
-if [ -n "$variant" ]; then
-  suffix=$(printf '%s' "$variant" | tr '[:upper:]' '[:lower:]')
-  plutil -replace CFBundleName -string "Steno $variant" "$bundle/Contents/Info.plist"
-  plutil -replace CFBundleIdentifier -string "local.steno.$suffix" "$bundle/Contents/Info.plist"
-fi
+cp mac/Info.plist "$bundle/Contents/"
 mkdir -p "$bundle/Contents/Resources"
 model=cohere-transcribe-2.0-nano-Q8_0.gguf
 if [ ! -f "models/$model" ] || [ ! -f models/silero-vad-v6.2-F32.gguf ]; then ./model.sh; fi
@@ -46,3 +34,14 @@ mkdir -p "$bundle/Contents/Helpers"
 cp target/debug/steno-mcp "$bundle/Contents/Helpers/steno-mcp"
 /usr/bin/codesign --force --sign - "$bundle/Contents/Helpers/steno-mcp"
 /usr/bin/codesign --force --sign - "$bundle"
+
+codesign --verify --deep --strict "$bundle"
+check_idle
+if [[ -e "$live" ]]; then mv "$live" "$stage/old.saved"; fi
+if ! mv "$bundle" "$live"; then
+  if [[ -e "$stage/old.saved" ]]; then
+    trap - EXIT
+    mv "$stage/old.saved" "$live"
+  fi
+  exit 1
+fi

@@ -1,0 +1,375 @@
+mod model;
+#[cfg(test)]
+mod tests;
+use aws_sdk_apigatewaymanagement::{primitives::Blob, Client as Gateway};
+use aws_sdk_dynamodb::{
+    types::{AttributeValue as A, ConditionCheck, Put, TransactWriteItem},
+    Client as Db,
+};
+use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
+use lambda_runtime::{run, service_fn, Error, LambdaEvent};
+use model::*;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Event {
+    request_context: Context,
+    headers: Option<HashMap<String, String>>,
+    body: Option<String>,
+    is_base64_encoded: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Context {
+    route_key: String,
+    connection_id: String,
+    api_id: String,
+    stage: String,
+}
+#[derive(Deserialize)]
+struct Claims {
+    sub: String,
+    exp: u64,
+    name: String,
+}
+struct Server {
+    db: Db,
+    gateway: Gateway,
+    table: String,
+    api: String,
+    client: String,
+    bootstrap: String,
+    http: reqwest::Client,
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+fn key(user: &str, id: &str) -> HashMap<String, A> {
+    HashMap::from([
+        ("pk".into(), A::S(user.into())),
+        ("sk".into(), A::S(id.into())),
+    ])
+}
+fn parse(body: &str) -> Result<Action> {
+    if body.len() > 24576 {
+        return Err("size");
+    }
+    serde_json::from_str(body).map_err(|_| "invalid")
+}
+impl Server {
+    async fn identify(&self, e: &Event) -> Result<Admission> {
+        let headers = e.headers.as_ref().ok_or("headers")?;
+        let header = |name: &str| {
+            headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("")
+        };
+        let token = header("Authorization")
+            .strip_prefix("Bearer ")
+            .ok_or("auth")?;
+        let meta = decode_header(token).map_err(|_| "header")?;
+        if meta.alg != Algorithm::RS256 {
+            return Err("algorithm");
+        }
+        let kid = meta.kid.ok_or("kid")?;
+        let keys = self
+            .http
+            .get("https://www.googleapis.com/oauth2/v3/certs")
+            .send()
+            .await
+            .map_err(|_| "keys")?
+            .error_for_status()
+            .map_err(|_| "keys")?
+            .json::<JwkSet>()
+            .await
+            .map_err(|_| "keys")?;
+        let key = DecodingKey::from_jwk(keys.find(&kid).ok_or("kid")?).map_err(|_| "key")?;
+        let mut v = Validation::new(Algorithm::RS256);
+        v.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        v.set_issuer(&["https://accounts.google.com", "accounts.google.com"]);
+        v.set_audience(&[&self.client]);
+        v.leeway = 0;
+        let c = decode::<Claims>(token, &key, &v)
+            .map_err(|_| "token")?
+            .claims;
+        if c.sub.is_empty() {
+            return Err("empty");
+        }
+        Ok(Admission {
+            id: digest(&format!("{}:{}", self.api, c.sub)),
+            name: c.name,
+            until: c.exp,
+            key: header("X-Steno-Key").into(),
+            code: header("X-Steno-Invite").into(),
+        })
+    }
+    async fn read(&self) -> Result<Workspace> {
+        let item = self
+            .db
+            .get_item()
+            .table_name(&self.table)
+            .set_key(Some(key("workspace", "v1")))
+            .consistent_read(true)
+            .send()
+            .await
+            .map_err(|_| "read")?
+            .item;
+        match item {
+            None => Ok(Workspace::default()),
+            Some(v) => {
+                serde_json::from_str(v.get("data").and_then(|x| x.as_s().ok()).ok_or("format")?)
+                    .map_err(|_| "format")
+            }
+        }
+    }
+    async fn save(&self, w: &mut Workspace) -> Result<bool> {
+        let old = w.version;
+        w.version += 1;
+        let mut op = self
+            .db
+            .put_item()
+            .table_name(&self.table)
+            .set_item(Some(key("workspace", "v1")))
+            .item("revision", A::N(w.version.to_string()))
+            .item(
+                "data",
+                A::S(serde_json::to_string(w).map_err(|_| "format")?),
+            );
+        if old == 0 {
+            op = op.condition_expression("attribute_not_exists(pk)")
+        } else {
+            op = op
+                .condition_expression("revision = :r")
+                .expression_attribute_values(":r", A::N(old.to_string()))
+        }
+        match op.send().await {
+            Ok(_) => Ok(true),
+            Err(e)
+                if e.as_service_error()
+                    .is_some_and(|x| x.is_conditional_check_failed_exception()) =>
+            {
+                Ok(false)
+            }
+            Err(_) => Err("write"),
+        }
+    }
+    async fn post(&self, socket: &str, msg: Value) -> Result<()> {
+        self.gateway
+            .post_to_connection()
+            .connection_id(socket)
+            .data(Blob::new(msg.to_string().into_bytes()))
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|_| "delivery")
+    }
+    async fn notify(&self, w: &Workspace, except: &str) {
+        for (id, s) in w.live(now()) {
+            if s != except {
+                let _ = self.post(s, w.view(id)).await;
+            }
+        }
+    }
+    async fn send(&self, w: &Workspace, packets: &[Packet]) -> Result<()> {
+        // An intervening membership change invalidates the entire batch.
+        let guard = ConditionCheck::builder()
+            .table_name(&self.table)
+            .set_key(Some(key("workspace", "v1")))
+            .condition_expression("revision = :r")
+            .expression_attribute_values(":r", A::N(w.version.to_string()))
+            .build()
+            .map_err(|_| "guard")?;
+        let mut tx = self
+            .db
+            .transact_write_items()
+            .transact_items(TransactWriteItem::builder().condition_check(guard).build());
+        for p in packets {
+            let put = Put::builder()
+                .table_name(&self.table)
+                .set_item(Some(key(&p.recipient, &p.id)))
+                .item(
+                    "data",
+                    A::S(serde_json::to_string(p).map_err(|_| "format")?),
+                )
+                .item("expires", A::N((p.created + 7 * 86400).to_string()))
+                .condition_expression("attribute_not_exists(pk)")
+                .build()
+                .map_err(|_| "put")?;
+            tx = tx.transact_items(TransactWriteItem::builder().put(put).build());
+        }
+        tx.send().await.map_err(|_| "retry")?;
+        for p in packets {
+            if let Some((_, s)) = w.live(now()).find(|(id, _)| **id == p.recipient) {
+                let _ = self.post(s, json!({"type":"packet","packet":p})).await;
+            }
+        }
+        Ok(())
+    }
+    async fn pickup(&self, id: &str, s: &str) -> Result<()> {
+        // One bounded page. Request another sync after committing and acknowledging it.
+        let page = self
+            .db
+            .query()
+            .table_name(&self.table)
+            .consistent_read(true)
+            .key_condition_expression("pk = :p")
+            .expression_attribute_values(":p", A::S(id.into()))
+            .limit(5)
+            .send()
+            .await
+            .map_err(|_| "read")?;
+        let mut rows = Vec::new();
+        for x in page.items() {
+            let data = x.get("data").and_then(|a| a.as_s().ok()).ok_or("data")?;
+            let packet: Packet = serde_json::from_str(data).map_err(|_| "format")?;
+            if packet.recipient != id {
+                return Err("owner");
+            }
+            if packet.created + 7 * 86400 > now() {
+                rows.push(packet)
+            } else {
+                self.remove(id, &packet.id).await?
+            }
+        }
+        self.post(
+            s,
+            json!({"type":"mail","packets":rows,"more":page.last_evaluated_key.is_some()}),
+        )
+        .await
+    }
+    async fn remove(&self, id: &str, nonce: &str) -> Result<()> {
+        self.db
+            .delete_item()
+            .table_name(&self.table)
+            .set_key(Some(key(id, nonce)))
+            .send()
+            .await
+            .map_err(|_| "ack")?;
+        Ok(())
+    }
+    async fn handle(&self, e: &Event) -> Result<()> {
+        let ctx = &e.request_context;
+        if ctx.api_id != self.api
+            || ctx.stage != "pilot"
+            || ctx.connection_id.is_empty()
+            || e.is_base64_encoded == Some(true)
+        {
+            return Err("source");
+        }
+        let s = ctx.connection_id.as_str();
+        let (admit, action) = match ctx.route_key.as_str() {
+            "$connect" => (Some(self.identify(e).await?), None),
+            "$disconnect" => (None, None),
+            "$default" => (None, Some(parse(e.body.as_deref().ok_or("body")?)?)),
+            _ => return Err("route"),
+        };
+        for _ in 0..4 {
+            let mut w = self.read().await?;
+            let time = now();
+            let expired = w.prune(time);
+            if let Some(a) = &admit {
+                w.connect(s, a, &self.bootstrap, time)?;
+                if self.save(&mut w).await? {
+                    self.notify(&w, s).await;
+                    return Ok(());
+                }
+            } else if let Some(action) = &action {
+                let id = w.actor(s, time)?;
+                if expired {
+                    if self.save(&mut w).await? {
+                        self.notify(&w, s).await;
+                    }
+                    continue;
+                }
+                match w.apply(&id, action, time)? {
+                    Effect::Notify => {
+                        if !self.save(&mut w).await? {
+                            continue;
+                        }
+                        self.notify(&w, "").await;
+                        if let Action::Invite { digest } = action {
+                            self.post(s, json!({"type":"invited","digest":digest}))
+                                .await?;
+                        }
+                    }
+                    Effect::Sync => {
+                        self.post(s, w.view(&id)).await?;
+                        self.pickup(&id, s).await?
+                    }
+                    Effect::Ack(n) => self.remove(&id, &n).await?,
+                    Effect::Send(p) => {
+                        self.send(&w, &p).await?;
+                        self.post(s, json!({"type":"sent","id":p[0].id})).await?;
+                    }
+                }
+                return Ok(());
+            } else {
+                if !w.disconnect(s) && !expired {
+                    return Ok(());
+                }
+                if self.save(&mut w).await? {
+                    self.notify(&w, s).await;
+                    return Ok(());
+                }
+            }
+        }
+        Err("conflict")
+    }
+}
+#[tokio::main]
+async fn main() -> std::result::Result<(), Error> {
+    let env = std::env::var;
+    let config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
+    let api = env("STENO_API")?;
+    let endpoint = format!(
+        "https://{}.execute-api.{}.amazonaws.com/pilot",
+        api,
+        env("AWS_REGION")?
+    );
+    let cfg = aws_sdk_apigatewaymanagement::config::Builder::from(&config)
+        .endpoint_url(endpoint)
+        .build();
+    let server = Server {
+        db: Db::new(&config),
+        gateway: Gateway::from_conf(cfg),
+        api,
+        table: env("STENO_TABLE")?,
+        client: env("STENO_CLIENT")?,
+        bootstrap: env("STENO_BOOTSTRAP")?,
+        http: reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?,
+    };
+    let server = &server;
+    run(service_fn(|e: LambdaEvent<Event>| async move {
+        let ctx = &e.payload.request_context;
+        let status = match server.handle(&e.payload).await {
+            Ok(()) => 200,
+            Err(_)
+                if ctx.route_key == "$default"
+                    && ctx.api_id == server.api
+                    && ctx.stage == "pilot" =>
+            {
+                let _ = server
+                    .post(&ctx.connection_id, json!({"type":"rejected"}))
+                    .await;
+                400
+            }
+            Err(_) => 403,
+        };
+        Ok::<_, Error>(json!({"statusCode":status}))
+    }))
+    .await
+}

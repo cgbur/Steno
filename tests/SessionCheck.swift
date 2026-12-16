@@ -12,13 +12,14 @@ enum SessionCheck {
     var body: some View { SessionView(panel: $panel).background(Color(nsColor: .windowBackgroundColor)) }
   }
   static func run() {
+    try! PilotVault.check()
     let app = NSApplication.shared
     app.appearance = NSAppearance(named: .aqua)
     window.titlebarAppearsTransparent = true
     window.contentView = NSHostingView(rootView: Root())
     window.center()
     window.orderBack(nil)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 45) { fatalError("UI test timeout") }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 75) { fatalError("UI test timeout") }
     app.run()
     exit(1)
   }
@@ -203,6 +204,7 @@ extension SessionView {
       await SessionCheck.render("empty")
       await checkPairPreview()
       await checkOfflineDelivery()
+      precondition(StartAgain.ranked([["Leo"], ["Maya", "Leo"], ["Leo", "Maya"], []]) == [["Leo","Maya"], ["Leo"]])
       await checkDirectory()
       precondition(book.saveNote("Standalone route map"))
       precondition(primaryAction == .startMic && actions.contains(.startMic))
@@ -228,6 +230,8 @@ extension SessionView {
       precondition(conversations[incoming] == nil)
       joinDemo(incoming)
       precondition(practicing && messages.allSatisfy { $0.entry.ms >= 179000 })
+      await SessionCheck.render("joined-ink")
+      await SessionCheck.render("joined-ink-dark", dark: true, compact: true)
       let visible = messages.count
       select(.library)
       precondition(simulations.contains(incoming))

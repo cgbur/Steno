@@ -3,7 +3,7 @@ import Security
 
 enum HistoryError: Error { case unavailable, missingKey, missingFile, access, invalid }
 
-private enum LocalKey {
+enum LocalKey {
   // One random database secret per bundle. Do not reuse this as an identity key.
   static func load(service: String, existing: Bool) throws -> Data {
     let item: [String: Any] = [

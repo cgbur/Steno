@@ -1,0 +1,49 @@
+# Steno workspace pilot
+
+One WebSocket API serves one invite-only workspace of up to eight Macs. The pilot is experimental. Test with disposable identities and synthetic phrases before any sensitive conversation.
+
+## What goes where
+
+* Local Steno works without signing in. A configured pilot adds **Workspace**. Google sign-in uses the system browser, a random loopback port, state and PKCE. The relay verifies the Google ID token on connection. It binds the first approved device key to the account. There is no global search or lookup by email.
+* A single DynamoDB item holds the roster, device public keys, display names, socket leases and current rooms. An optimistic revision protects membership changes. Content writes check this revision and atomically insert one sealed envelope for each other reader. Personal transcripts and microphone samples stay off this path.
+* Every selected reader is entitled to the thread including offline delivery. Joining affects presence and whether the app shows live activity. Sharing speech needs a separate confirmation. The last departure ends the room. Ending a room does not retract earlier mail.
+* Each pair compares a code over a separate trusted channel before sharing. The Mac derives directional per-phrase keys with X25519 and HKDF-SHA256 and seals text with ChaChaPoly. This design has no forward secrecy against later device-key compromise and has not been independently reviewed. The service sees identities, membership, traffic sizes and times. A compromised endpoint can see plaintext.
+* API Gateway pushes to connected readers. On sync the client requests bounded pages, verifies and commits each phrase to an encrypted local pilot file and acknowledges it. Duplicate IDs are ignored on disk. Unclaimed mail expires after seven days. DynamoDB TTL cleanup is asynchronous, so reads enforce expiry too. A disconnected client must sign in again. Never assume a missing confirmation means a message was delivered.
+
+## Prepare
+
+Use a dedicated non-root deployment identity with permissions scoped to these stacks and this function. The generated Lambda runtime role can only use the mailbox table and post to pilot WebSocket connections. Keep the AWS profile, downloaded desktop OAuth configuration, bootstrap code and local stores out of Git.
+
+1. In a dedicated Google project configure the consent screen, select an external testing audience, add the pilot testers and create a **Desktop app** OAuth client. Only OpenID and profile are needed. No Google service account or billing integration is needed by this code.
+2. In the intended AWS account and us-west-2, deploy the foundation once. This allocates the on-demand table, route-free API and runtime role. It does not start a service or set up external logging.
+3. Compile the isolated handler, run its tests, then install with the public desktop client ID. The installation uploads a zip directly to Lambda. It never writes to a bucket.
+
+~~~sh
+aws cloudformation deploy --region us-west-2 --stack-name steno-pilot \
+  --template-file infra/pilot.yaml --capabilities CAPABILITY_IAM
+cd infra/relay
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+nix shell nixpkgs#cargo-lambda nixpkgs#zig -c cargo lambda build \
+  --release --target aarch64-unknown-linux-musl --locked --output-format zip
+cd ../..
+STENO_GOOGLE_CLIENT='<desktop-client-id>' ./infra/install.sh
+~~~
+
+The installer creates the function once. If route deployment fails after creation, review the stack events and deploy only the routes with the foundation's ApiId parameter. For subsequent code-only updates use Lambda update-function-code after testing. Changing the Google audience or runtime role requires a separate reviewed configuration update.
+
+## Two-device check
+
+Launch the pilot from a trusted local path with STENO_PILOT_FILE set to a private JSON file containing the API identifier under api and the desktop OAuth client fields client_id and client_secret under installed. The app reads only this local configuration or a Pilot.json resource. Do not send a personal token, refresh token or owner code with a build. The default disk image contains no workspace configuration.
+
+1. The first Mac uses target/pilot-owner.code once. The owner chooses **Copy invite** and sends the new one-use code privately. It expires after 15 minutes. The second Mac opens **Workspace** and signs in using its own Google identity and that code.
+2. Compare matching device codes before accepting. Start a transcript. On the second Mac check that only presence appears before **Join**. Joining should never activate the mic. Confirm **Share my speech** separately. Use a short synthetic test sentence.
+3. Disconnect a reader, send another phrase, leave, then reconnect that reader. Check that the saved thread contains both phrases exactly once. Confirm a third uninvited account fails. Check that the local library and its MCP grants are unchanged.
+
+## Limits and teardown
+
+The ownership record, single active socket per user, bounded fan-out, 25 read/write unit limits and route throttles are intended for a small trial. These are not a spending cap. No optional CloudTrail trail, log group, dashboard or paid tracing is provisioned. Connections, requests and stored bytes can incur usage charges. Verify account and region before removal.
+
+Delete the steno-pilot-routes stack and wait for deletion. Delete the steno-pilot Lambda function. Finally delete the steno-pilot foundation and wait for deletion. This permanently deletes pending mail, invitations and roster data. Local device copies survive. Revoke the Google OAuth client separately if retiring the workspace.
+
+Before broader use, address token renewal, automatic reconnect and resend, stale presence cleanup, verified device replacement, owner revocation UI, pagination past unverified senders, large-library performance, shared edits and redactions, and audited key management. The local MCP helper has no access to pilot stores.
