@@ -83,6 +83,11 @@ enum NearbyBridge {
   private let jobs = DispatchQueue(label: "steno.nearby", qos: .userInitiated)
   private var generation = UUID()
   private var clipboardChange: Int?
+  #if STENO_UI_CHECK
+  let invitationBoard = NSPasteboard.withUniqueName()
+  #else
+  private let invitationBoard = NSPasteboard.general
+  #endif
   private var polling = false
   private var submitted = 0
   let mic = Microphone()
@@ -171,7 +176,7 @@ enum NearbyBridge {
 
   func copyInvite() {
     guard let invite = state.invite else { return }
-    let board = NSPasteboard.general
+    let board = invitationBoard
     let item = NSPasteboardItem()
     item.setString(invite, forType: .string)
     item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
@@ -181,8 +186,8 @@ enum NearbyBridge {
   }
 
   private func clearInvite() {
-    if let change = clipboardChange, change == NSPasteboard.general.changeCount {
-      NSPasteboard.general.clearContents()
+    if let change = clipboardChange, change == invitationBoard.changeCount {
+      invitationBoard.clearContents()
     }
     clipboardChange = nil
     copied = false

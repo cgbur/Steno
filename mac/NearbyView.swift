@@ -5,6 +5,7 @@ struct NearbyView: View {
   @ViewState private var ip = "127.0.0.1"
   @ViewState private var interfaces: [String] = []
   @ViewState private var invite = ""
+  @FocusState private var focusInvite: Bool
   @ViewState private var joining = CommandLine.arguments.contains("--join-view")
   @ViewState private var expanded = false
   @ViewState private var correction: Correction?
@@ -46,7 +47,7 @@ struct NearbyView: View {
         Spacer()
         setup.frame(maxWidth: 450)
         Spacer()
-        Text("Temporary transcript  ·  No audio calls  ·  Keep Steno open")
+        Text("Temporary transcript  ·  Microphones start off")
           .font(.callout).foregroundStyle(.secondary).padding(.bottom, 22)
       }
     }
@@ -117,18 +118,19 @@ struct NearbyView: View {
       Ink(width: 104, height: 65)
       switch state.phase {
       case "idle":
-        title("Share a live transcript", "Two people, one private network. Each of you decides when to share words from your own microphone.")
+        title("Share a live transcript", "Stay on your usual call. Each person can share speech from their own microphone. Copy what you want to keep before closing.")
         Picker("How to connect", selection: $joining) {
           Text("Create an invite").tag(false)
           Text("Join with an invite").tag(true)
         }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 350)
         if joining {
           SecureField("Paste invitation", text: $invite).textFieldStyle(.roundedBorder)
+            .focused($focusInvite).onAppear { DispatchQueue.main.async { focusInvite = true } }
             .onSubmit { if !invite.isEmpty && !model.busy { model.send("inspect", ["invite": invite]) } }
           Button("Review invitation") { model.send("inspect", ["invite": invite]) }
             .disabled(invite.isEmpty).buttonStyle(.borderedProminent)
         } else {
-          Picker("Listen on", selection: $ip) {
+          Picker("Connect via", selection: $ip) {
             Text("This Mac only").tag("127.0.0.1")
             ForEach(interfaces, id: \.self) { address in Text("Private network · " + address).tag(address) }
           }.frame(maxWidth: 350)
@@ -136,11 +138,18 @@ struct NearbyView: View {
         }
       case "waiting":
         title("Waiting for one person", ip == "127.0.0.1" ?
-          "Copy the invitation and paste it into a second Steno window on this Mac. It expires in five minutes." :
+          "Paste the invitation in the second window, then compare both codes. The invitation expires in five minutes." :
           "Send the invitation privately to one person on your network. It includes the connection secret and expires in five minutes.")
-        Button(model.copied ? "Invitation copied" : "Copy invitation") { model.copyInvite() }
-          .buttonStyle(.borderedProminent)
-        if ip == "127.0.0.1" { Button("Open a second window") { NearbyBridge.newWindow(joining: true) } }
+        if ip == "127.0.0.1" {
+          Button("Copy and open second window") {
+            model.copyInvite()
+            if model.copied { NearbyBridge.newWindow(joining: true) }
+          }.buttonStyle(.borderedProminent)
+          Button(model.copied ? "Copy again" : "Copy invitation only") { model.copyInvite() }
+        } else {
+          Button(model.copied ? "Invitation copied" : "Copy invitation") { model.copyInvite() }
+            .buttonStyle(.borderedProminent)
+        }
         if let address = state.address { Text(address).font(.callout.monospaced()).foregroundStyle(.secondary) }
       case "ready":
         title("Connect to this Mac?", "Confirm the address with the person inviting you. Your microphone stays off.")

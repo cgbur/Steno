@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NotesView: View {
   @ObservedObject var book: Notebook
+  let people: (Record) -> Void
   let share: (Record) -> Void
   let captureTitle: String
   let speaking: Bool
@@ -34,7 +35,12 @@ struct NotesView: View {
         HStack(spacing: 10) {
           Image(systemName: book.expanded.contains(item.id) ? "chevron.down" : "chevron.right").foregroundStyle(.secondary)
           Image(systemName: "waveform").foregroundStyle(Color.accentColor)
-          Text(item.text.isEmpty ? (item.preview ?? item.title) : item.title).font(.headline).lineLimit(1)
+          VStack(alignment: .leading, spacing: 4) {
+            Text(item.text.isEmpty ? (item.preview ?? item.title) : item.title).font(.headline).lineLimit(1)
+            if let names = item.people, !names.isEmpty {
+              Text(verbatim: names.joined(separator: ", ")).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+          }
           Spacer()
           if let count = item.markCount, count > 0 {
             Label(String(count), systemImage: "bookmark.fill").foregroundStyle(Color.accentColor).font(.callout)
@@ -53,6 +59,7 @@ struct NotesView: View {
           catch { copyError = true }
         }
         Divider()
+        Button("People in Transcript…") { people(item) }
         Button("Rename…") { title = item.text; renaming = item }
         Button("Delete transcript…", role: .destructive) { deleting = item }.disabled(book.active == item.id)
       } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Transcript options")
@@ -166,9 +173,11 @@ struct NotesView: View {
       .overlay {
         if book.items.isEmpty {
           VStack(spacing: 10) {
-            Ink().scaleEffect(1.5).padding(.bottom, 10)
-            Text("Your first transcript").font(.title2.bold())
-            Text("Press Start to transcribe on this Mac.").foregroundStyle(.secondary)
+            Ink(width: 110, height: 66).padding(.bottom, 8)
+            Text("Your first transcript").font(.system(size: 23, weight: .semibold))
+            Text("Start with your microphone. Mark a moment with ⌘B or copy a thread link for your agent.")
+              .multilineTextAlignment(.center).lineSpacing(3).foregroundStyle(.secondary)
+              .frame(maxWidth: 305).fixedSize(horizontal: false, vertical: true)
           }
         }
       }

@@ -15,16 +15,22 @@ open target/Steno.app
 
 The first build needs internet access to fetch locked Rust crates, a pinned [Handy transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) checkout and roughly 505 MiB of checksum-verified GGUF weights. The build copies Cohere Transcribe 2.0 Nano Q8_0 and Silero VAD 6.2 F32 into the ad hoc signed bundle. Git ignores the local models/ and target/ directories.
 
-For a separate installation alongside an older build, run `./build.sh --studio` and open `target/StenoStudio.app`. Each bundle identifier has independent preferences, history and key. Use `open target/StenoStudio.app --args --demo --practice` for a scripted transcript with no microphone or network. Omit `--practice` to browse the fictional library.
+For a separate installation alongside an older build, run `./build.sh --people` and open `target/StenoPeople.app`. Each bundle identifier has independent preferences, history and key. Use `open target/StenoPeople.app --args --demo --practice` for a scripted transcript with no microphone or network. Omit `--practice` to browse the fictional library.
 
 ## Try it
 
 1. Open **My transcripts**. Choose an input beside **Start transcript** or in **Settings** (⌘,). Start or ⇧⌘R requests microphone access. The compact entry shows the start time and finalized word count. Hover for the latest phrase. Open it to read along.
 2. Press **⌘B** to bookmark the current phrase, or the last completed phrase during silence. Click a marked moment to jump to it. The timestamp menu also lets you bookmark, correct or redact a specific phrase.
 3. **Pause** and **Resume** keep one transcript. **Stop** drains the last phrase and closes it. Stop before quitting. Use the ellipsis menu to rename, copy or delete a finished transcript. Notes saved by older builds remain readable in their original library.
-4. **⌘K** finds transcripts by title, opening words or demo participant. **⌘F** searches passages. Choose **Filters → Bookmarks only** to revisit marked speech in your personal library. Tab switches between them. **⇧⌘P** opens commands. Use **⌘+**, **⌘−** and **⌘0** for reading size.
+4. **⌘K** finds transcripts by title, opening words or names. **⌘F** searches passages. Combine **Filters → With** and **Bookmarks only** to revisit decisions with one person. Tab switches between them. **⇧⌘P** opens commands. Use **⌘+**, **⌘−** and **⌘0** for reading size.
 5. [Connect your agent](docs/agent.md) once. Choose **Copy thread link** while transcribing, or click the chain beside a finished transcript. Review the selection and paste the link with any question. Live links exclude later phrases and expire when the transcript ends. All links expire within 15 minutes. Revoke with **Agent access**. Your agent may send text to the cloud.
 6. Open **Shared examples** to try the fictional flow. Filter past transcripts by participant. **Join** opens the hikers example from the point of entry. **Next phrase** adds scripted speech. Browse elsewhere and **Return** without leaving. **Leave** ends your participation. The examples never turn on your microphone or send data. A private recording already in progress continues independently.
+
+### Find a conversation by people
+
+Choose **People** during capture or **… → People in Transcript** on a saved entry. Add names with Return or separate them with commas, then Save. These are private labels inside the encrypted database. Adding a name never sends an invitation, identifies a speaker or grants access. Steno excludes labels from transcript copies and MCP responses.
+
+Try **⌘K** in **Shared examples** and type `mc lr` or `my lo` to find conversations with both Maya Chen and Leo Rivera. You can also select multiple faces in the example library. Personal and example results stay separate. In **My transcripts**, select a result and press **Return** to open it or **⌘Return** to review a thread link before copying.
 
 An explicitly chosen missing input stops capture. Reconnect it or choose another input and retry. System default resolves on each start. Check System Settings → Privacy & Security → Microphone if needed. Rebuilding an ad hoc signed app can trigger permission prompts.
 
@@ -55,14 +61,14 @@ The standalone development relay and the app’s optional `--check` probe use on
 
 ## Try Nearby with two windows
 
-Choose **File → New Nearby Transcript…** or find it in **⇧⌘P**. For a separate build that opens directly into Nearby, run the following.
+Select **Nearby** in the sidebar, choose **File → New Nearby Transcript…** or find it in **⇧⌘P**. For a separate build that opens directly into Nearby, run the following.
 
 ```sh
 ./build.sh --nearby
 open -n target/StenoNearby.app
 ```
 
-1. Leave **This Mac only** selected. Click **Create invitation**, **Copy invitation**, then **Open a second window**.
+1. Leave **This Mac only** selected. Click **Create invitation**, then **Copy and open second window**.
 2. Paste into the second window, choose **Review invitation**, check the address and click **Connect**. Compare all four groups and confirm in both windows within five minutes.
 3. Choose **Send sample phrase** in each window. Open **View transcript**. Click the timestamp beside your phrase to correct or redact it. Wait for the delivery receipt before leaving.
 4. **Share my speech** is optional. Each microphone starts off. **Stop sharing** finishes the current phrase. **Leave** ends the connection for both people. Copy what you need before **Done**. During the session, **Copy thread link** shares only the speech available so far. Nearby has no saved history or reconnect.

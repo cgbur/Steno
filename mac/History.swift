@@ -41,6 +41,7 @@ struct Record: Decodable, Identifiable {
   let unixMS, ms: UInt64
   let removed: Bool
   let preview: String?
+  let people: [String]?
   let markCount: Int?
   let bookmarked: Bool?
   var date: Date { Date(timeIntervalSince1970: Double(unixMS) / 1000) }
@@ -53,6 +54,7 @@ struct Record: Decodable, Identifiable {
 }
 
 struct HistoryReply: Decodable {
+  var labels: [String:[String]]?
   var reference: String?
   var lifetime: UInt64?
   var id: UInt64?
@@ -82,10 +84,14 @@ enum HistoryDB {
   }
 
   static func call(_ op: String, id: UInt64 = 0, text: String = "", ms: UInt64 = 0,
-                   wall: UInt64? = nil, before: UInt64? = nil) throws -> HistoryReply {
+                   wall: UInt64? = nil, before: UInt64? = nil, names: [String]? = nil,
+                   threads: [UInt64]? = nil, withPerson: String? = nil) throws -> HistoryReply {
     var request: [String: Any] = ["op": op, "id": id, "text": text, "ms": ms,
       "unixMS": wall ?? UInt64(Date().timeIntervalSince1970 * 1000)]
     if let before { request["before"] = before }
+    if let names { request["names"] = names }
+    if let threads { request["threads"] = threads }
+    if let withPerson { request["withPerson"] = withPerson }
     let data = try JSONSerialization.data(withJSONObject: request)
     guard let ptr = st_history(String(decoding: data, as: UTF8.self)) else { throw HistoryError.unavailable }
     defer { st_free(ptr) }
@@ -365,6 +371,13 @@ final class Notebook: ObservableObject {
   func toggle(_ item: Record) {
     if expanded.contains(item.id) { expanded.remove(item.id) }
     else { expanded.insert(item.id); reload(item.id); loadMarks(item.id) }
+  }
+
+  func setPeople(_ names: [String], for id: UInt64) throws {
+    guard ready, try HistoryDB.call("setPeople", id: id, names: names).id == id else {
+      throw HistoryError.unavailable
+    }
+    reload(refreshAll: true)
   }
 
   func rename(_ id: UInt64, _ text: String) {

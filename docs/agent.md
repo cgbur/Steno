@@ -20,7 +20,7 @@ Restart the helper after updating Steno. Change the configured path if you move 
 
 ## Share one thread
 
-1. During personal transcription use **Copy thread link** beside **Mark moment** or find it in **⇧⌘P**. In Nearby use the same action below the live tile. For a finished personal transcript, click its chain icon.
+1. During personal transcription use **Copy thread link** beside **Mark moment** or find it in **⇧⌘P**. In Nearby use the same action below the live tile. For a finished personal transcript, click its chain icon. You can also select a personal result in **⌘K** and press **⌘Return** to review sharing.
 2. Review the scope and select **Allow and copy link**. The clipboard contains only a `steno://thread/…` link. This is a private reference for a local MCP client. It has no website or browser handler.
 3. Paste the link into your connected agent with your question. Keep Steno open. If the client needs guidance, ask it to inspect the link with `steno_thread` and use `steno_read` or `steno_search`.
 4. To end access early, choose **Agent access → Revoke access**. Each running app process permits one link at a time. A new link replaces the previous one in that process.
@@ -31,7 +31,7 @@ Restart the helper after updating Steno. Change the configured path if you move 
 | Nearby, live | Finalized speech already available on this Mac from either side | Leave, detected disconnect or 15 minutes, whichever comes first |
 | Finished personal transcript | All speech, or only selected bookmarks if available | 15 minutes |
 
-A live link freezes the set of phrases. Later arrivals stay out, even if the audio began earlier. Copy another link for newer material. A bookmark link preselects marked phrases and checks their current mark on every read. Adding new marks never expands the selection. Corrections appear on subsequent reads. Removed phrases, pending recognition, legacy typed notes, other transcripts and practice data stay out. Nearby documents no identity beyond the source microphone. There is no automatic access to conversations from before connecting.
+A live link freezes the set of phrases. Later arrivals stay out, even if the audio began earlier. Copy another link for newer material. A bookmark link preselects marked phrases and checks their current mark on every read. Adding new marks never expands the selection. Corrections appear on subsequent reads. Removed phrases, pending recognition, private people labels, legacy typed notes, other transcripts and practice data stay out. Nearby documents no identity beyond the source microphone. There is no automatic access to conversations from before connecting.
 
 ## Privacy
 

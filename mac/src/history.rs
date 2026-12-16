@@ -88,7 +88,12 @@ fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
     // Additive side table. Earlier clients can still read the original schema.
     // A mark never holds a second copy of the text.
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS marks(
+        "CREATE TABLE IF NOT EXISTS people(
+          thread INTEGER NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          PRIMARY KEY(thread,name));
+         CREATE INDEX IF NOT EXISTS people_by_name ON people(name,thread);
+         CREATE TABLE IF NOT EXISTS marks(
           phrase INTEGER PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE);
          CREATE TRIGGER IF NOT EXISTS clear_mark AFTER UPDATE OF removed ON records
          WHEN new.removed=1 BEGIN DELETE FROM marks WHERE phrase=new.id; END;",
@@ -119,6 +124,46 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         agent::revoke();
         return Ok(json!({}));
     }
+    // Private labels for recall, independent of authorship and access grants.
+    if op == "setPeople" && id > 0 {
+        let names = q["names"]
+            .as_array()
+            .filter(|v| v.len() <= 32)
+            .ok_or_else(invalid)?;
+        let tx = db.transaction()?;
+        tx.query_row(
+            "SELECT 1 FROM records WHERE id=? AND kind='session'",
+            [id],
+            |_| Ok(()),
+        )?;
+        tx.execute("DELETE FROM people WHERE thread=?", [id])?;
+        let mut seen = std::collections::HashSet::new();
+        for raw in names {
+            let name = raw.as_str().ok_or_else(invalid)?.trim();
+            if name.is_empty()
+                || name.len() > 160
+                || name.chars().any(char::is_control)
+                || !seen.insert(name.to_lowercase())
+            {
+                return Err(invalid());
+            }
+            tx.execute(
+                "INSERT INTO people(thread,name) VALUES(?,?)",
+                params![id, name],
+            )?;
+        }
+        tx.commit()?;
+        return Ok(json!({"id":id}));
+    }
+    if op == "people" {
+        let mut stmt = db.prepare("SELECT thread,name FROM people ORDER BY thread DESC, rowid")?;
+        let mut labels = std::collections::BTreeMap::<i64, Vec<String>>::new();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            labels.entry(row.get(0)?).or_default().push(row.get(1)?);
+        }
+        return Ok(json!({"labels":labels}));
+    }
     if op == "marks" && id > 0 {
         let mut stmt = db.prepare(
             "SELECT id,parent,kind,body,wall,elapsed,removed,NULL FROM records
@@ -134,12 +179,16 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
             (SELECT substr(body,1,160) FROM records p WHERE p.parent=r.id AND removed=0 ORDER BY p.typed,p.elapsed,p.wall,p.id LIMIT 1)
           END, CASE WHEN kind='session' THEN
             (SELECT COUNT(*) FROM marks JOIN records p ON p.id=marks.phrase WHERE p.parent=r.id)
+          END, CASE WHEN kind='session' THEN
+            (SELECT json_group_array(name) FROM (SELECT name FROM people WHERE thread=r.id ORDER BY rowid))
           END FROM records r WHERE parent IS ? AND id<? ORDER BY id DESC LIMIT 51")?;
         let rows = stmt
             .query_map(params![(id > 0).then_some(id), before], |row| {
                 let mut value = record(row)?;
                 if let Some(count) = row.get::<_, Option<i64>>(8)? {
                     value["markCount"] = json!(count);
+                    value["people"] =
+                        serde_json::from_str(&row.get::<_, String>(9)?).map_err(|_| invalid())?;
                 }
                 Ok(value)
             })?
@@ -161,6 +210,13 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
             tokens.join(" OR ")
         };
         if op == "titles" {
+            let threads = q.get("threads").cloned().unwrap_or_else(|| json!([]));
+            if !threads
+                .as_array()
+                .is_some_and(|ids| ids.len() <= 160 && ids.iter().all(Value::is_i64))
+            {
+                return Err(invalid());
+            }
             // Look beyond the visible history. Untitled transcripts are
             // identified by the same first visible line used by the UI.
             let mut stmt = db.prepare(
@@ -170,23 +226,31 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
                   WHERE terms MATCH ? AND r.removed=0 ORDER BY root DESC LIMIT 160
                 ) SELECT id,parent,kind,body,wall,elapsed,removed,
                     (SELECT substr(body,1,160) FROM records p
-                     WHERE p.parent=s.id AND p.removed=0 ORDER BY p.typed,p.elapsed,p.wall,p.id LIMIT 1)
-                  FROM records s WHERE id IN (SELECT root FROM matches)
+                     WHERE p.parent=s.id AND p.removed=0 ORDER BY p.typed,p.elapsed,p.wall,p.id LIMIT 1),
+                    (SELECT count(*) FROM marks JOIN records p ON p.id=marks.phrase WHERE p.parent=s.id)
+                  FROM records s WHERE id IN (SELECT root FROM matches UNION SELECT value FROM json_each(?))
                   AND kind='session' AND closed=1 ORDER BY id DESC")?;
             let rows = stmt
-                .query_map([query], record)?
+                .query_map(params![query, threads.to_string()], |row| {
+                    let mut value = record(row)?;
+                    value["markCount"] = json!(row.get::<_, i64>(8)?);
+                    Ok(value)
+                })?
                 .collect::<Result<Vec<_>>>()?;
             return Ok(json!({"rows":rows}));
         }
+        let person = q.get("withPerson").and_then(Value::as_str);
         let mut stmt = db.prepare(
-            "WITH exact AS (
-            SELECT rowid FROM terms WHERE terms MATCH ?1
+            "WITH scoped AS (
+            SELECT id FROM records WHERE coalesce(parent,id) IN (SELECT thread FROM people WHERE name=?3)
+          ), exact AS (
+            SELECT rowid FROM terms WHERE terms MATCH ?1 AND (?3 IS NULL OR rowid IN scoped)
               AND (?2=0 OR rowid IN (SELECT phrase FROM marks))
               ORDER BY rowid DESC LIMIT 160
           ), recent AS (
-            SELECT id FROM records WHERE removed=0 AND body<>'' AND ?2=0 ORDER BY id DESC LIMIT 240
+            SELECT id FROM records WHERE removed=0 AND body<>'' AND ?2=0 AND (?3 IS NULL OR id IN scoped) ORDER BY id DESC LIMIT 240
           ), marked AS (
-            SELECT phrase FROM marks WHERE ?2=1 ORDER BY phrase DESC LIMIT 240
+            SELECT phrase FROM marks WHERE ?2=1 AND (?3 IS NULL OR phrase IN scoped) ORDER BY phrase DESC LIMIT 240
           ) SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,
                 (SELECT nullif(substr(s.body,1,120),'') FROM records s WHERE s.id=r.parent),
                 id IN (SELECT phrase FROM marks)
@@ -195,7 +259,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
             ORDER BY id DESC",
         )?;
         let rows = stmt
-            .query_map(params![query, op == "bookmarks"], |row| {
+            .query_map(params![query, op == "bookmarks", person], |row| {
                 let mut value = record(row)?;
                 value["bookmarked"] = json!(row.get::<_, bool>(8)?);
                 Ok(value)
@@ -275,6 +339,70 @@ pub unsafe extern "C" fn st_history(input: *const c_char) -> *mut c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_people_follow_threads_and_filter_before_limits() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history");
+        let mut db = open(&path, &[31; 32], true)?;
+        run(&mut db, &json!({"op":"session","unixMS":1}))?;
+        run(
+            &mut db,
+            &json!({"op":"phrase","id":1,"text":"morning ferry","unixMS":2}),
+        )?;
+        run(&mut db, &json!({"op":"mark","id":2}))?;
+        let names = json!(["Sample Person", "Example Reader"]);
+        run(&mut db, &json!({"op":"setPeople","id":1,"names":names}))?;
+        for invalid in [
+            json!(["Sample", "sample"]),
+            json!(["A", ""]),
+            json!(["\u{0}"]),
+            json!([7]),
+        ] {
+            assert!(run(&mut db, &json!({"op":"setPeople","id":1,"names":invalid})).is_err());
+        }
+        assert!(run(&mut db, &json!({"op":"setPeople","id":2,"names":names})).is_err());
+        run(&mut db, &json!({"op":"stop","id":1}))?;
+        drop(db);
+        assert!(!std::fs::read(&path)
+            .unwrap()
+            .windows(13)
+            .any(|w| w == b"Sample Person"));
+        let mut db = open(&path, &[31; 32], false)?;
+        assert_eq!(
+            run(&mut db, &json!({"op":"page"}))?["rows"][0]["people"],
+            names
+        );
+        db.execute_batch("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<300)
+            INSERT INTO records(kind,body,wall,closed) SELECT 'session','morning ferry',x+3,1 FROM n;")?;
+        let got = run(
+            &mut db,
+            &json!({"op":"titles","text":"sp er","threads":[1]}),
+        )?;
+        assert_eq!(got["rows"][0]["id"], 1);
+        assert_eq!(got["rows"][0]["markCount"], 1);
+        for op in ["search", "bookmarks"] {
+            for text in ["", "ferry"] {
+                let scoped = run(
+                    &mut db,
+                    &json!({"op":op,"text":text,"withPerson":"Sample Person"}),
+                )?;
+                assert_eq!(scoped["rows"].as_array().unwrap().len(), 1);
+                assert_eq!(scoped["rows"][0]["id"], 2);
+            }
+        }
+        run(
+            &mut db,
+            &json!({"op":"setPeople","id":1,"names":["Example Reader"]}),
+        )?;
+        assert_eq!(
+            run(&mut db, &json!({"op":"people"}))?["labels"]["1"],
+            json!(["Example Reader"])
+        );
+        run(&mut db, &json!({"op":"delete","id":1}))?;
+        assert_eq!(run(&mut db, &json!({"op":"people"}))?["labels"], json!({}));
+        Ok(())
+    }
+
     #[test]
     fn marks_follow_corrections_and_disappear_on_redaction_or_delete() -> Result<()> {
         let path = std::env::temp_dir().join(format!("steno-marks-{}.sqlite3", std::process::id()));

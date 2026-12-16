@@ -14,7 +14,7 @@ Click the time to inspect a phrase, change a bookmark, correct or redact your wo
 
 ## Shared examples
 
-The library includes a fictional live transcript and completed examples. Faces filter past transcripts. Start demo creates a practice transcript. Join creates local sample content only from the simulated join time. Next phrase advances a finite script. Browsing away preserves participation. Leave exits. The hikers example keeps two simulated participants until the demo menu ends their participation. Locally started practice transcripts close on leave. Only examples you took part in appear in history. This illustrates the flow without network membership or cryptographic access enforcement. Any existing private capture continues separately.
+The library includes a fictional live transcript and completed examples. Select one or more faces to show past transcripts with everyone selected. Start demo creates a practice transcript. Join creates local sample content only from the simulated join time. Next phrase advances a finite script. Browsing away preserves participation. Leave exits. The hikers example keeps two simulated participants until the demo menu ends their participation. Locally started practice transcripts close on leave. Only examples you took part in appear in history. This illustrates the flow without network membership or cryptographic access enforcement. Any existing private capture continues separately.
 
 ## Speech
 
@@ -26,7 +26,11 @@ Speech reserves its place at onset and receives a single final result or disappe
 
 ## Navigation and search
 
-⌘K opens a fuzzy picker for transcripts and shared examples. Once the personal store is open, typed queries also check up to 160 indexed candidates outside the loaded history. ⌘F searches content. Tab keeps the query when switching. Escape closes the panel. ⇧⌘P opens app commands. ⇧⌘R starts, pauses or resumes private capture. In the demo library it previews a scripted transcript or returns to the current practice. Slash outside a field opens search. ⌘+ and ⌘− adjust text size and ⌘0 resets it.
+⌘K searches the current library. Personal names live in a separate table inside the encrypted database and cascade on transcript deletion. The People editor accepts up to 32 names per transcript and 160 UTF-8 bytes per name. Suggestions come exclusively from names already on the Mac. There is no contact discovery or identity match. Labels only organize history.
+
+Quick open matches name parts in any order, including initials, accent-insensitive prefixes, scattered letters and small spelling errors. It requires a distinct name component for each term in a people match. Title matches can also combine a topic with a name. The picker reads the name index when opened, then looks up at most 160 name matches and 160 full-text candidates beyond loaded history. ⌘Return on a personal result opens grant review and leaves access unchanged until approval. The With filter in content search narrows records before applying the search result limits. It finds every utterance in labeled conversations regardless of the microphone source.
+
+⌘F searches content. Tab keeps the query when switching. Escape closes the panel. ⇧⌘P opens app commands. ⇧⌘R starts, pauses or resumes private capture. In the demo library it previews a scripted transcript or returns to the current practice. Slash outside a field opens search. ⌘+ and ⌘− adjust text size and ⌘0 resets it.
 
 One Filters menu holds scope, type and author. Demo content search scopes to here or all examples, with authors derived from visible messages. Personal content search uses the encrypted store. Bookmarks only narrows the candidate set before ranking so unmarked passages cannot displace older marks. Examples are explicitly selectable as a separate scope. Newest-first pages contain 50 records. SQLite triggers maintain FTS5 in the same transaction as edits. Swift checks up to 160 indexed matches plus 240 recent records. Old approximate matches can be missed. Search jumps may load intervening pages synchronously. Large archives still need profiling.
 

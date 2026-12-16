@@ -58,6 +58,7 @@ func clock(_ ms: UInt64) -> String {
       catch { print("History check failed: \(error)"); exit(1) }
       Moment.check()
       InputList.check()
+      PeopleIndex.check()
       Hit.check()
       let examples = Message.examples()
       precondition(!Calendar.current.isDate(examples.first!.date, inSameDayAs: examples.last!.date))
@@ -120,6 +121,7 @@ struct SessionView: View {
   @StateObject private var access = AgentAccess()
   @StateObject private var pairDemo = PairPreviewModel()
   @ViewState private var sharing: Record?
+  @ViewState private var tagging: Record?
   @ViewState private var highlight: UInt64?
   @ViewState private var jumpToken = UUID()
   private var demo: Bool { room != .solo }
@@ -148,7 +150,7 @@ struct SessionView: View {
     var available: [Action] = [.settings, .find]
     available += [.switcher, demo ? .solo : .demo]
     if book.active == nil && !mic.active && !mic.finishing { available += [.nearby,.pair] }
-    if !demo && book.active != nil && !ending { available.append(.threadLink) }
+    if !demo && book.active != nil && !ending { available += [.threadLink, .people] }
     if let primaryAction { available.append(primaryAction) }
     if (mic.active || book.active != nil) && !ending { available.append(.stopMic) }
     return available + Appearance.allCases.map(Action.theme)
@@ -169,6 +171,11 @@ struct SessionView: View {
     case .demo: select(.library)
     case .pair: if actions.contains(.pair) { panel = .pair }
     case .nearby: NearbyBridge.newWindow()
+    case .people:
+      if !demo, let active = book.active, let item = book.items.first(where: { $0.id == active }) {
+        tagging = item
+        panel = .people
+      }
     case .threadLink: if actions.contains(.threadLink) { panel = .threadLink }
     case .solo: select(.solo)
     case .theme(let choice): appearance = choice
@@ -218,6 +225,12 @@ struct SessionView: View {
     }.buttonStyle(.plain).disabled(panel != nil || correction != nil || (demo ? last == nil : !book.canMark))
       .keyboardShortcut("b", modifiers: .command)
       .help(marked ? "Remove bookmark (⌘B)" : "Bookmark the current phrase (⌘B)")
+  }
+
+  func reviewLink(_ record: Record) {
+    guard book.ready, record.kind == "session", !demo else { return }
+    if record.id == book.active { perform(.threadLink) }
+    else { sharing = record; panel = .agent }
   }
 
   func reveal(_ record: Record) {
@@ -343,6 +356,14 @@ struct SessionView: View {
         }
       }
       Spacer()
+      if !demo, let active = book.active {
+        let names = book.items.first(where: { $0.id == active })?.people ?? []
+        Button { perform(.people) } label: {
+          Label(names.isEmpty ? "People" : names.count.formatted(), systemImage: "person.2")
+        }.buttonStyle(.plain).foregroundStyle(.secondary)
+          .help(names.isEmpty ? "Label this transcript by name" : names.joined(separator: ", "))
+          .accessibilityLabel("Edit people in this transcript")
+      }
       AccessIndicator(access: access)
       if room == .library && actions.contains(.pair) {
         Button("Pairing demo…") { perform(.pair) }
@@ -523,7 +544,7 @@ struct SessionView: View {
           timeline(wide: wide)
         }
       } else if book.ready {
-        NotesView(book: book, share: { item in sharing = item; panel = .agent },
+        NotesView(book: book, people: { item in tagging = item; panel = .people }, share: reviewLink,
                   captureTitle: mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Paused",
                   speaking: mic.active && mic.status == Activity.speech.rawValue, wide: wide, edit: edit)
         captureControls.disabled(ending)
@@ -546,6 +567,8 @@ struct SessionView: View {
         Group {
           if panel == .pair {
             PairPreview(model: pairDemo) { self.panel = nil }
+          } else if panel == .people, let tagging {
+            PeopleEditor(record: tagging, book: book) { self.panel = nil }
           } else if panel == .threadLink, let id = book.active {
             ThreadLinkConsent(source: .personal(id), access: access) { self.panel = nil }
           } else if panel == .agent, let sharing {
@@ -555,7 +578,7 @@ struct SessionView: View {
           } else if panel == .search || panel == .switcher {
             SearchPane(panel: $panel, room: room, select: select,
                        library: conversations.filter { $0.key != .solo },
-                       notes: book, reveal: reveal) { hit in
+                       notes: book, reveal: reveal, link: reviewLink) { hit in
               select(hit.room)
               if simulations.contains(hit.room) { readingPractice.insert(hit.room) }
               highlight = hit.message.id
@@ -631,7 +654,10 @@ struct SessionView: View {
         .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification),
                NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
         .receive(on: DispatchQueue.main)) { _ in mic.refreshInputs() }
-      .onChange(of: panel) { _, newValue in if newValue != .agent { sharing = nil } }
+      .onChange(of: panel) { _, newValue in
+        if newValue != .agent { sharing = nil }
+        if newValue != .people { tagging = nil }
+      }
       .onChange(of: book.active) { _, id in
         if panel == .threadLink { panel = nil }
         if access.live && access.transcript != id { access.revoke() }

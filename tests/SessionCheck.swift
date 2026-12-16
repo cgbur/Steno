@@ -3,6 +3,8 @@
 enum SessionCheck {
   static var searchQuery = ""
   static var bookmarks = false
+  static var person: String?
+  static var foundTitles: [String] = []
   static var visibleHits: [Hit.Key] = []
   static let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
     styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
@@ -113,6 +115,7 @@ extension SessionView {
       let key = Data(repeating: 82, count: 32)
       try! HistoryDB.open(file.path, key, true)
       book.activate()
+      PeopleIndex.check()
       await SessionCheck.render("empty")
       await checkPairPreview()
       precondition(book.saveNote("Standalone route map"))
@@ -156,6 +159,15 @@ extension SessionView {
       panel = .switcher
       await SessionCheck.render("switcher")
       panel = nil
+      try! await Task.sleep(nanoseconds: 100_000_000)
+      SessionCheck.searchQuery = "mc lr"
+      panel = .switcher
+      await SessionCheck.render("group-lookup", compact: true)
+      precondition(SessionCheck.foundTitles.contains("Station meetup"))
+      precondition(!SessionCheck.foundTitles.contains("Early departure"))
+      precondition(!SessionCheck.foundTitles.contains("Platform change"))
+      panel = nil
+      SessionCheck.searchQuery = ""
       select(.night)
       await SessionCheck.render("group-transcript", dark: true)
       select(.library)
@@ -193,6 +205,13 @@ extension SessionView {
       book.markCurrent()
       precondition(book.currentMarked && book.waitingMarks.contains(start + 58000))
       precondition(!book.expanded.contains(id))
+      try! book.setPeople(["Maya Chen", "Leo Rivera"], for: id)
+      precondition(book.items.first?.people == ["Maya Chen", "Leo Rivera"])
+      perform(.people)
+      precondition(panel == .people && tagging?.id == id)
+      await SessionCheck.render("people-editor", compact: true)
+      panel = nil
+      precondition(book.active == id && mic.active)
       await SessionCheck.render("notebook")
       precondition(SessionCheck.transcript(in: SessionCheck.window.contentView) == nil)
       await SessionCheck.render("notebook-dark", dark: true, compact: true)
@@ -255,6 +274,8 @@ extension SessionView {
       precondition(access.transcript == nil)
       try! HistoryDB.open(file.path, key, false)
       book.activate()
+      let directory = try! PeopleIndex.load()
+      precondition(directory.ranked("lr mc") == [id])
       let restored = try! HistoryDB.call("marks", id: id).rows!
       precondition(restored.count == 2 && restored.last?.text == "Last sentence.")
       book.reveal(restored.last!)
@@ -265,6 +286,18 @@ extension SessionView {
       book.redact(marked.id, parent: id)
       precondition(book.marks[id]?.count == 1 && book.items.first { $0.id == id }?.markCount == 1)
       book.rename(id, "Saturday route")
+      SessionCheck.searchQuery = "my lo"
+      panel = .switcher
+      await SessionCheck.render("people-lookup", compact: true)
+      precondition(SessionCheck.foundTitles == ["Saturday route"])
+      let commandReturn = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: SessionCheck.window.windowNumber,
+        context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+      let handled = SessionCheck.window.performKeyEquivalent(with: commandReturn)
+      await SessionCheck.render("people-link", compact: true)
+      precondition(handled && panel == .agent && sharing?.id == id && access.transcript == nil, "Thread link shortcut")
+      panel = nil
+      try! await Task.sleep(nanoseconds: 100_000_000)
       SessionCheck.searchQuery = "trail"
       panel = .search
       await SessionCheck.render("personal-search", compact: true)
@@ -272,12 +305,17 @@ extension SessionView {
       panel = nil
       SessionCheck.searchQuery = ""
       try! await Task.sleep(nanoseconds: 100_000_000)
+      SessionCheck.person = "Maya Chen"
       SessionCheck.bookmarks = true
       panel = .search
       await SessionCheck.render("personal-bookmarks", dark: true, compact: true)
       precondition(SessionCheck.visibleHits == [Hit.Key(room: .solo, id: restored.first!.id)])
       panel = nil
+      SessionCheck.person = nil
       SessionCheck.bookmarks = false
+      try! book.setPeople([], for: id)
+      let cleared = try! PeopleIndex.load()
+      precondition(cleared.threads.isEmpty && book.items.first?.people == [])
       let rows = try! HistoryDB.call("search", text: "Trail").rows!
       let library: [Room: [Message]] = [.solo: rows.map(\.message)]
       for word in ["Off limits", "Carriage C", "bakery"] {
@@ -337,6 +375,9 @@ extension SessionCheck {
     model.send("host", ["ip": "127.0.0.1"])
     await waitFor { model.state.phase == "waiting" }
     await render("nearby-wait", compact: true)
+    model.copyInvite()
+    let invitation = model.invitationBoard.string(forType: .string)!
+    precondition(model.copied && invitation == model.state.invite)
     let child = Process(), input = Pipe(), output = Pipe()
     child.executableURL = Bundle.main.executableURL
     child.arguments = ["--test-nearby"]
@@ -353,8 +394,9 @@ extension SessionCheck {
       let data = output.fileHandleForReading.availableData
       return try! JSONDecoder().decode(NearbySnapshot?.self, from: data)
     }
-    send(["op": "join", "invite": model.state.invite!])
+    send(["op": "join", "invite": invitation])
     await waitFor { model.state.phase == "verify" }
+    precondition(model.invitationBoard.string(forType: .string) == nil)
     let peer = read()!
     precondition(peer.code == model.state.code && model.state.invite == nil)
     await render("nearby-verify", dark: true, compact: true)
@@ -402,8 +444,13 @@ extension SessionCheck {
     // A stale decoder callback must never reach a new, approved connection.
     model.send("host", ["ip": "127.0.0.1"])
     await waitFor { model.state.phase == "waiting" }
+    model.copyInvite()
+    model.invitationBoard.clearContents()
+    model.invitationBoard.setString("New clipboard text", forType: .string)
     send(["op": "join", "invite": model.state.invite!])
     await waitFor { model.state.phase == "verify" }
+    precondition(model.invitationBoard.string(forType: .string) == "New clipboard text")
+    model.invitationBoard.releaseGlobally()
     let secondCode = read()!.code!
     precondition(secondCode != peer.code && secondCode == model.state.code)
     send(["op": "approve", "code": secondCode])

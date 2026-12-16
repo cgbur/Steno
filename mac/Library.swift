@@ -124,7 +124,7 @@ struct Sidebar: View {
     let selected = target == room
     return Button { select(target) } label: {
       HStack(spacing: 10) {
-        Image(systemName: target == .solo ? "note.text" : target == .library ? "person.2" : "waveform")
+        Image(systemName: target == .solo ? "note.text" : target == .library ? "square.stack" : "waveform")
           .frame(width: 20).foregroundStyle(selected ? Color.accentColor : .secondary)
         VStack(alignment: .leading, spacing: 3) {
           Text(target == .solo ? "My transcripts" : target == .library ? "Shared examples" : target.title)
@@ -183,6 +183,14 @@ struct Sidebar: View {
         heading("Joined · Demo")
         ForEach(joined, id: \.self) { item($0) }
       }
+      Button { NearbyBridge.newWindow() } label: {
+        HStack(spacing: 10) {
+          Image(systemName: "person.2").frame(width: 20).foregroundStyle(.secondary)
+          Text("Nearby").fontWeight(.medium)
+          Spacer()
+          Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.secondary)
+        }.padding(.horizontal, 8).padding(.vertical, 7).contentShape(Rectangle())
+      }.buttonStyle(.plain).help("Open a temporary transcript with one person")
       item(.library)
     }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 216).background(Color(nsColor: .windowBackgroundColor))
   }

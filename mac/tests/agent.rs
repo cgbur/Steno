@@ -33,6 +33,7 @@ fn read_only_handoff() {
     let second = write(json!({"op":"phrase","id":1,"unixMS":13,"text":"excluded speech","ms":2}));
     write(json!({"op":"mark","id":first}));
     assert!(grant("speech").is_none());
+    write(json!({"op":"setPeople","id":1,"names":["Private Label"]}));
     for i in 0..30 {
         write(json!({"op":"phrase","id":1,"unixMS":14+i,"text":format!("item {i}"),"ms":3+i}));
     }
@@ -67,6 +68,7 @@ fn read_only_handoff() {
         let mut line = String::new();
         assert!(output.read_line(&mut line).unwrap() > 0);
         assert!(!line.contains(&token));
+        assert!(!line.contains("Private Label"));
         serde_json::from_str::<Value>(&line).unwrap()
     };
     assert!(rpc("tools/list", json!({})).get("error").is_some());
