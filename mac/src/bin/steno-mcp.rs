@@ -101,7 +101,7 @@ fn call(params: &Value) -> Option<Value> {
     );
     let failed = result.is_none();
     let text = result.map(|v| v.to_string()).unwrap_or_else(|| {
-        "Link unavailable. Keep Steno open and choose Copy thread link again. Live links expire on stop or disconnect.".into()
+        "Link unavailable. Keep Steno open and choose Copy thread link again. Live links expire when transcription stops.".into()
     });
     Some(json!({"content":[{"type":"text","text":text}],"isError":failed}))
 }

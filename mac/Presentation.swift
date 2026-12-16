@@ -20,6 +20,8 @@ enum Appearance: String, CaseIterable {
 
 struct Preferences: View {
   @ObservedObject var mic: Microphone
+  let demo: Bool
+  let switchLibrary: () -> Void
   @AppStorage("appearance") var appearance = Appearance.auto
   let dismiss: () -> Void
   @ViewState private var copied = false
@@ -32,8 +34,20 @@ struct Preferences: View {
       Label("Settings", systemImage: "gearshape").font(.title2.bold())
       Divider()
       InputPicker(mic: mic)
-      Text("Speech is transcribed on this Mac. Your transcripts are encrypted on this Mac until you delete them. Steno saves no audio. Shared examples are temporary.")
+      Text("Personal transcripts are encrypted on this Mac. Steno saves no audio.")
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Divider()
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Label(demo ? "Demo directory" : "Private library", systemImage: demo ? "person.2" : "lock")
+            .fontWeight(.medium)
+          Spacer()
+          Button(demo ? "My transcripts" : "Try demo directory", action: switchLibrary)
+        }
+        Text(demo ? "Fictional people and temporary transcripts. No server connected." :
+             "No server connected. Remote sign-in is unavailable in this preview.")
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
       Divider()
       if FileManager.default.isExecutableFile(atPath: helper) {
         HStack {

@@ -3,8 +3,23 @@ import SwiftUI
 // A projection of a fictional thread only. No sharing, transport or grant API.
 struct DemoAudience {
   enum Reader: String, CaseIterable {
+    case maya = "Maya Chen"
+    case leo = "Leo Rivera"
     case nora = "Nora Patel"
     case kit = "Kit Ellis"
+    var first: String { String(rawValue.prefix { $0 != " " }) }
+
+    // This fixture has four names. Prefer the smallest group that explains the query.
+    static func suggestions(_ query: String) -> [Reader] {
+      let matches = (1..<(1 << allCases.count)).compactMap { mask -> ([Reader], Int)? in
+        let group = allCases.enumerated().compactMap { mask & (1 << $0.offset) == 0 ? nil : $0.element }
+        guard let score = PeopleIndex.score(query, names: group.map(\.rawValue)) else { return nil }
+        return (group, score)
+      }
+      guard let best = matches.map(\.1).min() else { return [] }
+      let candidates = matches.filter { $0.1 == best }
+      return candidates.count == 1 ? candidates[0].0 : []
+    }
   }
 
   enum Access { case future, historyWithApproval }
@@ -15,7 +30,19 @@ struct DemoAudience {
   private var delivered: [Reader: Set<UInt64>] = [:]
   var selected = Reader.nora
 
+  let custom: Bool
+  var choices: [Reader] { custom ? Reader.allCases : [.nora, .kit] }
+  var readers: [Reader] { choices.filter(includes) }
+  var recipients: [Reader] { choices.filter { delivered[$0]?.isEmpty == false } }
+
+  init(readers: Set<Reader>) {
+    custom = true
+    reading = readers
+    selected = Reader.allCases.first(where: readers.contains) ?? .maya
+  }
+
   init(_ messages: [Message]) {
+    custom = false
     delivered[.nora] = Set(messages.map(\.id))
   }
 
@@ -42,6 +69,9 @@ struct DemoAudience {
   }
 
   static func check() {
+    precondition(Reader.suggestions("lr mc") == [.maya, .leo])
+    precondition(Reader.suggestions("maya chen") == [.maya])
+    precondition(Reader.suggestions("zzzz123").isEmpty)
     var rows = Room.practice(Date())
     var viewer = DemoAudience(Array(rows.prefix(2)))
     viewer.add(.kit, access: .future, messages: Array(rows.prefix(2)))
@@ -72,7 +102,7 @@ struct AudiencePreview: View {
 
   private var reader: DemoAudience.Reader { audience.selected }
   private var included: Bool { audience.includes(reader) }
-  private var firstName: String { String(reader.rawValue.prefix(while: { $0 != " " })) }
+  private var firstName: String { reader.first }
 
   @ViewBuilder private var controls: some View {
     if included {
@@ -98,30 +128,31 @@ struct AudiencePreview: View {
         Spacer()
         Button("Done", action: close)
       }
-      Text("Only Nora had access when the transcript began.")
+      Text(audience.custom
+        ? (audience.readers.isEmpty ? "Only you" : "Readers · " + audience.readers.map(\.first).formatted(.list(type: .and)))
+        : "Only Nora had access when the transcript began.")
         .foregroundStyle(.secondary)
       HStack(spacing: 9) {
-        ForEach(DemoAudience.Reader.allCases, id: \.self) { person in
+        ForEach(audience.choices, id: \.self) { person in
           Button {
             audience.selected = person
           } label: {
             HStack {
               Avatar(name: person.rawValue, size: 27)
-              Text(person.rawValue).fontWeight(.medium)
+              Text(person.first).fontWeight(.medium)
             }.padding(.leading, 4).padding(.trailing, 13).padding(.vertical, 4)
               .background(reader == person ? Color.accentColor.opacity(0.11) : Color.secondary.opacity(0.06), in: Capsule())
               .overlay(Capsule().stroke(reader == person ? Color.accentColor : .clear))
           }.buttonStyle(.plain).accessibilityAddTraits(reader == person ? .isSelected : [])
         }
         Spacer()
-        if live { controls }
       }
       HStack(spacing: 7) {
         Image(systemName: included ? "eye" : "lock")
         Text((!live || !canAdvance) ? firstName + "’s final copy" : included ? firstName + " receives new speech" :
               visible.isEmpty ? firstName + " has no access" : firstName + " keeps earlier phrases only")
         Spacer()
-        Text(visible.count.formatted() + (visible.count == 1 ? " phrase" : " phrases"))
+        if live { controls }
       }.font(.callout).foregroundStyle(.secondary)
       Group {
         if visible.isEmpty {

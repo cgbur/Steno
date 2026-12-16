@@ -10,5 +10,4 @@ test -n "$first" && test -n "$second" || { echo "Missing fixture transcript" >&2
 STENO_FIXTURE_FIRST="$first" STENO_FIXTURE_PHRASE="$second" \
   cargo test --locked -p steno-peer --test pair -- --nocapture
 
-STENO_FIXTURE_FIRST="$first" STENO_FIXTURE_PHRASE="$second" \
-  python3 tests/nearby.py "${1:-target/Steno.app}"
+cargo test --locked -p steno-peer --test mailbox --test routed

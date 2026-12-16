@@ -23,10 +23,8 @@ func clock(_ ms: UInt64) -> String {
 @main struct Steno: App {
   @AppStorage("appearance") var appearance = Appearance.auto
   @ViewState private var panel: Panel?
-  private let nearby = CommandLine.arguments.contains("--nearby") || Bundle.main.bundleIdentifier == "local.steno.nearby"
   init() {
     st_reset()
-    if CommandLine.arguments.contains("--test-nearby") { NearbyBridge.check(); exit(0) }
     #if STENO_UI_CHECK
     SessionCheck.run()
     #endif
@@ -68,25 +66,19 @@ func clock(_ ms: UInt64) -> String {
     }
   }
   var body: some Scene {
-    Window(nearby ? "Steno Nearby" : "Steno", id: "solo") {
-      Group {
-        if nearby { NearbyView() } else { SessionView(panel: $panel) }
-      }.preferredColorScheme(appearance.scheme)
+    Window("Steno", id: "solo") {
+      SessionView(panel: $panel)
+        .preferredColorScheme(appearance.scheme)
         .onChange(of: appearance, initial: true) { _, choice in NSApp.appearance = choice.native }
     }
-      .defaultSize(width: nearby ? 830 : 1180, height: nearby ? 650 : 780)
+      .defaultSize(width: 1180, height: 780)
       .windowStyle(.hiddenTitleBar)
       .commands {
-        CommandGroup(after: .newItem) {
-          Button("New Nearby Transcript…") { NearbyBridge.newWindow() }
-        }
         CommandGroup(replacing: .appSettings) {
-          if !nearby {
-            Button("Settings…") { panel = .settings }.keyboardShortcut(",")
-            Button("Command Palette…") { panel = .commands }.keyboardShortcut("p", modifiers: [.command, .shift])
-            Button("Content…") { panel = .search }.keyboardShortcut("f")
-            Button("Find Transcript…") { panel = .switcher }.keyboardShortcut("k")
-          }
+          Button("Settings…") { panel = .settings }.keyboardShortcut(",")
+          Button("Command Palette…") { panel = .commands }.keyboardShortcut("p", modifiers: [.command, .shift])
+          Button("Content…") { panel = .search }.keyboardShortcut("f")
+          Button("Find Transcript…") { panel = .switcher }.keyboardShortcut("k")
         }
       }
   }
@@ -118,16 +110,22 @@ struct SessionView: View {
     }
   }
   @ViewState private var correction: Correction?
-  @ViewState private var demoMarks: [Room: Set<UInt64>] = [:]
   @StateObject private var book = Notebook()
   @StateObject private var access = AgentAccess()
   @StateObject private var offline = OfflineModel()
   @StateObject private var pairDemo = PairPreviewModel()
   @ViewState private var sharing: Record?
+  @ViewState private var selectedReaders = Set<DemoAudience.Reader>()
+  @ViewState private var localLabels: [String] = []
+  @ViewState private var initialPerson: String?
   @ViewState private var tagging: Record?
   @ViewState private var highlight: UInt64?
   @ViewState private var jumpToken = UUID()
   private var demo: Bool { room != .solo }
+  private var managedChoices: [DemoAudience.Reader] {
+    guard demo, let current = live[.night], let audience = audiences[current] else { return [] }
+    return audience.choices
+  }
   private var destination: Destination { room.destination }
   private var messages: [Message] { conversations[room] ?? [] }
   @ViewState private var keyMonitor: Any?
@@ -150,9 +148,9 @@ struct SessionView: View {
   }
 
   private var actions: [Action] {
-    var available: [Action] = [.settings, .find]
+    var available: [Action] = [.settings, .find, .directory]
     available += [.switcher, demo ? .solo : .demo]
-    if book.active == nil && !mic.active && !mic.finishing { available += [.nearby,.pair,.offline] }
+    if book.active == nil && !mic.active && !mic.finishing { available += [.pair,.offline] }
     if !demo && book.active != nil && !ending { available += [.threadLink, .people] }
     if let primaryAction { available.append(primaryAction) }
     if (mic.active || book.active != nil) && !ending { available.append(.stopMic) }
@@ -168,13 +166,13 @@ struct SessionView: View {
   func perform(_ action: Action) {
     panel = nil
     switch action {
+    case .directory: openPeople([])
     case .switcher: panel = .switcher
     case .settings: panel = .settings
     case .find: panel = .search
     case .demo: select(.library)
     case .offline: if actions.contains(.offline) { panel = .offline }
     case .pair: if actions.contains(.pair) { panel = .pair }
-    case .nearby: NearbyBridge.newWindow()
     case .people:
       if !demo, let active = book.active, let item = book.items.first(where: { $0.id == active }) {
         tagging = item
@@ -185,7 +183,7 @@ struct SessionView: View {
     case .theme(let choice): appearance = choice
     case .showLive, .hideLive, .invite, .startMic, .resumeMic, .pauseMic:
       guard action == primaryAction, correction == nil else { return }
-      if action == .invite { panel = .invite }
+      if action == .invite { openPeople([]) }
       else if action == .showLive, let current {
         if practicing { readingPractice.insert(current) } else { select(current) }
       }
@@ -200,37 +198,6 @@ struct SessionView: View {
     ending = true
     mic.stop { book.finish(); ending = false }
   }
-  private var demoBookmarks: [Message] {
-    messages.filter { demoMarks[room]?.contains($0.id) == true && $0.entry.speech && $0.fixture != .removed }
-  }
-
-  func toggleExampleMark(_ phrase: Message) {
-    guard phrase.entry.speech, !phrase.entry.pending, phrase.fixture != .removed else { return }
-    if !demoMarks[room, default: []].insert(phrase.id).inserted {
-      demoMarks[room]?.remove(phrase.id)
-    }
-  }
-
-  func showMoment(_ phrase: Message) {
-    if practicing { readingPractice.insert(room) }
-    highlight = phrase.id
-    jumpToken = UUID()
-  }
-
-  private var markButton: some View {
-    let last = messages.last { $0.entry.speech && $0.fixture != .removed }
-    let marked = demo ? last.map { demoMarks[room]?.contains($0.id) == true } ?? false : book.currentMarked
-    return Button {
-      if demo { if let last { toggleExampleMark(last) } }
-      else { book.markCurrent() }
-    } label: {
-      Label(marked ? "Marked" : "Mark moment", systemImage: marked ? "bookmark.fill" : "bookmark")
-        .foregroundStyle(marked ? Color.accentColor : Color.primary).frame(minWidth: 112)
-    }.buttonStyle(.plain).disabled(panel != nil || correction != nil || (demo ? last == nil : !book.canMark))
-      .keyboardShortcut("b", modifiers: .command)
-      .help(marked ? "Remove bookmark (⌘B)" : "Bookmark the current phrase (⌘B)")
-  }
-
   func reviewLink(_ record: Record) {
     guard book.ready, record.kind == "session", !demo else { return }
     if record.id == book.active { perform(.threadLink) }
@@ -262,10 +229,36 @@ struct SessionView: View {
     guard message.canRedact else { return }
     if demo {
       guard let index = conversations[room]?.firstIndex(where: { $0.id == message.id }) else { return }
-      demoMarks[room]?.remove(message.id)
       conversations[room]?[index] = message.erased
     }
     highlight = nil
+  }
+
+  func openPeople(_ readers: Set<DemoAudience.Reader>) {
+    if demo, let existing = live[.night], audiences[existing] != nil {
+      if let person = readers.first, readers.count == 1, audiences[existing]?.choices.contains(person) == true {
+        audiences[existing]?.selected = person
+      }
+      select(existing)
+      panel = .audience
+      return
+    }
+    selectedReaders = demo ? readers : []
+    localLabels = !demo && book.ready ? (try? PeopleIndex.load().names) ?? [] : []
+    panel = .directory
+  }
+
+  func startShared() {
+    guard demo, panel == .directory, live[.night] == nil, !selectedReaders.isEmpty else { return }
+    let target = Room(destination: .night, day: nil, simulatedAt: Date().addingTimeInterval(-90),
+                      directoryDemo: true)
+    conversations[target] = []
+    audiences[target] = DemoAudience(readers: selectedReaders)
+    live[.night] = target
+    simulations.insert(target)
+    panel = nil
+    select(target)
+    advanceExample()
   }
 
   func joinDemo(_ invited: Room? = nil, preview: Bool = false) {
@@ -278,7 +271,6 @@ struct SessionView: View {
       conversations[target] = preview && current == nil ? Room.practice(start) : target.simulation(joinedAt: now)
     }
     if preview && current == nil {
-      demoMarks[target] = [23]
       audiences[target] = DemoAudience(conversations[target] ?? [])
     }
     live[target.destination] = target
@@ -289,6 +281,21 @@ struct SessionView: View {
 
   // A manual step makes it possible to evaluate the compact view without a timer or microphone.
   private var nextExample: (String, String, TimeInterval?)? {
+    if let audience = audiences[room], audience.custom {
+      let lines = [
+        "Let’s settle on a route for the morning.",
+        "What about the path along the river?",
+        "That would give us time to stop for breakfast.",
+        "The bakery by the bridge opens at seven.",
+        "Let’s meet there at eight, then walk to the ferry.",
+        "I’ll check the sailing times tonight.",
+        "Perfect. I’ll bring a map."
+      ]
+      let step = messages.count
+      guard lines.indices.contains(step) else { return nil }
+      let speakers = ["You"] + audience.readers.map(\.first)
+      return (speakers[step % speakers.count], lines[step], TimeInterval(8 + 10 * step))
+    }
     let script: [(String, String, TimeInterval?)] = destination == .group ? [
       ("Maya", "I’ll bring the paper map in case we lose reception.", nil),
       ("Leo", "Can we take the lake loop back to the parking lot?", nil),
@@ -355,6 +362,13 @@ struct SessionView: View {
     return true
   }
 
+  private var subtitle: String {
+    if room == .library { return "Demo library" }
+    guard let audience = audiences[room], practicing && audience.custom else { return room.name + "  ·  Demo" }
+    let names = audience.readers.map(\.first)
+    return names.isEmpty ? "Only you  ·  Demo" : "With " + names.formatted(.list(type: .and)) + "  ·  Demo"
+  }
+
   var header: some View {
     HStack(spacing: 12) {
       if demo && room != .library {
@@ -365,7 +379,7 @@ struct SessionView: View {
         Text(room == .solo || room == .library ? room.name : room.title)
           .font(.system(size: 23, weight: .semibold)).lineLimit(1)
         if demo {
-          Text(room == .library ? "Demo library" : room.name + "  ·  Demo")
+          Text(subtitle).lineLimit(1).help(subtitle)
             .font(.callout).foregroundStyle(.secondary)
         }
       }
@@ -373,7 +387,7 @@ struct SessionView: View {
       if !demo, let active = book.active {
         let names = book.items.first(where: { $0.id == active })?.people ?? []
         Button { perform(.people) } label: {
-          Label(names.isEmpty ? "People" : names.count.formatted(), systemImage: "person.2")
+          Label(names.isEmpty ? "Label people" : names.count.formatted(), systemImage: "tag")
         }.buttonStyle(.plain).foregroundStyle(.secondary)
           .help(names.isEmpty ? "Label this transcript by name" : names.joined(separator: ", "))
           .accessibilityLabel("Edit people in this transcript")
@@ -381,16 +395,17 @@ struct SessionView: View {
       AccessIndicator(access: access)
       if room == .library && actions.contains(.pair) {
         Menu("Try sharing") {
+          if current == nil { Button("Practice transcript…") { panel = .invite } }
           Button("Offline delivery…") { perform(.offline) }
           Button("Pairing demo…") { perform(.pair) }
         }.fixedSize()
       }
       if room == .library && current == nil {
-        Button("Start demo…") { perform(.invite) }
+        Button("Start with people…") { openPeople([]) }.buttonStyle(.borderedProminent)
       }
       if audiences[room] != nil {
         Button { panel = .audience } label: {
-          Label("Audience", systemImage: "person.2")
+          Label("Readers · " + (audiences[room]?.readers.count ?? 0).formatted(), systemImage: "person.2")
         }.help("Preview what each reader can see")
       }
       if demo && room != .library {
@@ -406,7 +421,7 @@ struct SessionView: View {
         ForEach(live.values.sorted { $0.title < $1.title }, id: \.self) { target in
           if let start = target.simulatedAt { sharedTile(target, start: start) }
         }
-        ExampleShelf(archives: archives, library: conversations, open: select)
+        ExampleShelf(archives: archives, library: conversations, audiences: audiences, open: select)
       }.padding(.top, 20).padding(.trailing, 16).padding(.bottom, 22)
     }
   }
@@ -416,11 +431,9 @@ struct SessionView: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 12) {
           Color.clear.frame(height: 0).id("top")
-          MarkedMoments(phrases: demoBookmarks, reveal: showMoment, remove: toggleExampleMark)
           if !practicing || readingPractice.contains(room) {
             TranscriptPage(blocks: Moment.group(messages), wide: wide,
-              highlight: highlight, edit: { edit($0) }, redact: redact,
-              marks: demoMarks[room] ?? [], mark: toggleExampleMark)
+              highlight: highlight, edit: { edit($0) }, redact: redact)
           }
           Color.clear.frame(height: 1).id("bottom")
         }.padding(.bottom, 16).padding(.trailing, 16)
@@ -446,26 +459,25 @@ struct SessionView: View {
   }
 
   private var micButton: some View {
-    let label = mic.active ? "Pause" : !mic.problem.isEmpty ? "Retry" : book.active == nil ? "Start" : "Resume"
+    let label = mic.active ? "Mute" : !mic.problem.isEmpty ? "Retry" : book.active == nil ? "Start" : "Unmute"
     return Button {
       if panel == nil, let primaryAction { perform(primaryAction) }
     } label: {
       HStack(spacing: 5) {
-        Image(systemName: mic.active ? "pause.fill" : "mic.fill")
+        Image(systemName: mic.active ? "mic.slash.fill" : "mic.fill")
         Text(label == "Start" ? "Start transcript" : label)
-      }.fontWeight(.medium).padding(.horizontal, 10).frame(height: 30)
+      }.fontWeight(.medium).padding(.horizontal, 10).frame(minWidth: book.active == nil ? 0 : 98).frame(height: 30)
         .foregroundStyle(mic.active ? Color.primary : Color.white)
         .background(mic.active ? Color.secondary.opacity(0.1) : Color.accentColor, in: Capsule())
     }.buttonStyle(.plain).fixedSize().disabled(mic.finishing)
-      .help(label + " transcript (⇧⌘R)")
+      .help(book.active == nil ? "Start transcript (⇧⌘R)" : label + " Steno only (⇧⌘R)")
   }
 
   private var micInput: some View {
-    let speaking = mic.active && mic.status == Activity.speech.rawValue
-    return Menu {
+    Menu {
       if mic.active || mic.finishing {
         Text(mic.deviceLabel)
-        Text(mic.finishing ? "Finishing…" : "Pause to change input")
+        Text(mic.finishing ? "Finishing…" : "Mute Steno to change input")
         Divider()
       }
       Picker("Microphone", selection: Binding(get: { mic.selection }, set: mic.select)) {
@@ -476,16 +488,8 @@ struct SessionView: View {
         ForEach(mic.inputs.devices) { input in Text(input.name).tag(input.id) }
       }.pickerStyle(.inline).disabled(mic.active || mic.finishing)
     } label: {
-      HStack(spacing: 3) {
-        if mic.active || mic.finishing {
-          Image(systemName: speaking ? "waveform" : "mic.fill")
-            .foregroundStyle(mic.active ? Color.red : Color.secondary)
-            .frame(width: 26, height: 26)
-            .background(Color.red.opacity(speaking ? 0.12 : 0), in: Circle())
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: speaking)
-        }
-        Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
-      }.frame(minWidth: 18, minHeight: 28).contentShape(Rectangle())
+      Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
+        .frame(width: 18, height: 28).contentShape(Rectangle())
     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(mic.deviceLabel + (mic.active ? " · " + mic.status : " · Choose microphone"))
       .accessibilityLabel("Microphone · " + mic.deviceLabel + " " + mic.status)
   }
@@ -509,10 +513,13 @@ struct SessionView: View {
               .background(Color.red.opacity(0.09), in: Circle())
           }.buttonStyle(.plain).disabled(ending || mic.finishing).help("Stop transcript").accessibilityLabel("Stop transcript")
         }
+        if book.active != nil {
+          SpeechIndicator(active: mic.active, speaking: mic.active && mic.status == Activity.speech.rawValue)
+            .frame(width: 26, height: 28).help(mic.status)
+        }
         micInput
         if book.active != nil {
           Divider().frame(height: 18).padding(.horizontal, 5)
-          markButton
           ThreadLinkButton { perform(.threadLink) }.padding(.horizontal, 6)
         }
       }.padding(11)
@@ -530,7 +537,6 @@ struct SessionView: View {
         else { readingPractice.insert(target) }
       }
       HStack {
-        markButton
         Spacer()
         if nextExample != nil {
           Button("Next phrase", action: advanceExample).help("Add a scripted line to the demo")
@@ -570,7 +576,7 @@ struct SessionView: View {
         }
       } else if book.ready {
         NotesView(book: book, people: { item in tagging = item; panel = .people }, share: reviewLink,
-                  captureTitle: mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Paused",
+                  captureTitle: mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Muted",
                   speaking: mic.active && mic.status == Activity.speech.rawValue, wide: wide, edit: edit)
         captureControls.disabled(ending)
       } else if book.problem.isEmpty {
@@ -590,7 +596,13 @@ struct SessionView: View {
       ZStack {
         Color.black.opacity(panel == .pair || panel == .offline ? 0.18 : 0).contentShape(Rectangle()).onTapGesture { if panel != .pair { self.panel = nil } }
         Group {
-          if panel == .offline {
+          if panel == .directory {
+            DirectoryPicker(demo: demo, localNames: localLabels,
+                            selection: $selectedReaders, find: { initialPerson = $0; self.panel = .search },
+                            explore: { select(.library); openPeople([]) }, start: startShared) {
+              self.panel = nil
+            }.id(demo)
+          } else if panel == .offline {
             OfflinePreview(model: offline, access: access) { self.panel = nil }
           } else if panel == .pair {
             PairPreview(model: pairDemo) { self.panel = nil }
@@ -604,11 +616,15 @@ struct SessionView: View {
           } else if panel == .agent, let sharing {
             ThreadLinkConsent(source: .finished(sharing), access: access) { self.panel = nil }
           } else if panel == .settings {
-            Preferences(mic: mic) { self.panel = nil }
+            Preferences(mic: mic, demo: demo, switchLibrary: {
+              if demo { self.panel = nil; select(.solo) }
+              else { select(.library); openPeople([]) }
+            }) { self.panel = nil }
           } else if panel == .search || panel == .switcher {
-            SearchPane(panel: $panel, room: room, select: select,
-                       library: conversations.filter { $0.key != .solo },
-                       notes: book, reveal: reveal, link: reviewLink) { hit in
+            SearchPane(panel: $panel, room: room, managedChoices: managedChoices, select: select,
+                       library: conversations.filter { $0.key != .solo }, audiences: audiences,
+                       notes: book, reveal: reveal, link: reviewLink, directory: openPeople,
+                       initialPerson: initialPerson) { hit in
               select(hit.room)
               if simulations.contains(hit.room) { readingPractice.insert(hit.room) }
               highlight = hit.message.id
@@ -631,9 +647,9 @@ struct SessionView: View {
 
   var body: some View {
     HStack(spacing: 0) {
-      Sidebar(room: room, mic: mic, joined: simulations.sorted { $0.title < $1.title },
+      Sidebar(room: room, mic: mic, directory: managedChoices.isEmpty ? DemoAudience.Reader.allCases : managedChoices, joined: simulations.sorted { $0.title < $1.title },
               personal: book.items.filter { $0.kind == "session" && $0.id != book.active }, reveal: reveal, hasTranscript: book.active != nil,
-              stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: select, panel: $panel)
+              stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: select, openPeople: openPeople, panel: $panel)
       Divider()
       GeometryReader { geometry in
         detail(wide: geometry.size.width >= 790)
@@ -686,6 +702,7 @@ struct SessionView: View {
                NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
         .receive(on: DispatchQueue.main)) { _ in mic.refreshInputs() }
       .onChange(of: panel) { _, newValue in
+        if newValue != .search { initialPerson = nil }
         if newValue != .agent { sharing = nil }
         if newValue != .people { tagging = nil }
       }

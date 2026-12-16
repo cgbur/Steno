@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Panel { case settings, commands, switcher, search, invite, agent, people, audience, threadLink, offline, pair }
+enum Panel { case directory, settings, commands, switcher, search, invite, agent, people, audience, threadLink, offline, pair }
 
 enum Destination: String, CaseIterable {
   case solo = "My transcripts", night = "Night train", maya = "Maya", leo = "Leo"
@@ -10,10 +10,11 @@ enum Destination: String, CaseIterable {
 
 enum Action: Hashable {
   case switcher, invite, showLive, hideLive, startMic, pauseMic, resumeMic
-  case settings, find, demo, offline, pair, nearby, people, threadLink, solo, stopMic, theme(Appearance)
+  case directory, settings, find, demo, offline, pair, people, threadLink, solo, stopMic, theme(Appearance)
 
   var label: String {
     switch self {
+    case .directory: "Find People…"
     case .switcher: "Find a transcript"
     case .settings: "Open Settings"
     case .find: "Find in timeline"
@@ -22,20 +23,20 @@ enum Action: Hashable {
     case .pair: "Open Pairing Demo"
     case .people: "People in transcript…"
     case .threadLink: "Copy thread link…"
-    case .nearby: "New Nearby Transcript…"
     case .solo: "Open My transcripts"
-    case .invite: "Start Demo Transcript…"
+    case .invite: "Start with People…"
     case .showLive: "View Live Transcript"
     case .hideLive: "Hide Live Transcript"
     case .startMic: "Start Transcript"
-    case .pauseMic: "Pause Transcript"
-    case .resumeMic: "Resume Transcript"
+    case .pauseMic: "Mute Steno"
+    case .resumeMic: "Unmute Steno"
     case .stopMic: "Stop Transcript"
     case .theme(let value): "Appearance · \(value.rawValue)"
     }
   }
   var icon: String {
     switch self {
+    case .directory: "person.2"
     case .switcher: "arrow.left.arrow.right"
     case .settings: "gearshape"
     case .find: "magnifyingglass"
@@ -44,12 +45,11 @@ enum Action: Hashable {
     case .pair: "lock.laptopcomputer"
     case .people: "person.2"
     case .threadLink: "link"
-    case .nearby: "person.2.wave.2"
     case .solo: "person"
     case .invite: "person.2"
     case .showLive, .hideLive: "text.document"
     case .startMic, .resumeMic: "mic"
-    case .pauseMic: "pause.circle"
+    case .pauseMic: "mic.slash"
     case .stopMic: "stop.circle"
     case .theme(.auto): "circle.lefthalf.filled"
     case .theme(.light): "sun.max"
@@ -65,10 +65,10 @@ enum Action: Hashable {
     case .pauseMic, .stopMic: keywords = "session record microphone dictation"
     case .theme: keywords = "theme color mode"
     case .find: keywords = "search passages"
+    case .directory: keywords = "connection directory readers"
     case .people: keywords = "participant names label tag"
     case .threadLink: keywords = "agent meeting live mcp share"
     case .offline: keywords = "mailbox demo group reader offline sync"
-    case .nearby: keywords = "invite join share local network LAN"
     case .settings: keywords = "preferences"
     default: keywords = ""
     }

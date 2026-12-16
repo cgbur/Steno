@@ -53,7 +53,7 @@ struct InputPicker: View {
         }
       }.disabled(mic.active || mic.finishing)
       if mic.active || mic.finishing {
-        Text("Pause before changing input.").foregroundStyle(.secondary)
+        Text("Mute Steno before changing input.").foregroundStyle(.secondary)
       } else if let input = mic.selected {
         Text(mic.selection.isEmpty
           ? "Currently \(input.name). The default is resolved each time you start."

@@ -108,18 +108,22 @@ struct Hit: Identifiable {
 struct SearchPane: View {
   @Binding var panel: Panel?
   let room: Room
+  let managedChoices: [DemoAudience.Reader]
+  private var managing: Bool { !managedChoices.isEmpty }
   let select: (Room) -> Void
   let library: [Room: [Message]]
+  let audiences: [Room:DemoAudience]
   @ObservedObject var notes: Notebook
   let reveal: (Record) -> Void
   let link: (Record) -> Void
+  let directory: (Set<DemoAudience.Reader>) -> Void
+  let initialPerson: String?
   let jump: (Hit) -> Void
   let close: () -> Void
   @ViewState private var query = ""
   @ViewState private var records: [Record] = []
   @ViewState private var searchError = false
   @ViewState private var all = false
-  @ViewState private var markedOnly = false
   @ViewState private var indexed: [Record] = []
   @ViewState private var lookupNames = PeopleIndex()
   @ViewState private var withPerson: String?
@@ -134,8 +138,9 @@ struct SearchPane: View {
     let title: String
     let detail: String
     var names: [String] = []
-    struct Key: Hashable { let room: Room; let record: UInt64? }
-    var id: Key { Key(room: room, record: local?.id) }
+    var readers: Set<DemoAudience.Reader>?
+    struct Key: Hashable { let room: Room; let record: UInt64?; let readers: Set<DemoAudience.Reader>? }
+    var id: Key { Key(room: room, record: local?.id, readers: readers) }
   }
 
   var destinations: [ResultItem] {
@@ -155,10 +160,16 @@ struct SearchPane: View {
       return a == b ? $0.title < $1.title : a > b
     }
     for target in demoOrder where room != .solo {
-      let names = Hit.authors([target], library).filter { $0 != "You" }.map { Destination(rawValue: $0)?.display ?? $0 }
+      var names = (audiences[target]?.recipients ?? []).map(\.rawValue)
+      for name in Hit.authors([target], library) where name != "You" {
+        let full = DemoAudience.Reader.allCases.first { $0.first == name }?.rawValue ?? name
+        if !names.contains(full) { names.append(full) }
+      }
       options.append(ResultItem(room: target, local: nil, title: target.title, detail: target.label + " · Demo", names: names))
     }
-    guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return options }
+    let people = ResultItem(room: room, local: nil, title: room == .solo ? "People" : managing ? "Manage readers…" : "Start with people…",
+                            detail: room == .solo ? "On this Mac" : "Demo directory", readers: [])
+    guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [people] + options }
     let terms = query.split(whereSeparator: { $0.isWhitespace })
     let matches = options.compactMap { option -> (ResultItem, Int)? in
       let title = Fuzzy.score(query, in: option.title)
@@ -177,10 +188,23 @@ struct SearchPane: View {
     // A loose match across a title like "Platform change" should not
     // accompany a precise two-person match for "mc lr".
     let precise = terms.count > 1 && (matches.first?.1 ?? 1000) < 1000
-    return matches.filter { !precise || $0.1 < 1000 }.map { $0.0 }
+    var results = matches.filter { !precise || $0.1 < 1000 }.map { $0.0 }
+    if room != .solo {
+      let readers = DemoAudience.Reader.suggestions(query)
+      if managing, readers.count == 1, let reader = readers.first, managedChoices.contains(reader) {
+        results.insert(ResultItem(room: room, local: nil, title: "Review access for " + reader.first + "…",
+                                  detail: "Readers · Demo", names: [reader.rawValue], readers: [reader]), at: 0)
+      } else if !managing && !readers.isEmpty {
+        results.insert(ResultItem(room: room, local: nil, title: "Start with " + readers.map(\.first).formatted(.list(type: .and)) + "…",
+                                  detail: "Review · Demo", names: readers.map(\.rawValue), readers: Set(readers)), at: 0)
+      }
+    }
+    if "people".hasPrefix(Fuzzy.fold(query)) { results.append(people) }
+    return results
   }
 
   func choose(_ item: ResultItem) {
+    if let readers = item.readers { directory(readers); return }
     if let record = item.local { reveal(record) } else { select(item.room) }
     close()
   }
@@ -196,7 +220,7 @@ struct SearchPane: View {
               Button { choose(target) } label: {
                 HStack(spacing: 12) {
                   if target.names.isEmpty {
-                    Image(systemName: target.room == .solo ? "text.document" : "person.2")
+                    Image(systemName: target.room == .solo && target.readers == nil ? "text.document" : "person.2")
                       .frame(width: 30).foregroundStyle(.secondary)
                   } else {
                     HStack(spacing: -7) {
@@ -246,7 +270,7 @@ struct SearchPane: View {
         indexed = try HistoryDB.call("titles", text: query, threads: lookupNames.ranked(query)).rows ?? []
       } else { indexed = [] }
       if room == .solo && !all && panel == .search {
-        records = try HistoryDB.call(markedOnly ? "bookmarks" : "search", text: query, withPerson: withPerson).rows ?? []
+        records = try HistoryDB.call("search", text: query, withPerson: withPerson).rows ?? []
       } else { records = [] }
     } catch { records = []; indexed = []; searchError = true }
   }
@@ -264,7 +288,7 @@ struct SearchPane: View {
   }
 
   private var filters: [String] {
-    [withPerson.map { "With " + $0 }, all ? "All demos" : nil, markedOnly && !all ? "Bookmarks" : nil, person == "Everyone" ? nil : person,
+    [withPerson.map { "With " + $0 }, all ? "All demos" : nil, person == "Everyone" ? nil : person,
      media == .any ? nil : media.rawValue].compactMap { $0 }
   }
 
@@ -292,13 +316,10 @@ struct SearchPane: View {
             ForEach(lookupNames.names, id: \.self) { name in Text(verbatim: name).tag(Optional(name)) }
           }.pickerStyle(.menu)
         }
-        Toggle("Bookmarks only", isOn: $markedOnly)
       }
-      if !markedOnly || all {
-        Picker("Type", selection: $media) {
-          ForEach(Media.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }.pickerStyle(.menu)
-      }
+      Picker("Type", selection: $media) {
+        ForEach(Media.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      }.pickerStyle(.menu)
       if !filters.isEmpty {
         Divider()
         Button("Clear filters") { clearFilters() }
@@ -315,7 +336,6 @@ struct SearchPane: View {
   private func clearFilters() {
     all = false
     withPerson = nil
-    markedOnly = false
     person = "Everyone"
     media = .any
     focused = true
@@ -337,8 +357,7 @@ struct SearchPane: View {
 
   private func result(_ hit: Hit, selected: Bool) -> some View {
     let local = hit.room == .solo ? records.first { $0.id == hit.message.id } : nil
-    let symbol = local?.bookmarked == true ? "bookmark.fill" :
-      local?.kind == "session" ? "text.document" : hit.message.entry.speech ? "waveform" : "text.bubble"
+    let symbol = local?.kind == "session" ? "text.document" : hit.message.entry.speech ? "waveform" : "text.bubble"
     return Button { choose(hit) } label: {
       HStack(alignment: .top, spacing: 12) {
         Image(systemName: symbol)
@@ -410,7 +429,7 @@ struct SearchPane: View {
       }.padding(.horizontal, 20)
       Divider()
       if switching {
-        transcripts(items).padding(10)
+        transcripts(items).padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       } else {
       ScrollViewReader { reader in
         ScrollView {
@@ -443,8 +462,8 @@ struct SearchPane: View {
             .help("Review access before copying")
           Divider().frame(height: 13)
         }
-        Text("↑ ↓  Navigate     ↩  Open")
-      }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.vertical, 10)
+        if !items.isEmpty || !hits.isEmpty { Text("↑ ↓  Navigate     ↩  Open") }
+      }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20).frame(height: 36)
     }.frame(width: 560, height: 450)
       .onChange(of: panel) { _, _ in index = 0; focused = true; lookup() }
       .onChange(of: query) { _, _ in index = 0; lookup() }
@@ -454,9 +473,9 @@ struct SearchPane: View {
       }
       .onChange(of: notes.revision) { _, _ in lookup() }
       .onAppear {
+        withPerson = initialPerson
         #if STENO_UI_CHECK
         query = SessionCheck.searchQuery
-        markedOnly = SessionCheck.bookmarks
         withPerson = SessionCheck.person
         #endif
         if notes.ready && room == .solo { lookupNames = (try? PeopleIndex.load()) ?? PeopleIndex() }
@@ -469,13 +488,8 @@ struct SearchPane: View {
       }
       .onChange(of: hits.map(\.id), initial: true) { _, ids in SessionCheck.visibleHits = ids }
       #endif
-      .onChange(of: markedOnly) { _, enabled in
-        if enabled { media = .any }
-        focused = true
-        lookup()
-      }
       .onChange(of: withPerson) { _, _ in focused = true; lookup() }
-      .onChange(of: all) { _, _ in withPerson = nil; person = "Everyone"; markedOnly = false; focused = true; lookup() }
+      .onChange(of: all) { _, _ in withPerson = nil; person = "Everyone"; focused = true; lookup() }
       .onChange(of: people) { _, names in if !names.contains(person) { person = "Everyone" } }
       .onChange(of: person) { _, _ in focused = true }
       .onChange(of: media) { _, _ in focused = true }

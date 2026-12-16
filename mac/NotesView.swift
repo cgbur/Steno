@@ -42,9 +42,6 @@ struct NotesView: View {
             }
           }
           Spacer()
-          if let count = item.markCount, count > 0 {
-            Label(String(count), systemImage: "bookmark.fill").foregroundStyle(Color.accentColor).font(.callout)
-          }
           if book.active != item.id && book.expanded.contains(item.id) { Text(clock(item.ms)).monospacedDigit().foregroundStyle(.secondary) }
           Text(item.date, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
         }.contentShape(Rectangle())
@@ -68,12 +65,6 @@ struct NotesView: View {
 
   @ViewBuilder func row(_ item: Record) -> some View {
     if item.kind == "session" && item.id != book.active { header(item) }
-    let marks = book.marks[item.id] ?? []
-    if item.id == book.active || book.expanded.contains(item.id) {
-      MarkedMoments(phrases: marks.map(\.message)) { phrase in
-        if let record = marks.first(where: { $0.id == phrase.id }) { book.reveal(record) }
-      } remove: { phrase in book.toggleMark(phrase.id, in: item.id) }
-    }
     if item.id == book.active && !book.expanded.contains(item.id) {
       ForEach(liveNotes.reversed().filter { !$0.removed }) { note in
         WrittenNote(message: note.message, edit: { edit(note.message, item.id) },
@@ -90,7 +81,6 @@ struct NotesView: View {
         } else {
           TranscriptPage(blocks: blocks, wide: wide, highlight: selected, solo: true,
             edit: { edit($0, item.id) }, redact: { book.redact($0.id, parent: item.id) },
-            marks: Set(marks.map(\.id)), mark: { book.toggleMark($0.id, in: item.id) },
             visibility: { id, shown in
               if shown { seen.insert(id); visible.insert(id) } else { visible.remove(id) }
             }, selecting: { following = false })
@@ -135,7 +125,7 @@ struct NotesView: View {
                     do { TranscriptCopy.copy(try HistoryDB.transcript(item.id)) }
                     catch { copyError = true }
                   }
-                }.padding(.vertical, 6).background(Color(nsColor: .windowBackgroundColor))
+                }.padding(.vertical, 6).background(.background)
               }
             } else {
               VStack(alignment: .leading, spacing: 12) { row(item) }.id(item.id)
@@ -175,7 +165,7 @@ struct NotesView: View {
           VStack(spacing: 10) {
             Ink(width: 110, height: 66).padding(.bottom, 8)
             Text("Your first transcript").font(.system(size: 23, weight: .semibold))
-            Text("Start with your microphone. Mark a moment with ⌘B or copy a thread link for your agent.")
+            Text("Start a private transcript with ⇧⌘R.")
               .multilineTextAlignment(.center).lineSpacing(3).foregroundStyle(.secondary)
               .frame(maxWidth: 305).fixedSize(horizontal: false, vertical: true)
           }

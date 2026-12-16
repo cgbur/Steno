@@ -7,7 +7,6 @@ use std::{net::SocketAddr, os::unix::fs::OpenOptionsExt, path::Path};
 use zeroize::Zeroizing;
 pub mod local;
 pub mod mailbox;
-pub mod nearby;
 mod wire;
 pub use wire::{PairSession, Route};
 

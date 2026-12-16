@@ -4,8 +4,6 @@
 
 The [mailbox pilot](mailbox.md) handles encrypted offline delivery for preapproved devices. The service uses SQLite in the example and process tests. It is independent of the status listener and the earlier live routing experiment.
 
-The [Nearby pilot](nearby.md) connects two processes directly. It bypasses the relay and requires no hosting.
-
 The standalone relay listens on loopback for a fixed status check. It has four blocking workers, each with a two-second socket read and write timeout. Start it with `cargo run --locked -p steno-relay`. Run `target/debug/steno-relay --probe` in another terminal. The encrypted two-peer experiment starts a separate, short-lived listener in its own process. Neither listener provides public accounts, room authorization or remote delivery. Keep both on loopback.
 
 The [gateway module](../relay/src/gateway.rs) is a local, stateless routing prototype. Run `cargo test --locked -p steno-relay --test gateway`. The tests supply a trusted connection identity and an authorization snapshot. They exercise revoked devices, stale leases, room epochs and size limits over a text envelope. The router returns a proposed delivery. It has no cloud callback, deployed handler, durable store, production authentication or rate limiter. The paired clients support the original binary format and a routed text format.

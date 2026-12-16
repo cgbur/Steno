@@ -7,5 +7,4 @@
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>0.1</string>
 <key>NSMicrophoneUsageDescription</key><string>Transcribe your microphone on this Mac while you choose to listen.</string>
-<key>NSLocalNetworkUsageDescription</key><string>Connect to the Mac you invite to share an encrypted live transcript.</string>
 </dict></plist>

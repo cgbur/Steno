@@ -2,7 +2,6 @@
 @MainActor
 enum SessionCheck {
   static var searchQuery = ""
-  static var bookmarks = false
   static var person: String?
   static var foundTitles: [String] = []
   static var visibleHits: [Hit.Key] = []
@@ -60,6 +59,54 @@ enum SessionCheck {
 }
 
 extension SessionView {
+  @MainActor func checkDirectory() async {
+    openPeople([.maya])
+    precondition(panel == .directory && selectedReaders.isEmpty && localLabels.isEmpty)
+    startShared()
+    precondition(room == .solo && !mic.active && live[.night] == nil)
+    await SessionCheck.render("local-people", compact: true)
+    panel = nil
+    SessionCheck.searchQuery = "zzzzzzz123"
+    panel = .switcher
+    await SessionCheck.render("empty-search", compact: true)
+    precondition(SessionCheck.foundTitles.isEmpty)
+    SessionCheck.searchQuery = ""
+    select(.library)
+    openPeople(Set(DemoAudience.Reader.suggestions("mc lr")))
+    await SessionCheck.render("directory", compact: true)
+    precondition(selectedReaders == [.maya, .leo] && !mic.active)
+    startShared()
+    let target = room
+    precondition(practicing && !mic.active && messages.count == 1)
+    precondition(audiences[target]!.visible(messages, to: .maya).count == 1)
+    precondition(audiences[target]!.visible(messages, to: .kit).isEmpty)
+    select(.library)
+    SessionCheck.searchQuery = "kit"
+    panel = .switcher
+    await SessionCheck.render("manage-lookup", compact: true)
+    precondition(SessionCheck.foundTitles.first == "Review access for Kit…")
+    SessionCheck.searchQuery = ""
+    openPeople([.kit])
+    precondition(room == target && panel == .audience && audiences[room]?.selected == .kit)
+    let first = messages
+    audiences[target]?.add(.kit, access: .future, messages: first)
+    advanceExample()
+    precondition(subtitle.contains("Kit"))
+    await SessionCheck.render("custom-readers", dark: true, compact: true)
+    audiences[target]?.remove(.kit)
+    precondition(!subtitle.contains("Kit") && audiences[target]!.recipients.contains(.kit))
+    advanceExample()
+    precondition(audiences[target]!.visible(messages, to: .kit).map(\.id) == [messages[1].id])
+    precondition(audiences[target]!.visible(messages, to: .leo).count == 3)
+    panel = nil
+    readingPractice.insert(target)
+    await SessionCheck.render("custom-transcript", compact: true)
+    endDemo()
+    precondition(archives.contains(target) && live[.night] == nil && !mic.active && book.items.isEmpty)
+    select(.solo)
+    print("Directory passed local isolation, empty search, group review, late addition, removal and archive")
+  }
+
   @MainActor func checkOfflineDelivery() async {
     func settle(_ stage: OfflineCopy.Stage) async {
       for _ in 0..<300 {
@@ -156,6 +203,7 @@ extension SessionView {
       await SessionCheck.render("empty")
       await checkPairPreview()
       await checkOfflineDelivery()
+      await checkDirectory()
       precondition(book.saveNote("Standalone route map"))
       precondition(primaryAction == .startMic && actions.contains(.startMic))
       precondition(Action.startMic.matches("start session") && Action.invite.matches("start"))
@@ -201,6 +249,7 @@ extension SessionView {
       SessionCheck.searchQuery = "mc lr"
       panel = .switcher
       await SessionCheck.render("group-lookup", compact: true)
+      precondition(SessionCheck.foundTitles.first == "Start with Maya and Leo…")
       precondition(SessionCheck.foundTitles.contains("Station meetup"))
       precondition(!SessionCheck.foundTitles.contains("Early departure"))
       precondition(!SessionCheck.foundTitles.contains("Platform change"))
@@ -211,11 +260,10 @@ extension SessionView {
       select(.library)
       precondition(primaryAction == .invite && actions.contains(.invite))
       precondition(handleCaptureKey(SessionCheck.shortcut()))
-      precondition(panel == .invite && mic.active && !handleCaptureKey(SessionCheck.shortcut()))
+      precondition(panel == .directory && mic.active && !handleCaptureKey(SessionCheck.shortcut()))
       joinDemo(preview: true)
       let shared = room
       precondition(messages.count == 7 && practicing && !readingPractice.contains(room))
-      precondition(demoBookmarks.count == 1)
       precondition(audiences[shared]!.visible(messages, to: .nora).count == 7)
       precondition(audiences[shared]!.visible(messages, to: .kit).isEmpty)
       panel = .audience
@@ -246,8 +294,8 @@ extension SessionView {
       await SessionCheck.render("audience-end", compact: true)
       panel = nil
       await SessionCheck.render("practice")
-      showMoment(demoBookmarks[0])
-      precondition(highlight == 23 && readingPractice.contains(shared))
+      perform(.showLive)
+      precondition(readingPractice.contains(shared))
       await SessionCheck.render("practice-open")
       perform(.hideLive)
       precondition(!readingPractice.contains(room))
@@ -336,9 +384,9 @@ extension SessionView {
       sharing = finished
       panel = .agent
       await SessionCheck.render("agent-consent")
-      try! access.copyLink(.finished(finished), bookmarks: true)
+      try! access.copyLink(.finished(finished))
       panel = nil
-      precondition(access.transcript == id && access.bookmarksOnly)
+      precondition(access.transcript == id && !access.live)
       await SessionCheck.render("agent-access", dark: true, compact: true)
       access.revoke()
       precondition(access.transcript == nil)
@@ -346,6 +394,10 @@ extension SessionView {
       book.activate()
       let directory = try! PeopleIndex.load()
       precondition(directory.ranked("lr mc") == [id])
+      openPeople([])
+      precondition(localLabels.count == 2 && !localLabels.contains("Kit Ellis"))
+      await SessionCheck.render("personal-directory", compact: true)
+      panel = nil
       let restored = try! HistoryDB.call("marks", id: id).rows!
       precondition(restored.count == 2 && restored.last?.text == "Last sentence.")
       book.reveal(restored.last!)
@@ -376,13 +428,11 @@ extension SessionView {
       SessionCheck.searchQuery = ""
       try! await Task.sleep(nanoseconds: 100_000_000)
       SessionCheck.person = "Maya Chen"
-      SessionCheck.bookmarks = true
       panel = .search
-      await SessionCheck.render("personal-bookmarks", dark: true, compact: true)
-      precondition(SessionCheck.visibleHits == [Hit.Key(room: .solo, id: restored.first!.id)])
+      await SessionCheck.render("personal-by-person", dark: true, compact: true)
+      precondition(SessionCheck.visibleHits.contains(Hit.Key(room: .solo, id: restored.first!.id)))
       panel = nil
       SessionCheck.person = nil
-      SessionCheck.bookmarks = false
       try! book.setPeople([], for: id)
       let cleared = try! PeopleIndex.load()
       precondition(cleared.threads.isEmpty && book.items.first?.people == [])
@@ -422,121 +472,7 @@ extension SessionView {
       stopTranscript()
       try! FileManager.default.removeItem(at: file)
       print("Mounted UI passed: pending speech → join → leave → return → stop → reopen → search → edit → redact")
-      await SessionCheck.nearby()
       exit(0)
     }
-  }
-}
-
-extension SessionCheck {
-  static func nearby() async {
-    let model = NearbyModel()
-    let access = AgentAccess()
-    window.contentView = NSHostingView(rootView: NearbyView(model: model, access: access).background(Color(nsColor: .windowBackgroundColor)))
-    func waitFor(_ predicate: () -> Bool) async {
-      for _ in 0..<300 {
-        if predicate() { return }
-        try! await Task.sleep(nanoseconds: 25_000_000)
-      }
-      fatalError("Nearby UI state timed out")
-    }
-    await render("nearby-start", compact: true)
-    precondition(!model.mic.active && model.state.phase == "idle")
-    model.send("host", ["ip": "127.0.0.1"])
-    await waitFor { model.state.phase == "waiting" }
-    await render("nearby-wait", compact: true)
-    model.copyInvite()
-    let invitation = model.invitationBoard.string(forType: .string)!
-    precondition(model.copied && invitation == model.state.invite)
-    let child = Process(), input = Pipe(), output = Pipe()
-    child.executableURL = Bundle.main.executableURL
-    child.arguments = ["--test-nearby"]
-    child.standardInput = input
-    child.standardOutput = output
-    try! child.run()
-    defer { if child.isRunning { child.terminate() } }
-    func send(_ args: [String: Any]) {
-      var data = try! JSONSerialization.data(withJSONObject: args)
-      data.append(10)
-      input.fileHandleForWriting.write(data)
-    }
-    func read() -> NearbySnapshot? {
-      let data = output.fileHandleForReading.availableData
-      return try! JSONDecoder().decode(NearbySnapshot?.self, from: data)
-    }
-    send(["op": "join", "invite": invitation])
-    await waitFor { model.state.phase == "verify" }
-    precondition(model.invitationBoard.string(forType: .string) == nil)
-    let peer = read()!
-    precondition(peer.code == model.state.code && model.state.invite == nil)
-    await render("nearby-verify", dark: true, compact: true)
-    send(["op": "approve", "code": peer.code!])
-    precondition(read()!.approved == true)
-    await waitFor { model.state.remoteApproved == true }
-    precondition(!model.connected && !model.mic.active)
-    model.send("approve", ["code": model.state.code!])
-    await waitFor { model.connected && !model.busy }
-    send(["op":"poll"])
-    precondition(read()?.phase == "live" && !model.mic.active)
-    send(["op":"phrase", "text":"Let's take the morning ferry.", "wall":0])
-    precondition(read()?.pending == true)
-    await waitFor { model.messages.count == 1 }
-    send(["op":"poll"])
-    precondition(read()?.pending == false)
-    model.startMic()
-    let previousDecoder = model.mic.finalized!
-    let onset = st_ms()
-    model.mic.update(.speech, onset)
-    model.mic.commit("I’ll bring the map.", onset)
-    await waitFor { model.messages.count == 2 }
-    send(["op":"poll"])
-    precondition(read()!.rows!.contains { $0.text == "I’ll bring the map." && !$0.mine })
-    await waitFor { model.state.pending == false }
-    await render("nearby-live", compact: true)
-    try! access.copyLink(.nearby)
-    precondition(access.live && access.testClipboard!.hasPrefix("steno://thread/"))
-    await render("nearby-thread-link", dark: true, compact: true)
-    send(["op":"redact","id":2])
-    precondition(read()!.pending == true)
-    await waitFor { model.messages.contains { $0.fixture == .removed } }
-    send(["op":"poll"])
-    precondition(read()!.pending == false)
-    send(["op":"leave"])
-    precondition(read()!.phase == "ended")
-    await waitFor { model.state.phase == "ended" }
-    previousDecoder("Late result", onset)
-    precondition(!model.busy && model.messages.count == 2)
-    precondition(!model.mic.active && !TranscriptCopy.text(model.messages).contains("ferry"))
-    await render("nearby-ended", dark: true, compact: true)
-    precondition(access.transcript == nil && access.testClipboard == nil)
-    model.leave(keepCopy: false)
-    precondition(model.messages.isEmpty && model.state.phase == "idle")
-    // A stale decoder callback must never reach a new, approved connection.
-    model.send("host", ["ip": "127.0.0.1"])
-    await waitFor { model.state.phase == "waiting" }
-    model.copyInvite()
-    model.invitationBoard.clearContents()
-    model.invitationBoard.setString("New clipboard text", forType: .string)
-    send(["op": "join", "invite": model.state.invite!])
-    await waitFor { model.state.phase == "verify" }
-    precondition(model.invitationBoard.string(forType: .string) == "New clipboard text")
-    model.invitationBoard.releaseGlobally()
-    let secondCode = read()!.code!
-    precondition(secondCode != peer.code && secondCode == model.state.code)
-    send(["op": "approve", "code": secondCode])
-    precondition(read()!.approved == true)
-    await waitFor { model.state.remoteApproved == true }
-    model.send("approve", ["code": secondCode])
-    await waitFor { model.connected && !model.busy }
-    send(["op":"poll"])
-    precondition(read()?.phase == "live")
-    model.startMic()
-    previousDecoder("Wrong conversation", onset)
-    precondition(!model.busy && model.messages.isEmpty)
-    model.leave(keepCopy: false)
-    input.fileHandleForWriting.closeFile()
-    child.waitUntilExit()
-    precondition(child.terminationStatus == 0)
-    print("Native Nearby passed two-process approval, simulated mic, redaction and capture stop on disconnect")
   }
 }

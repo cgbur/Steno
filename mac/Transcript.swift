@@ -286,8 +286,6 @@ struct TranscriptPage: View {
   var allowEdits = true
   let edit: (Message) -> Void
   let redact: (Message) -> Void
-  var marks = Set<UInt64>()
-  var mark: ((Message) -> Void)? = nil
   var visibility: (UInt64, Bool) -> Void = { _, _ in }
   var selecting: () -> Void = {}
   @Environment(\.readingSize) private var readingSize
@@ -295,14 +293,11 @@ struct TranscriptPage: View {
 
   private func timestamp(_ row: Passage) -> some View {
     let editable = row.messages.contains(where: \.canRedact)
-    let accented = (emphasizeEdits && editable) || row.messages.contains { marks.contains($0.id) }
+    let accented = emphasizeEdits && editable
     return Menu {
       ForEach(row.messages.filter { !$0.entry.pending }) { phrase in
         Section(phrase.date.formatted(date: .abbreviated, time: .standard)) {
           Text(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
-          if let mark, phrase.entry.speech, phrase.fixture != .removed {
-            Button(marks.contains(phrase.id) ? "Remove bookmark" : "Mark moment") { mark(phrase) }
-          }
           if allowEdits && phrase.canRedact {
             Button("Edit…") { edit(phrase) }
             Button("Redact", role: .destructive) { redact(phrase) }
@@ -314,7 +309,7 @@ struct TranscriptPage: View {
         .foregroundStyle(accented ? Color.accentColor : Color.secondary)
     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .disabled(row.messages.allSatisfy { $0.entry.pending } || (emphasizeEdits && !editable))
-      .help(emphasizeEdits ? (editable ? "Edit or redact this phrase" : "Only the speaker can make changes") : "Phrase times, bookmarks, edits and redaction")
+      .help(emphasizeEdits ? (editable ? "Edit or redact this phrase" : "Only the speaker can make changes") : "Phrase times, edits and redaction")
   }
 
   var body: some View {

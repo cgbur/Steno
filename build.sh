@@ -6,8 +6,8 @@ cargo build --locked
 variant=""
 case "${1:-}" in
   "") ;;
+  --directory) variant=Directory ;;
   --pair) variant=Pair ;;
-  --nearby) variant=Nearby ;;
   --mailbox) variant=Mailbox ;;
   --people) variant=People ;;
   --threads) variant=Threads ;;

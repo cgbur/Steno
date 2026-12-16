@@ -4,6 +4,7 @@ struct Room: Hashable {
   let destination: Destination
   let day: Int?
   var simulatedAt: Date? = nil
+  var directoryDemo = false
   static let solo = Room(destination: .solo, day: nil)
   static let library = Room(destination: .night, day: nil)
   static let night = Room(destination: .night, day: 0)
@@ -15,7 +16,10 @@ struct Room: Hashable {
   }
 
   static let all = Destination.allCases.flatMap(list)
-  var name: String { self == .library ? "Shared transcripts" : destination.display }
+  var name: String {
+    if directoryDemo { return "Shared transcript" }
+    return self == .library ? "Shared transcripts" : destination.display
+  }
   var label: String {
     if let simulatedAt { return simulatedAt.formatted(date: .abbreviated, time: .standard) }
     guard let day else { return self == .solo ? "Local history" : "Examples" }
@@ -29,6 +33,7 @@ struct Room: Hashable {
   }
 
   var title: String {
+    if directoryDemo { return "Riverside walk" }
     if simulatedAt != nil { return destination == .group ? "Trailhead plans" : "Departure plans" }
     if day == nil { return label }
     switch destination {
@@ -95,6 +100,7 @@ enum Library {
 struct Sidebar: View {
   let room: Room
   @ObservedObject var mic: Microphone
+  let directory: [DemoAudience.Reader]
   let joined: [Room]
   let personal: [Record]
   let reveal: (Record) -> Void
@@ -102,6 +108,7 @@ struct Sidebar: View {
   let stop: () -> Void
   let storageFailed: Bool
   let select: (Room) -> Void
+  let openPeople: (Set<DemoAudience.Reader>) -> Void
   @Binding var panel: Panel?
 
   func shortcut(_ title: String, _ key: String, _ icon: String, _ target: Panel) -> some View {
@@ -131,7 +138,7 @@ struct Sidebar: View {
             .fontWeight(selected ? .semibold : .medium).lineLimit(1)
           if target == .solo && (hasTranscript || mic.active || mic.finishing || !mic.problem.isEmpty || storageFailed) {
             let error = !mic.problem.isEmpty || storageFailed
-            let status = error ? "Check capture" : mic.finishing ? "Finishing" : mic.active ? (hasTranscript ? "Mic on" : "Starting") : "Paused"
+            let status = error ? "Check capture" : mic.finishing ? "Finishing" : mic.active ? (hasTranscript ? "Mic on" : "Starting") : "Muted"
             Label(status, systemImage: error ? "exclamationmark.triangle" : mic.active ? "mic.fill" : "mic.slash")
               .font(.caption.weight(.medium)).foregroundStyle(error ? Color.orange : mic.active ? Color.red : Color.secondary)
               .help(error ? "Open My transcripts for details" : mic.status)
@@ -164,9 +171,29 @@ struct Sidebar: View {
             .accessibilityLabel("Stop private transcript")
         }
       }
+      Button { openPeople([]) } label: {
+        HStack(spacing: 10) {
+          Image(systemName: "person.2").frame(width: 20).foregroundStyle(.secondary)
+          Text("People").fontWeight(.medium)
+          Spacer()
+          Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+        }.padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
+      }.buttonStyle(.plain)
       ScrollView {
         VStack(alignment: .leading, spacing: 4) {
-          ForEach(personal.prefix(8)) { record in
+          if room != .solo {
+            heading("Demo directory")
+            ForEach(directory, id: \.self) { reader in
+              Button { openPeople([reader]) } label: {
+                HStack(spacing: 9) {
+                  Avatar(name: reader.rawValue, size: 26)
+                  Text(reader.rawValue)
+                  Spacer()
+                }.padding(.horizontal, 8).frame(height: 33).contentShape(Rectangle())
+              }.buttonStyle(.plain).help("Review access for " + reader.first)
+            }
+          } else if !personal.isEmpty { heading("Recent transcripts") }
+          ForEach(personal.prefix(room == .solo ? 8 : 0)) { record in
             Button { reveal(record) } label: {
               VStack(alignment: .leading, spacing: 3) {
                 Text(record.text.isEmpty ? record.preview ?? record.title : record.title).lineLimit(1)
@@ -183,14 +210,6 @@ struct Sidebar: View {
         heading("Joined · Demo")
         ForEach(joined, id: \.self) { item($0) }
       }
-      Button { NearbyBridge.newWindow() } label: {
-        HStack(spacing: 10) {
-          Image(systemName: "person.2").frame(width: 20).foregroundStyle(.secondary)
-          Text("Nearby").fontWeight(.medium)
-          Spacer()
-          Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.secondary)
-        }.padding(.horizontal, 8).padding(.vertical, 7).contentShape(Rectangle())
-      }.buttonStyle(.plain).help("Open a temporary transcript with one person")
       item(.library)
     }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 216).background(Color(nsColor: .windowBackgroundColor))
   }

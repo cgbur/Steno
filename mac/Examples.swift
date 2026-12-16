@@ -77,7 +77,7 @@ struct Invite: View {
     VStack(alignment: .leading, spacing: 16) {
       Label("Shared transcript · Demo", systemImage: "person.2").font(.title2.bold())
       Text("Try a transcript with Maya and Leo?").font(.headline)
-      Text("Open Audience to see what a late reader can read. This demo uses scripted speech. It sends no invites and leaves your microphone unchanged.")
+      Text("Open Readers to see what a late reader can read. This demo uses scripted speech. It sends no invites and leaves your microphone unchanged.")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       HStack {
         Spacer()
@@ -91,11 +91,14 @@ struct Invite: View {
 struct ExampleShelf: View {
   let archives: [Room]
   let library: [Room: [Message]]
+  let audiences: [Room:DemoAudience]
   let open: (Room) -> Void
   @ViewState private var selected = Set<String>()
 
   private func speakers(_ target: Room) -> [String] {
-    Hit.authors([target], library).filter { $0 != "You" }
+    let names = (audiences[target]?.recipients ?? []).map(\.first) +
+      Hit.authors([target], library).filter { $0 != "You" }
+    return names.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
   }
   private var people: [String] {
     let counts = Dictionary(grouping: archives.flatMap(speakers), by: { $0 }).mapValues(\.count)

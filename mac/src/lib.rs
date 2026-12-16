@@ -74,42 +74,7 @@ pub unsafe extern "C" fn st_finish(id: u64, text: *const c_char) {
         .finish_phrase(id, &CStr::from_ptr(text).to_string_lossy());
 }
 
-static CONNECTION: LazyLock<Mutex<steno_peer::nearby::Nearby>> = LazyLock::new(Default::default);
-
 #[no_mangle]
 pub extern "C" fn st_revoke_agent() {
     history::agent::revoke();
-}
-
-/// # Safety
-/// Input must be a NUL-terminated UTF-8 command. Free replies with st_free.
-/// Execute off the UI thread. Never log commands or responses.
-#[no_mangle]
-pub unsafe extern "C" fn st_nearby(input: *const c_char) -> *mut c_char {
-    if input.is_null() {
-        return std::ptr::null_mut();
-    }
-    let bytes = CStr::from_ptr(input).to_bytes();
-    if bytes.len() > 8192 {
-        return std::ptr::null_mut();
-    }
-    let value = (|| {
-        // Local control only. Grants are never part of the network protocol.
-        let request: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-        if request == json!({"op":"snapshot"}) {
-            let conn = CONNECTION.try_lock().ok()?;
-            let (_, phrases) = conn.live_phrases()?;
-            return history::agent::issue_nearby(phrases).ok();
-        }
-        let cmd = serde_json::from_value(request).ok()?;
-        let mut conn = CONNECTION.lock().ok()?;
-        let view = conn.request(cmd);
-        if matches!(view["phase"].as_str(), Some("ended" | "closed")) {
-            history::agent::end_live(0);
-        }
-        Some(view)
-    })();
-    value
-        .and_then(|v| CString::new(v.to_string()).ok())
-        .map_or(std::ptr::null_mut(), CString::into_raw)
 }

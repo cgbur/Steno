@@ -48,8 +48,7 @@ pub(crate) fn revoke() {
     }
 }
 
-// Positive IDs are personal transcripts. Zero denotes this process's single
-// Nearby connection. Called under the source lock before another can begin.
+// Stop invalidates live access to this personal transcript.
 pub(crate) fn end_live(parent: i64) {
     if let Ok(mut slot) = CURRENT.lock() {
         if slot.as_ref().is_some_and(|g| g.live && g.parent == parent) {
@@ -74,15 +73,6 @@ pub(super) fn issue(db: &Connection, parent: i64, scope: &str) -> Result<Value> 
         .query_map((parent, only_marks, !live), |row| row.get(0))?
         .collect::<Result<Vec<i64>>>()?;
     create(parent, live, only_marks, ids)
-}
-
-pub(crate) fn issue_nearby(rows: Vec<steno_peer::nearby::Phrase>) -> Result<Value> {
-    let ids = rows
-        .into_iter()
-        .filter(|r| r.text.is_some())
-        .map(|r| r.id)
-        .collect();
-    create(0, true, false, ids)
 }
 
 const SAMPLE: i64 = -1;
@@ -190,7 +180,7 @@ fn read(q: &Value) -> Option<Value> {
     let authorized =
         |grant: &Grant| grant.valid() && bool::from(grant.token.as_bytes().ct_eq(token.as_bytes()));
     // Choose the source, release CURRENT, then revalidate after acquiring the
-    // source lock. Issuance, disconnect and database replacement use that order.
+    // source lock. Issuance, demo cleanup and database replacement use that order.
     let parent = CURRENT
         .lock()
         .ok()?
@@ -227,28 +217,6 @@ fn read(q: &Value) -> Option<Value> {
                 false,
                 (row.wall, row.elapsed),
                 row.speaker,
-            ) {
-                break;
-            }
-        }
-        page.finish(grant)
-    } else if parent == 0 {
-        let conn = crate::CONNECTION.lock().ok()?;
-        let slot = CURRENT.lock().ok()?;
-        let grant = slot.as_ref().filter(|g| authorized(g))?;
-        let (start, rows) = conn.live_phrases()?;
-        for row in rows {
-            let Some(text) = row.text else {
-                continue;
-            };
-            let speaker = if row.mine { "local" } else { "peer" };
-            if !page.add(
-                grant,
-                row.id,
-                &text,
-                false,
-                (row.wall, (row.wall - start).max(0)),
-                speaker,
             ) {
                 break;
             }
@@ -357,7 +325,7 @@ impl Page {
         let mut info = json!({
             "scope":scope,
             "state":if grant.live {"live"} else {"finished"},
-            "kind":if grant.parent == SAMPLE {"offline-demo"} else if grant.parent == 0 {"nearby"} else {"personal"},
+            "kind":if grant.parent == SAMPLE {"offline-demo"} else {"personal"},
             "expiresUnixMs":grant.deadline.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis(),
         });
         if self.describe {
