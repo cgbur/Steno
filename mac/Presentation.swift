@@ -20,13 +20,23 @@ enum Appearance: String, CaseIterable {
 
 struct Preferences: View {
   @AppStorage("appearance") var appearance = Appearance.auto
+  @Environment(\.dismiss) private var dismiss
+
   var body: some View {
-    Picker("Appearance", selection: $appearance) {
-      ForEach(Appearance.allCases, id: \.self) { choice in
-        Text(choice.rawValue).tag(choice)
+    VStack(alignment: .leading, spacing: 18) {
+      Label("Settings", systemImage: "gearshape").font(.title2.bold())
+      Divider()
+      Picker("Appearance", selection: $appearance) {
+        ForEach(Appearance.allCases, id: \.self) { choice in
+          Text(choice.rawValue).tag(choice)
+        }
+      }.pickerStyle(.segmented)
+      HStack {
+        Text("Auto follows macOS.").foregroundStyle(.secondary)
+        Spacer()
+        Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
       }
-    }.pickerStyle(.segmented).padding(26).frame(width: 360)
-      .onChange(of: appearance) { _, choice in NSApp.appearance = choice.native }
+    }.padding(24).frame(width: 410)
   }
 }
 
@@ -38,12 +48,35 @@ struct Message: Identifiable {
   var id: UInt64 { entry.id }
   var date: Date { Date(timeIntervalSince1970: Double(entry.unixMS) / 1000) }
 
-  static func examples(now: Date = Date()) -> [Message] {
+  static func examples(_ destination: Destination = .night, now: Date = Date()) -> [Message] {
     let start = Calendar.current.startOfDay(for: now).addingTimeInterval(-35)
     func item(_ second: UInt64, _ name: String, _ speech: Bool, _ text: String, _ fixture: Fixture? = nil) -> Message {
       Message(entry: Entry(id: second, ms: second * 1000,
         unixMS: UInt64(start.timeIntervalSince1970 + Double(second)) * 1000,
         pending: false, text: text, speech: speech), author: name, fixture: fixture)
+    }
+    switch destination {
+    case .solo: return []
+    case .maya: return [
+      item(3, "Maya", true, "I saved a window seat for you."),
+      item(16, "You", false, "Thanks! I’ll bring breakfast."),
+      item(32, "Maya", false, "Meet by the station clock?")
+    ]
+    case .leo: return [
+      item(5, "Leo", false, "The platform changed to four."),
+      item(19, "You", true, "Got it. I’ll tell the others.")
+    ]
+    case .nora: return [
+      item(9, "Nora", true, "Is there room for a bike on the train?"),
+      item(30, "You", false, "Yes, in the last carriage.")
+    ]
+    case .group: return [
+      item(1, "Nora", false, "Which trail should we take on Saturday?"),
+      item(13, "Maya", true, "The lake loop is open again."),
+      item(29, "Leo", false, "I’ll pack a picnic."),
+      item(45, "Nora", true, "Great, let’s start at nine.")
+    ]
+    case .night: break
     }
     return [
       item(2, "Maya", true, "Let’s take the first train and meet by the ticket office."),
@@ -60,14 +93,14 @@ struct Message: Identifiable {
 struct MessageRow: View {
   let message: Message
   let redact: () -> Void
-  @Environment(\.colorScheme) private var scheme
   private var row: Entry { message.entry }
   private var notice: Bool { message.fixture == .join || message.fixture == .removed }
   private var color: Color {
     switch message.author {
     case "Leo": .indigo
     case "Nora": .orange
-    default: scheme == .dark ? .mint : Color(red: 0.04, green: 0.43, blue: 0.39)
+    case "Maya": .blue
+    default: .accentColor
     }
   }
 
