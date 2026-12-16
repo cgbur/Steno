@@ -5,11 +5,19 @@ cd "$(dirname "$0")"
 cargo build --locked
 bundle=target/Steno.app
 if [ "${1:-}" = --preview ]; then bundle=target/StenoPreview.app; fi
+if [ "${1:-}" = --review ]; then bundle=target/StenoReview.app; fi
+if [ -f "$bundle/Contents/MacOS/Steno" ] && /usr/sbin/lsof -t "$bundle/Contents/MacOS/Steno" >/dev/null; then
+  echo "$bundle is running. Use a separate bundle to preserve the session." >&2
+  exit 1
+fi
 mkdir -p "$bundle/Contents/MacOS"
 /bin/cp mac/Info.plist "$bundle/Contents/"
 if [ "$bundle" = target/StenoPreview.app ]; then
   plutil -replace CFBundleName -string "Steno Preview" "$bundle/Contents/Info.plist"
   plutil -replace CFBundleIdentifier -string local.steno.preview "$bundle/Contents/Info.plist"
+elif [ "$bundle" = target/StenoReview.app ]; then
+  plutil -replace CFBundleName -string "Steno Review" "$bundle/Contents/Info.plist"
+  plutil -replace CFBundleIdentifier -string local.steno.review "$bundle/Contents/Info.plist"
 fi
 mkdir -p "$bundle/Contents/Resources"
 model=cohere-transcribe-2.0-nano-Q8_0.gguf

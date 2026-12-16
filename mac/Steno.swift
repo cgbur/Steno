@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 struct Entry: Decodable, Identifiable {
   let id, ms, unixMS: UInt64
@@ -39,6 +40,7 @@ func clock(_ ms: UInt64) -> String {
       st_end()
       st_reset()
       precondition(Entry.read().isEmpty)
+      InputList.check()
       Hit.check()
       let examples = Message.examples()
       precondition(!Calendar.current.isDate(examples.first!.date, inSameDayAs: examples.last!.date))
@@ -226,22 +228,28 @@ struct SessionView: View {
 
   var composer: some View {
     VStack(alignment: .leading, spacing: 10) {
-      if !mic.problem.isEmpty { Text(mic.problem).foregroundStyle(.orange) }
+      HStack(spacing: 8) {
+        Button { panel = .settings } label: {
+          Label(mic.deviceLabel, systemImage: "mic").lineLimit(1)
+          Image(systemName: "chevron.down").font(.caption)
+        }.buttonStyle(.plain).help("Choose microphone in Settings")
+        Spacer()
+        if mic.active || mic.finishing {
+          Label(mic.status, systemImage: "waveform").foregroundStyle(accent).fontWeight(.medium)
+        } else {
+          Text(mic.problem.isEmpty ? "Mic off" : "Stopped").foregroundStyle(.secondary)
+        }
+      }.font(.callout)
+      if !mic.problem.isEmpty { Label(mic.problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
       if mic.denied {
         Link("Open Microphone settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
-      }
-      if mic.active || mic.finishing {
-        Label(
-          mic.status,
-          systemImage: "waveform"
-        ).foregroundStyle(accent).lineLimit(4)
       }
       HStack(spacing: 12) {
         Button {
           if mic.active { mic.stop() } else { mic.start() }
         } label: {
           Label(
-            mic.active ? "Stop mic" : "Start mic", systemImage: mic.active ? "stop.fill" : "mic")
+            mic.active ? "Stop mic" : mic.problem.isEmpty ? "Start mic" : "Retry mic", systemImage: mic.active ? "stop.fill" : "mic")
         }.controlSize(.large).buttonStyle(.borderedProminent).tint(mic.active ? .red : accent).disabled(mic.finishing)
         Divider().frame(height: 22)
         TextField("Type a message…", text: $draft).textFieldStyle(.plain).font(.system(size: 15))
@@ -319,7 +327,7 @@ struct SessionView: View {
       .disabled(panel != nil)
       .overlay { overlay }
       .sheet(isPresented: Binding(get: { panel == .settings }, set: { if !$0 { panel = nil } })) {
-        Preferences().onExitCommand { panel = nil }
+        Preferences(mic: mic).onExitCommand { panel = nil }
       }
       .onAppear {
         // Window shortcuts also work when no SwiftUI control has focus.
@@ -339,10 +347,15 @@ struct SessionView: View {
           }
           return event
         }
+        mic.refreshInputs()
         mic.changed = { refresh() }
         refresh()
         typing = !demo
       }
+      .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
+        .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification),
+               NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+        .receive(on: DispatchQueue.main)) { _ in mic.refreshInputs() }
       .onDisappear {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil

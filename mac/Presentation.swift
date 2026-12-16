@@ -19,12 +19,15 @@ enum Appearance: String, CaseIterable {
 }
 
 struct Preferences: View {
+  @ObservedObject var mic: Microphone
   @AppStorage("appearance") var appearance = Appearance.auto
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
       Label("Settings", systemImage: "gearshape").font(.title2.bold())
+      Divider()
+      InputPicker(mic: mic)
       Divider()
       Picker("Appearance", selection: $appearance) {
         ForEach(Appearance.allCases, id: \.self) { choice in
@@ -36,7 +39,7 @@ struct Preferences: View {
         Spacer()
         Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
       }
-    }.padding(24).frame(width: 410)
+    }.padding(24).frame(width: 460)
   }
 }
 

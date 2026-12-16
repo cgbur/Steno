@@ -1,7 +1,7 @@
 import AVFoundation
 
 func checkAudio(_ paths: [String]) throws {
-  precondition(paths.count == 2)
+  precondition(paths.count == 2 || paths.count == 3)
   // Force continuous speech independently of Silero to exercise the hard cap.
   var lengths: [Int] = []
   var continuous = Phrases(score: { _ in 1 }, activity: { _, _ in }) { pcm, _ in
@@ -12,7 +12,7 @@ func checkAudio(_ paths: [String]) throws {
   precondition(lengths.count == 2 && lengths.max()! <= 240512 && lengths.reduce(0, +) == 320000)
 
   let decoder = try DecoderSession()
-  let files = try paths.map { try AVAudioFile(forReading: URL(fileURLWithPath: $0)) }
+  let files = try paths.prefix(2).map { try AVAudioFile(forReading: URL(fileURLWithPath: $0)) }
   let format = files[0].processingFormat
   var results: [String] = []
   var start = Date()
@@ -32,6 +32,7 @@ func checkAudio(_ paths: [String]) throws {
     mic.commit(text)
   }
   func replay(_ buffer: AVAudioPCMBuffer) throws {
+    let format = buffer.format
     let timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: Int32(format.sampleRate)),
       presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
     let sample = try CMSampleBuffer(dataBuffer: nil, formatDescription: format.formatDescription,
@@ -47,12 +48,28 @@ func checkAudio(_ paths: [String]) throws {
   }
   for _ in 0..<3 { try replay(silence) }
   precondition(results.isEmpty && Entry.read().isEmpty)
+  func read(_ file: AVAudioFile, until end: AVAudioFramePosition) throws {
+    while file.framePosition < end {
+      let format = file.processingFormat
+      let capacity = AVAudioFrameCount(min(1024, end - file.framePosition))
+      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity)!
+      try file.read(into: buffer)
+      precondition(buffer.frameLength > 0)
+      try replay(buffer)
+    }
+  }
   for (index, file) in files.enumerated() {
     precondition(file.length > 0 && file.processingFormat == format)
-    while file.framePosition < file.length {
-      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
-      try file.read(into: buffer)
-      try replay(buffer)
+    if index == 0 && paths.count == 3 {
+      // Same utterance. Change from headset-like mono to interleaved
+      // stereo at exactly one second, then back during the pause.
+      try read(file, until: AVAudioFramePosition(format.sampleRate))
+      let other = try AVAudioFile(forReading: URL(fileURLWithPath: paths[2]),
+                                  commonFormat: .pcmFormatInt16, interleaved: true)
+      other.framePosition = AVAudioFramePosition(other.processingFormat.sampleRate)
+      try read(other, until: other.length)
+    } else {
+      try read(file, until: file.length)
     }
     if index == 0 {
       try replay(silence)
@@ -65,5 +82,6 @@ func checkAudio(_ paths: [String]) throws {
   let rows = Entry.read()
   precondition(rows.map(\.speech) == [true, false, true] && !rows.contains(where: \.pending))
   precondition(rows.filter(\.speech).map { $0.text.lowercased() } == results)
-  print("Silence, pause split, stop flush and Rust timeline passed")
+  precondition(stream.formatChanges == (paths.count == 3 ? 2 : 0))
+  print("Format changes: \(stream.formatChanges). Silence, pause split, stop flush and Rust timeline passed")
 }

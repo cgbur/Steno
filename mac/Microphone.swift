@@ -8,7 +8,7 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
   private let capacity = DispatchSemaphore(value: 256)
   private let stateLock = NSLock()
   private var closing = false
-  private var receivedAudio = false
+  private var lastAudio = ProcessInfo.processInfo.systemUptime
   private let worker = DispatchQueue(label: "steno.audio", qos: .userInitiated)
   private let session = AVCaptureSession()
   private var pipeline: AudioPipeline?
@@ -18,12 +18,13 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
   private var observers: [NSObjectProtocol] = []
   weak var owner: Microphone?
 
-  func start() {
+  func start(_ selected: MicInput) {
     deviceQueue.async { [self] in
       do {
         decoder = try DecoderSession()
-        guard let device = AVCaptureDevice.default(for: .audio) else {
-          throw AudioFailure("No microphone found. Check Sound → Input.")
+        guard let device = AVCaptureDevice(uniqueID: selected.id), device.isConnected,
+          device.hasMediaType(.audio) else {
+          throw AudioFailure("\(selected.name) is unavailable. Reconnect it or choose another input.")
         }
         let input = try AVCaptureDeviceInput(device: device)
         let output = AVCaptureAudioDataOutput()
@@ -32,23 +33,40 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
         guard session.canAddOutput(output) else { throw AudioFailure("Audio output unavailable.") }
         output.setSampleBufferDelegate(self, queue: delivery)
         session.addOutput(output)
+        observers.append(NotificationCenter.default.addObserver(
+          forName: AVCaptureDevice.wasDisconnectedNotification, object: device, queue: .main
+        ) { [weak self] _ in
+          self?.owner?.stop("\(selected.name) disconnected. Reconnect it or choose an input, then retry.")
+        })
         for name in [AVCaptureSession.runtimeErrorNotification, AVCaptureSession.didStopRunningNotification] {
           observers.append(NotificationCenter.default.addObserver(
             forName: name, object: session, queue: .main
           ) { [weak self] _ in
-            self?.owner?.stop("Microphone disconnected or interrupted. Check Sound → Input and retry.")
+            guard let self, !self.stateLock.withLock({ self.closing }) else { return }
+            self.owner?.stop("\(selected.name) was interrupted. Check the selected input and retry.")
           })
         }
         guard !stateLock.withLock({ closing }) else { return }
         session.startRunning()
         guard session.isRunning else { throw AudioFailure("Couldn’t start the microphone.") }
         DispatchQueue.main.async { self.owner?.started() }
-        deviceQueue.asyncAfter(deadline: .now() + 4) { [weak self] in
-          guard let self, self.stateLock.withLock({ !self.closing && !self.receivedAudio }) else { return }
-          DispatchQueue.main.async { self.owner?.stop("No microphone audio received. Check Sound → Input.") }
-        }
+        stateLock.withLock { lastAudio = ProcessInfo.processInfo.systemUptime }
+        watchInput(selected)
       } catch {
         DispatchQueue.main.async { self.owner?.stop(error.localizedDescription) }
+      }
+    }
+  }
+
+  private func watchInput(_ selected: MicInput) {
+    deviceQueue.asyncAfter(deadline: .now() + 2) { [weak self] in
+      guard let self else { return }
+      let (closed, last) = self.stateLock.withLock { (self.closing, self.lastAudio) }
+      guard !closed else { return }
+      if ProcessInfo.processInfo.systemUptime - last > 4 {
+        DispatchQueue.main.async { self.owner?.stop("No audio from \(selected.name). Check input and retry.") }
+      } else {
+        self.watchInput(selected)
       }
     }
   }
@@ -59,7 +77,7 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
       DispatchQueue.main.async { self.owner?.stop("Audio processing fell behind. Please restart the mic.") }
       return
     }
-    stateLock.withLock { receivedAudio = true }
+    stateLock.withLock { lastAudio = ProcessInfo.processInfo.systemUptime }
     let received = st_ms()
     // Do not hold the device's buffer pool hostage during decoding.
     do {
@@ -105,7 +123,7 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
       delivery.sync {}
       worker.async { [self] in
         do {
-          if !failed { try pipeline?.finish() }
+          try pipeline?.finish()
           DispatchQueue.main.async { done(nil) }
         } catch {
           DispatchQueue.main.async { done(error.localizedDescription) }
@@ -121,6 +139,27 @@ final class Microphone: ObservableObject {
   @Published private(set) var status = ""
   @Published private(set) var problem = ""
   @Published private(set) var denied = false
+  @Published private(set) var inputs = InputList(devices: [], defaultID: nil)
+  @Published private(set) var selection = UserDefaults.standard.string(forKey: "micID") ?? ""
+  @Published private(set) var current: MicInput?
+  var savedName: String { UserDefaults.standard.string(forKey: "micName") ?? "Microphone" }
+  var selected: MicInput? { inputs.resolve(selection) }
+  var deviceLabel: String {
+    if let current { return current.name }
+    if let selected { return selection.isEmpty ? "Default · " + selected.name : selected.name }
+    return selection.isEmpty ? "No input available" : savedName + " · Disconnected"
+  }
+
+  func refreshInputs() { inputs = .read() }
+
+  func select(_ id: String) {
+    guard !active && !finishing else { return }
+    selection = id
+    UserDefaults.standard.set(id, forKey: "micID")
+    UserDefaults.standard.set(selected?.name, forKey: "micName")
+    clearError()
+  }
+
   private var token = UUID()
   private var capture: Capture?
   private var pending: UInt64 = 0
@@ -141,11 +180,17 @@ final class Microphone: ObservableObject {
           self.stop("Allow Steno in Privacy & Security → Microphone, then retry.")
           return
         }
+        self.refreshInputs()
+        guard let selected = self.selected else {
+          self.stop("Input unavailable. Reconnect it or choose a microphone in Settings.")
+          return
+        }
+        self.current = selected
         self.status = "Starting offline transcription…"
         let capture = Capture()
         capture.owner = self
         self.capture = capture
-        capture.start()
+        capture.start(selected)
       }
     }
   }
@@ -178,8 +223,8 @@ final class Microphone: ObservableObject {
 
   func stop(_ message: String = "", then: (() -> Void)? = nil) {
     if let then { completion = then }
-    if !message.isEmpty { problem = message }
     guard !finishing else { return }
+    if !message.isEmpty { problem = message }
     token = UUID()
     active = false
     guard let capture else { complete(nil); return }
@@ -193,6 +238,8 @@ final class Microphone: ObservableObject {
     commit("")
     capture?.owner = nil
     capture = nil
+    current = nil
+    refreshInputs()
     finishing = false
     status = ""
     let done = completion

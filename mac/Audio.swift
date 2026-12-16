@@ -127,7 +127,9 @@ struct Phrases {
 }
 
 final class AudioPipeline {
-  private let converter: AVAudioConverter
+  private var converter: AVAudioConverter
+  private var source: AVAudioFormat
+  private(set) var formatChanges = 0
   private let mono = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
   private var phrases: Phrases
 
@@ -137,6 +139,7 @@ final class AudioPipeline {
     guard let converter = AVAudioConverter(from: format, to: mono) else {
       throw AudioFailure("Unsupported input format. Select another microphone.")
     }
+    source = format
     self.converter = converter
     phrases = Phrases(score: try VoiceDetector().probability, activity: activity) { samples, ms in
       let text = try decoder.decode(samples)
@@ -144,10 +147,24 @@ final class AudioPipeline {
     }
   }
 
-  func push(_ buffer: AVAudioPCMBuffer?) throws {
-    guard buffer == nil || buffer?.format == converter.inputFormat,
-      let out = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: 4096)
-    else { throw AudioFailure("Audio format changed. Restart the mic.") }
+  func push(_ buffer: AVAudioPCMBuffer) throws {
+    // Compare the original source formats, not AVAudioConverter's normalized
+    // input description. Flush only the resampler, keeping VAD and phrase time.
+    if !source.isEqual(buffer.format) {
+      guard let replacement = AVAudioConverter(from: buffer.format, to: mono) else {
+        throw AudioFailure("Unsupported audio input. Choose a different mic in Settings.")
+      }
+      try convert(nil)
+      converter = replacement
+      source = buffer.format
+      formatChanges += 1
+    }
+    try convert(buffer)
+  }
+
+  private func convert(_ buffer: AVAudioPCMBuffer?) throws {
+    guard let out = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: 4096)
+    else { throw AudioFailure("Couldn’t allocate audio conversion memory.") }
     var next = buffer
     while true {
       var error: NSError?
@@ -168,7 +185,11 @@ final class AudioPipeline {
   }
 
   func finish() throws {
-    try push(nil)
+    do { try convert(nil) }
+    catch {
+      try phrases.finish()
+      throw error
+    }
     try phrases.finish()
   }
 }
