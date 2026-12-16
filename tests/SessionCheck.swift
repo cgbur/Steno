@@ -302,7 +302,107 @@ extension SessionView {
       stopTranscript()
       try! FileManager.default.removeItem(at: file)
       print("Mounted UI passed: pending speech → join → leave → return → stop → reopen → search → edit → redact")
+      await SessionCheck.nearby()
       exit(0)
     }
+  }
+}
+
+extension SessionCheck {
+  static func nearby() async {
+    let model = NearbyModel()
+    window.contentView = NSHostingView(rootView: NearbyView(model: model).background(Color(nsColor: .windowBackgroundColor)))
+    func waitFor(_ predicate: () -> Bool) async {
+      for _ in 0..<300 {
+        if predicate() { return }
+        try! await Task.sleep(nanoseconds: 25_000_000)
+      }
+      fatalError("Nearby UI state timed out")
+    }
+    await render("nearby-start", compact: true)
+    precondition(!model.mic.active && model.state.phase == "idle")
+    model.send("host", ["ip": "127.0.0.1"])
+    await waitFor { model.state.phase == "waiting" }
+    await render("nearby-wait", compact: true)
+    let child = Process(), input = Pipe(), output = Pipe()
+    child.executableURL = Bundle.main.executableURL
+    child.arguments = ["--test-nearby"]
+    child.standardInput = input
+    child.standardOutput = output
+    try! child.run()
+    defer { if child.isRunning { child.terminate() } }
+    func send(_ args: [String: Any]) {
+      var data = try! JSONSerialization.data(withJSONObject: args)
+      data.append(10)
+      input.fileHandleForWriting.write(data)
+    }
+    func read() -> NearbySnapshot? {
+      let data = output.fileHandleForReading.availableData
+      return try! JSONDecoder().decode(NearbySnapshot?.self, from: data)
+    }
+    send(["op": "join", "invite": model.state.invite!])
+    await waitFor { model.state.phase == "verify" }
+    let peer = read()!
+    precondition(peer.code == model.state.code && model.state.invite == nil)
+    await render("nearby-verify", dark: true, compact: true)
+    send(["op": "approve", "code": peer.code!])
+    precondition(read()!.approved == true)
+    await waitFor { model.state.remoteApproved == true }
+    precondition(!model.connected && !model.mic.active)
+    model.send("approve", ["code": model.state.code!])
+    await waitFor { model.connected && !model.busy }
+    send(["op":"poll"])
+    precondition(read()?.phase == "live" && !model.mic.active)
+    send(["op":"phrase", "text":"Let's take the morning ferry.", "wall":0])
+    precondition(read()?.pending == true)
+    await waitFor { model.messages.count == 1 }
+    send(["op":"poll"])
+    precondition(read()?.pending == false)
+    model.startMic()
+    let previousDecoder = model.mic.finalized!
+    let onset = st_ms()
+    model.mic.update(.speech, onset)
+    model.mic.commit("I’ll bring the map.", onset)
+    await waitFor { model.messages.count == 2 }
+    send(["op":"poll"])
+    precondition(read()!.rows!.contains { $0.text == "I’ll bring the map." && !$0.mine })
+    await waitFor { model.state.pending == false }
+    await render("nearby-live", compact: true)
+    send(["op":"redact","id":2])
+    precondition(read()!.pending == true)
+    await waitFor { model.messages.contains { $0.fixture == .removed } }
+    send(["op":"poll"])
+    precondition(read()!.pending == false)
+    send(["op":"leave"])
+    precondition(read()!.phase == "ended")
+    await waitFor { model.state.phase == "ended" }
+    previousDecoder("Late result", onset)
+    precondition(!model.busy && model.messages.count == 2)
+    precondition(!model.mic.active && !TranscriptCopy.text(model.messages).contains("ferry"))
+    await render("nearby-ended", dark: true, compact: true)
+    model.leave(keepCopy: false)
+    precondition(model.messages.isEmpty && model.state.phase == "idle")
+    // A stale decoder callback must never reach a new, approved connection.
+    model.send("host", ["ip": "127.0.0.1"])
+    await waitFor { model.state.phase == "waiting" }
+    send(["op": "join", "invite": model.state.invite!])
+    await waitFor { model.state.phase == "verify" }
+    let secondCode = read()!.code!
+    precondition(secondCode != peer.code && secondCode == model.state.code)
+    send(["op": "approve", "code": secondCode])
+    precondition(read()!.approved == true)
+    await waitFor { model.state.remoteApproved == true }
+    model.send("approve", ["code": secondCode])
+    await waitFor { model.connected && !model.busy }
+    send(["op":"poll"])
+    precondition(read()?.phase == "live")
+    model.startMic()
+    previousDecoder("Wrong conversation", onset)
+    precondition(!model.busy && model.messages.isEmpty)
+    model.leave(keepCopy: false)
+    input.fileHandleForWriting.closeFile()
+    child.waitUntilExit()
+    precondition(child.terminationStatus == 0)
+    print("Native Nearby passed two-process approval, simulated mic, redaction and capture stop on disconnect")
   }
 }

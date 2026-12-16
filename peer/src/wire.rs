@@ -6,7 +6,7 @@ use tungstenite::{protocol::WebSocketConfig, Message, WebSocket};
 const MAX: usize = 65535;
 
 #[derive(Serialize, Deserialize)]
-enum Packet {
+pub(super) enum Packet {
     Updates(Vec<Entry>),
     Committed(Vec<(i64, i64)>),
 }
@@ -181,7 +181,7 @@ impl Device {
         })
     }
 
-    fn batch(&self, routed: bool) -> Result<Vec<Entry>> {
+    pub(super) fn batch(&self, routed: bool) -> Result<Vec<Entry>> {
         let mut entries: Vec<_> = self.rows(true)?.into_iter().map(|(_, e)| e).collect();
         if routed {
             // JSON escapes can multiply the size of a valid 1024-byte phrase.
@@ -223,7 +223,7 @@ impl Device {
         self.commit_receipt(receipt)
     }
 
-    fn commit_receipt(&mut self, receipt: Vec<(i64, i64)>) -> Result<()> {
+    pub(super) fn commit_receipt(&mut self, receipt: Vec<(i64, i64)>) -> Result<()> {
         let tx = self.db.transaction()?;
         for (number, revision) in receipt {
             tx.execute(
@@ -316,6 +316,6 @@ impl Drop for PairSession<'_> {
     }
 }
 
-fn ids(rows: &[Entry]) -> Vec<(i64, i64)> {
+pub(super) fn ids(rows: &[Entry]) -> Vec<(i64, i64)> {
     rows.iter().map(|r| (r.number, r.revision)).collect()
 }

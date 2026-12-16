@@ -6,6 +6,7 @@ use snow::Builder;
 use std::{net::SocketAddr, os::unix::fs::OpenOptionsExt, path::Path};
 use zeroize::Zeroizing;
 pub mod local;
+pub mod nearby;
 mod wire;
 pub use wire::{PairSession, Route};
 
@@ -61,6 +62,10 @@ impl Device {
         );
         let version: String = db.query_row("PRAGMA cipher_version", [], |r| r.get(0))?;
         ensure!(!version.is_empty());
+        Self::initialize(db, endpoint, create)
+    }
+
+    fn initialize(db: Connection, endpoint: SocketAddr, create: bool) -> Result<Self> {
         db.execute_batch("PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY;")?;
         if create {
             let pair = Builder::new(SUITE.parse()?).generate_keypair()?;

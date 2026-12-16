@@ -283,6 +283,7 @@ struct TranscriptPage: View {
   let highlight: UInt64?
   var solo = false
   var emphasizeEdits = false
+  var allowEdits = true
   let edit: (Message) -> Void
   let redact: (Message) -> Void
   var marks = Set<UInt64>()
@@ -302,7 +303,7 @@ struct TranscriptPage: View {
           if let mark, phrase.entry.speech, phrase.fixture != .removed {
             Button(marks.contains(phrase.id) ? "Remove bookmark" : "Mark moment") { mark(phrase) }
           }
-          if phrase.canRedact {
+          if allowEdits && phrase.canRedact {
             Button("Edit…") { edit(phrase) }
             Button("Redact", role: .destructive) { redact(phrase) }
           }

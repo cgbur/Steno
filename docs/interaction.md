@@ -32,9 +32,13 @@ One Filters menu holds scope, type and author. Demo content search scopes to her
 
 Search folds case and accents, accepts fragments and ordered noncontiguous characters, and checks word edit distance. Terms of four or five characters allow one edit and longer terms allow two. Each query term must match. Exact fragments rank before approximate matches. When exact results exist, scattered letter matches are suppressed. Notices, pending rows and removed entries are excluded.
 
+## Nearby
+
+**New Nearby Transcript** opens a separate process. A single-use invitation connects two copies. Joining, approving the comparison code and starting the microphone are distinct actions. The compact transcript shows the most recent speaker and finalized word count. Bookmarks are private to this window. Leaving ends the pair and opens a temporary read-only copy. See the [Nearby pilot](nearby.md) for privacy and delivery limits.
+
 ## Local pair experiment
 
-**Pairing demo** is a separate local exercise for Maya and Leo. The window shows both stores in one process. Each side creates a new identity, computes a comparison string from both ordered public keys, and needs explicit approval. After five minutes the pending comparison expires. A changed key invalidates approval. The fixture holds the original full keys and pins them before connecting. This flow illustrates verification. A remote version still needs independent invitations and a reviewed verification protocol.
+**Pairing demo** is a separate local exercise for Maya and Leo. The window shows both stores in one process. Each side creates a new identity, computes a comparison string from both ordered public keys, and needs explicit approval. After five minutes the pending comparison expires. A changed key invalidates approval. The fixture holds the original full keys and pins them before connecting. This flow illustrates verification. Nearby exercises independent invitations separately. Both designs need review.
 
 A manual step supplies the next scripted utterance at a preset time. Rust routes the encrypted packets through the local text gateway. Disconnect drops both client sessions. Each device can keep its own changes queued until a fresh handshake and delivery. Editing and redacting affect only the speaker’s own records. A marker remains after redaction. Closing or resetting the demo drops the temporary stores and keys. A crash could leave encrypted temporary files behind. Personal history, microphone capture, and agent grants are outside this exercise.
 
@@ -51,6 +55,7 @@ Each client queues the latest version of each local entry in SQLCipher. The bina
 - [ ] Keep personal storage independent of accounts and relay addresses. Design configurable endpoints and replaceable authentication behind a common interface. Scope identity, sessions, device trust and credentials per server. Reject cross-endpoint credential forwarding, including redirects.
 - [x] Exercise encrypted two-client delivery on loopback with independent identity keys, encrypted stores and authenticated updates.
 - [x] Show two local copies in the native app and exercise both approvals, corrections, offline redaction and reconnect with disposable identities.
-- [ ] Design human-verifiable device invitations, cross-Mac pairing, protected network transport, account authentication, mailbox limits and membership key changes. Review the protocol and key lifecycle before enabling real private communication.
+- [x] Verify temporary invitations, encrypted delivery and explicit comparison across two local Steno processes.
+- [ ] Design persistent device trust, account authentication, mailbox limits and membership key changes. Review the protocol and key lifecycle before enabling real private communication.
 - [ ] Test transcript access, late joins, author ordering, reconnect, revocation and redaction propagation across two Macs.
 - [ ] Review redistribution terms, signing, notarization and upgrade permissions before distribution.

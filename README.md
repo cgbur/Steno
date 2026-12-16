@@ -2,7 +2,7 @@
 
 Steno is a private transcript library for macOS. Start your microphone, mark a decision as it happens, and return to the exact words later. Speech recognition and search run on your Mac. Keep using your usual calling app for audio.
 
-**Local developer preview.** Personal transcription, encrypted history, bookmarks, search, editing and copying work locally. Steno hears the selected microphone only. It does no speaker identification. Shared examples use scripted speech. The pairing demo exchanges that text between two encrypted stores on the same Mac. There are no live invites, calls or hosted accounts. The bundled [read-only MCP helper](docs/agent.md) can give a local agent temporary access to one finished transcript or its bookmarked phrases. It requires explicit approval.
+**Local developer preview.** Personal transcription, encrypted history, bookmarks, search, editing and copying work locally. Steno hears the selected microphone only. It does no speaker identification. The [Nearby pilot](docs/nearby.md) shares a temporary transcript between two app instances. Shared examples and the pairing demo use scripted speech. There are no audio calls or hosted accounts. The bundled [read-only MCP helper](docs/agent.md) can give a local agent temporary access to one finished transcript or its bookmarked phrases. It requires explicit approval.
 
 ## Run on Apple silicon
 
@@ -53,6 +53,22 @@ Redaction removes local text from the live database, previews and search. It can
 
 The standalone development relay and the app’s optional `--check` probe use only fixed status messages. A false probe is normal. The separate encrypted test runs its own short-lived loopback relay. It never reads your private library.
 
+## Try Nearby with two windows
+
+Choose **File → New Nearby Transcript…** or find it in **⇧⌘P**. For a separate build that opens directly into Nearby, run the following.
+
+```sh
+./build.sh --nearby
+open -n target/StenoNearby.app
+```
+
+1. Leave **This Mac only** selected. Click **Create invitation**, **Copy invitation**, then **Open a second window**.
+2. Paste into the second window, choose **Review invitation**, check the address and click **Connect**. Compare all four groups and confirm in both windows within five minutes.
+3. Choose **Send sample phrase** in each window. Open **View transcript**. Click the timestamp beside your phrase to correct or redact it. Wait for the delivery receipt before leaving.
+4. **Share my speech** is optional. Each microphone starts off. **Stop sharing** finishes the current phrase. **Leave** ends the connection for both people. Copy what you need before **Done**. Nearby has no saved history, agent access or reconnect.
+
+For an experimental two-Mac test, the host can select a private network address and share the secret invitation privately. Compare the codes on a trusted call. Use fictional content. Read the [pilot limits and test plan](docs/nearby.md) first. Physical two-Mac testing and independent security review are still pending.
+
 ## Try pairing on one Mac
 
 Open **Shared examples → Pairing demo** or use **⇧⌘P → Open Pairing Demo**. Finish any personal recording first. To launch an isolated build directly into this view, run the following from the repository.
@@ -69,11 +85,11 @@ open target/StenoPair.app --args --pair-demo
 
 ## Two-client local test
 
-Run `./test-pair.sh target/StenoStudio.app` after `./build.sh --studio`. For the default bundle use `./test-pair.sh`. The script passes the two recognized synthetic sentences from the audio check to independent Rust devices. For a faster protocol-only test with fixed strings, run `cargo test --locked -p steno-peer -- --nocapture`.
+Run `./test-pair.sh target/StenoStudio.app` after `./build.sh --studio`. For the default bundle use `./test-pair.sh`. The script passes the two recognized synthetic sentences from the audio check to independent Rust devices and then to two separate Steno processes over Nearby. Run `python3 tests/nearby.py target/StenoNearby.app` for the process check alone with fixed text. For a faster protocol-only test with fixed strings, run `cargo test --locked -p steno-peer -- --nocapture`.
 
-The two clients run on separate threads with independent keys and temporary SQLCipher files. They authenticate pinned keys with [Noise KK](https://noiseprotocol.org/noise.html) via [snow](https://docs.rs/snow/latest/snow/) and exchange encrypted updates and receipts over actual loopback WebSockets. Tests cover rejected keys and altered ciphertext, lost receipts, duplicate delivery, offline edits, restart, ordering, redaction and batch limits. A plaintext scan of frames and files is a regression check, not a security audit.
+The Rust pairing harness runs two clients on separate threads with independent keys and temporary SQLCipher files. They authenticate pinned keys with [Noise KK](https://noiseprotocol.org/noise.html) via [snow](https://docs.rs/snow/latest/snow/) and exchange encrypted updates and receipts over actual loopback WebSockets. Tests cover rejected keys and altered ciphertext, lost receipts, duplicate delivery, offline edits, restart, ordering, redaction and batch limits. A plaintext scan of frames and files is a regression check, not a security audit.
 
-The local harness supplies the trusted public keys directly. The preview exercises the approval flow. It cannot establish trust between separate Macs. Remote invitations, account authentication, remote mailboxes and group membership remain unimplemented. Both devices must be online together. The routed test keeps the same sockets open for concurrent speech, corrections and redactions. It checks revoked access and retries across reconnects. Run `cargo test --locked -p steno-peer --test routed -- --nocapture` for aggregate routing counters. See [interaction decisions and remaining work](docs/interaction.md).
+The local harness supplies the trusted public keys directly. Nearby uses a separate one-time invitation and creates fresh identities on each connection. Internet invitations, accounts, remote mailboxes and group membership remain unimplemented. Both devices must be online together. The routed test keeps the same sockets open for concurrent speech, corrections and redactions. It checks revoked access and retries across reconnects. Run `cargo test --locked -p steno-peer --test routed -- --nocapture` for aggregate routing counters. See [interaction decisions and remaining work](docs/interaction.md).
 
 ## Relay operations
 

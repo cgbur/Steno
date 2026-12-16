@@ -23,8 +23,10 @@ func clock(_ ms: UInt64) -> String {
 @main struct Steno: App {
   @AppStorage("appearance") var appearance = Appearance.auto
   @ViewState private var panel: Panel?
+  private let nearby = CommandLine.arguments.contains("--nearby") || Bundle.main.bundleIdentifier == "local.steno.nearby"
   init() {
     st_reset()
+    if CommandLine.arguments.contains("--test-nearby") { NearbyBridge.check(); exit(0) }
     #if STENO_UI_CHECK
     SessionCheck.run()
     #endif
@@ -64,18 +66,25 @@ func clock(_ ms: UInt64) -> String {
     }
   }
   var body: some Scene {
-    Window("Steno", id: "solo") {
-      SessionView(panel: $panel).preferredColorScheme(appearance.scheme)
+    Window(nearby ? "Steno Nearby" : "Steno", id: "solo") {
+      Group {
+        if nearby { NearbyView() } else { SessionView(panel: $panel) }
+      }.preferredColorScheme(appearance.scheme)
         .onChange(of: appearance, initial: true) { _, choice in NSApp.appearance = choice.native }
     }
-      .defaultSize(width: 1180, height: 780)
+      .defaultSize(width: nearby ? 830 : 1180, height: nearby ? 650 : 780)
       .windowStyle(.hiddenTitleBar)
       .commands {
+        CommandGroup(after: .newItem) {
+          Button("New Nearby Transcript…") { NearbyBridge.newWindow() }
+        }
         CommandGroup(replacing: .appSettings) {
-          Button("Settings…") { panel = .settings }.keyboardShortcut(",")
-          Button("Command Palette…") { panel = .commands }.keyboardShortcut("p", modifiers: [.command, .shift])
-          Button("Content…") { panel = .search }.keyboardShortcut("f")
-          Button("Find Transcript…") { panel = .switcher }.keyboardShortcut("k")
+          if !nearby {
+            Button("Settings…") { panel = .settings }.keyboardShortcut(",")
+            Button("Command Palette…") { panel = .commands }.keyboardShortcut("p", modifiers: [.command, .shift])
+            Button("Content…") { panel = .search }.keyboardShortcut("f")
+            Button("Find Transcript…") { panel = .switcher }.keyboardShortcut("k")
+          }
         }
       }
   }
@@ -138,7 +147,7 @@ struct SessionView: View {
   private var actions: [Action] {
     var available: [Action] = [.settings, .find]
     available += [.switcher, demo ? .solo : .demo]
-    if book.active == nil && !mic.active && !mic.finishing { available.append(.pair) }
+    if book.active == nil && !mic.active && !mic.finishing { available += [.nearby,.pair] }
     if let primaryAction { available.append(primaryAction) }
     if (mic.active || book.active != nil) && !ending { available.append(.stopMic) }
     return available + Appearance.allCases.map(Action.theme)
@@ -158,6 +167,7 @@ struct SessionView: View {
     case .find: panel = .search
     case .demo: select(.library)
     case .pair: if actions.contains(.pair) { panel = .pair }
+    case .nearby: NearbyBridge.newWindow()
     case .solo: select(.solo)
     case .theme(let choice): appearance = choice
     case .showLive, .hideLive, .invite, .startMic, .resumeMic, .pauseMic:

@@ -10,7 +10,7 @@ enum Destination: String, CaseIterable {
 
 enum Action: Hashable {
   case switcher, invite, showLive, hideLive, startMic, pauseMic, resumeMic
-  case settings, find, demo, pair, solo, stopMic, theme(Appearance)
+  case settings, find, demo, pair, nearby, solo, stopMic, theme(Appearance)
 
   var label: String {
     switch self {
@@ -19,6 +19,7 @@ enum Action: Hashable {
     case .find: "Find in timeline"
     case .demo: "Browse shared examples"
     case .pair: "Open Pairing Demo"
+    case .nearby: "New Nearby Transcript…"
     case .solo: "Open My transcripts"
     case .invite: "Start Demo Transcript…"
     case .showLive: "View Live Transcript"
@@ -37,6 +38,7 @@ enum Action: Hashable {
     case .find: "magnifyingglass"
     case .demo: "person.3"
     case .pair: "lock.laptopcomputer"
+    case .nearby: "person.2.wave.2"
     case .solo: "person"
     case .invite: "person.2"
     case .showLive, .hideLive: "text.document"
@@ -57,6 +59,7 @@ enum Action: Hashable {
     case .pauseMic, .stopMic: keywords = "session record microphone dictation"
     case .theme: keywords = "theme color mode"
     case .find: keywords = "search passages"
+    case .nearby: keywords = "invite join share local network LAN"
     case .settings: keywords = "preferences"
     default: keywords = ""
     }
