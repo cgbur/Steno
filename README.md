@@ -26,6 +26,12 @@ For a separate installation alongside an older build, run `./build.sh --people` 
 5. [Connect your agent](docs/agent.md) once. Choose **Copy thread link** while transcribing, or click the chain beside a finished transcript. Review the selection and paste the link with any question. Live links exclude later phrases and expire when the transcript ends. All links expire within 15 minutes. Revoke with **Agent access**. Your agent may send text to the cloud.
 6. Open **Shared examples** to try the fictional flow. Filter past transcripts by participant. **Join** opens the hikers example from the point of entry. **Next phrase** adds scripted speech. Browse elsewhere and **Return** without leaving. **Leave** ends your participation. The examples never turn on your microphone or send data. A private recording already in progress continues independently.
 
+### Try sharing with a late reader
+
+In **Shared examples → Start demo**, open **Audience**. Nora can read the transcript from the beginning without speaking. Select Kit, choose **Add reader → From now on**, then click **Next phrase**. Switch between readers to compare their copies. Remove Kit and advance again. Kit keeps earlier phrases and misses new ones. **Add reader → Entire thread** simulates each contributor approving the earlier history.
+
+Choose **Done → Leave** and reopen **Departure plans → Audience** to review both copies. This exercise runs in memory and disappears on quit. Nearby supports two app instances. Group access is simulated only.
+
 ### Find a conversation by people
 
 Choose **People** during capture or **… → People in Transcript** on a saved entry. Add names with Return or separate them with commas, then Save. These are private labels inside the encrypted database. Adding a name never sends an invitation, identifies a speaker or grants access. Steno excludes labels from transcript copies and MCP responses.

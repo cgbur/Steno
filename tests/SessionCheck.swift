@@ -116,6 +116,7 @@ extension SessionView {
       try! HistoryDB.open(file.path, key, true)
       book.activate()
       PeopleIndex.check()
+      DemoAudience.check()
       await SessionCheck.render("empty")
       await checkPairPreview()
       precondition(book.saveNote("Standalone route map"))
@@ -178,8 +179,35 @@ extension SessionView {
       let shared = room
       precondition(messages.count == 7 && practicing && !readingPractice.contains(room))
       precondition(demoBookmarks.count == 1)
+      precondition(audiences[shared]!.visible(messages, to: .nora).count == 7)
+      precondition(audiences[shared]!.visible(messages, to: .kit).isEmpty)
+      panel = .audience
+      await SessionCheck.render("audience", compact: true)
+      audiences[shared]?.selected = .kit
+      await SessionCheck.render("audience-before", dark: true, compact: true)
+      audiences[shared]?.add(.kit, access: .future, messages: messages)
+      await SessionCheck.render("audience-wait", compact: true)
       advanceExample()
       precondition(messages.count == 8 && messages.last?.author == "Leo")
+      precondition(audiences[shared]!.visible(messages, to: .kit).map(\.id) == [100])
+      await SessionCheck.render("audience-late", dark: true, compact: true)
+      audiences[shared]?.remove(.kit)
+      advanceExample()
+      precondition(audiences[shared]!.visible(messages, to: .kit).map(\.id) == [100])
+      precondition(audiences[shared]!.visible(messages, to: .nora).count == 9)
+      await SessionCheck.render("audience-removed", compact: true)
+      audiences[shared]?.add(.kit, access: .historyWithApproval, messages: messages)
+      precondition(audiences[shared]!.visible(messages, to: .kit).count == 9)
+      for _ in 0..<5 { advanceExample() }
+      precondition(nextExample == nil && messages.count == 14)
+      for (a, b) in zip(messages, messages.dropFirst()) {
+        precondition(a.entry.ms < b.entry.ms && a.entry.unixMS < b.entry.unixMS)
+      }
+      precondition(messages.last?.entry.ms == 172000)
+      advanceExample()
+      precondition(messages.count == 14)
+      await SessionCheck.render("audience-end", compact: true)
+      panel = nil
       await SessionCheck.render("practice")
       showMoment(demoBookmarks[0])
       precondition(highlight == 23 && readingPractice.contains(shared))
@@ -192,6 +220,11 @@ extension SessionView {
       precondition(room == shared && practicing)
       endDemo()
       precondition(current == nil && archives.contains(shared))
+      select(shared)
+      panel = .audience
+      await SessionCheck.render("audience-archive", compact: true)
+      precondition(!practicing && audiences[shared]!.visible(messages, to: .kit).count == 14)
+      panel = nil
       select(.solo)
       precondition(mic.active && book.active == id)
       for row in Moment.fixtures().prefix(13) where row.entry.speech {

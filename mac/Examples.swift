@@ -71,14 +71,13 @@ extension Message {
 }
 
 struct Invite: View {
-  let destination: Destination
   let join: () -> Void
   let cancel: () -> Void
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       Label("Shared transcript · Demo", systemImage: "person.2").font(.title2.bold())
-      Text("Start a practice transcript for " + destination.display + "?").font(.headline)
-      Text("Only people who join can read new speech. This demo sends no invites and leaves your microphone unchanged.")
+      Text("Try a transcript with Maya and Leo?").font(.headline)
+      Text("Open Audience to see what a late reader can read. This demo uses scripted speech. It sends no invites and leaves your microphone unchanged.")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       HStack {
         Spacer()

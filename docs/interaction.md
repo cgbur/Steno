@@ -16,6 +16,12 @@ Click the time to inspect a phrase, change a bookmark, correct or redact your wo
 
 The library includes a fictional live transcript and completed examples. Select one or more faces to show past transcripts with everyone selected. Start demo creates a practice transcript. Join creates local sample content only from the simulated join time. Next phrase advances a finite script. Browsing away preserves participation. Leave exits. The hikers example keeps two simulated participants until the demo menu ends their participation. Locally started practice transcripts close on leave. Only examples you took part in appear in history. This illustrates the flow without network membership or cryptographic access enforcement. Any existing private capture continues separately.
 
+### Reader access in the practice transcript
+
+The Audience panel models a reader separately from a speaker. A reader included from the start can see speech without contributing any audio. Each reader has a set of delivered phrase IDs. Adding a reader from now on includes the next finalized phrase. Removing a reader stops delivery and preserves the phrases already received. Restoring future access leaves gaps intact. Sharing the entire thread requires a separate simulated approval from all contributors and fills those gaps. The panel projects the latest visible speech from the original rows, so a redaction also applies to a former reader’s preview. Leaving the practice transcript makes the previews read-only.
+
+This is a local UI simulation. The real relay, Nearby, personal people labels and MCP link permissions never consult this model. A real group implementation would need authenticated membership changes, key rotation and explicit consent for any transfer of earlier history.
+
 ## Speech
 
 AVFoundation supplies PCM audio. A bounded queue decouples capture from serial CPU inference. Audio is converted to 16 kHz mono. Silero evaluates 32 ms frames with 0.50 onset and 0.35 continuation thresholds. Steno keeps 256 ms of leading context and requires four voiced frames before decoding. Each must contain a sample of magnitude at least 1/32768. This rejects digital silence even if a detector stays high after a split. Real background noise can still trigger recognition. Silence normally ends a phrase after 576 ms. After eight seconds, a 192 ms pause is sufficient. A forced split at about 15 seconds can cut words. Brief or quiet utterances can be missed.

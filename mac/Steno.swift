@@ -59,6 +59,7 @@ func clock(_ ms: UInt64) -> String {
       Moment.check()
       InputList.check()
       PeopleIndex.check()
+      DemoAudience.check()
       Hit.check()
       let examples = Message.examples()
       precondition(!Calendar.current.isDate(examples.first!.date, inSameDayAs: examples.last!.date))
@@ -98,6 +99,7 @@ struct SessionView: View {
   @ViewState private var room: Room = (CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--pair-demo")) ? .library : .solo
   @ViewState private var conversations = Dictionary(uniqueKeysWithValues:
     Room.all.map { ($0, Library.seed($0)) })
+  @ViewState private var audiences: [Room:DemoAudience] = [:]
   @ViewState private var readingPractice = Set<Room>()
   @ViewState private var simulations = Set<Room>()
   // Incoming live metadata is separate from the local participant's readable content.
@@ -267,13 +269,16 @@ struct SessionView: View {
   func joinDemo(_ invited: Room? = nil, preview: Bool = false) {
     guard demo && !practicing else { return }
     let now = Date()
-    let start = now.addingTimeInterval(preview ? -120 : 0)
+    let start = now.addingTimeInterval(preview ? -180 : 0)
     if let invited, live[invited.destination] != invited { return }
     let target = invited ?? current ?? Room(destination: .night, day: nil, simulatedAt: start)
     if conversations[target] == nil {
       conversations[target] = preview && current == nil ? Room.practice(start) : target.simulation(joinedAt: now)
     }
-    if preview && current == nil { demoMarks[target] = [23] }
+    if preview && current == nil {
+      demoMarks[target] = [23]
+      audiences[target] = DemoAudience(conversations[target] ?? [])
+    }
     live[target.destination] = target
     simulations.insert(target)
     panel = nil
@@ -281,28 +286,35 @@ struct SessionView: View {
   }
 
   // A manual step makes it possible to evaluate the compact view without a timer or microphone.
-  private var nextExample: (String, String)? {
-    let script = destination == .group ? [
-      ("Maya", "I’ll bring the paper map in case we lose reception."),
-      ("Leo", "Can we take the lake loop back to the parking lot?"),
-      ("You", "Yes, and I’ll send the route to everyone tonight.")
+  private var nextExample: (String, String, TimeInterval?)? {
+    let script: [(String, String, TimeInterval?)] = destination == .group ? [
+      ("Maya", "I’ll bring the paper map in case we lose reception.", nil),
+      ("Leo", "Can we take the lake loop back to the parking lot?", nil),
+      ("You", "Yes, and I’ll send the route to everyone tonight.", nil)
     ] : [
-      ("Leo", "The tickets are in the app. We can use the same barcode."),
-      ("Maya", "Let’s confirm our return train before we leave."),
-      ("You", "I’ll book the six o’clock train home.")
+      ("Leo", "The tickets are in the app. We can use the same barcode.", 104),
+      ("Maya", "Let’s confirm our return train before we leave.", 116),
+      ("You", "I’ll book the six o’clock train home.", 123),
+      ("Leo", "The station map shows two clocks. Which one are we aiming for?", 139),
+      ("Maya", "The blue one upstairs, next to the bookshop.", 151),
+      ("You", "I’ll send a picture when I get there.", 162),
+      ("Leo", "Great. I’ll meet you both upstairs at seven fifteen.", 172)
     ]
     let step = messages.filter { $0.id >= 100 }.count
     return script.indices.contains(step) ? script[step] : nil
   }
 
   func advanceExample() {
-    guard practicing, let start = room.simulatedAt, let (author, text) = nextExample else { return }
-    let now = Date()
+    guard practicing, let start = room.simulatedAt, let (author, text, offset) = nextExample else { return }
+    // Practice has a fixed three-minute timeline. The incoming example uses the actual join clock.
+    let spokenAt = offset.map { start.addingTimeInterval($0) } ?? Date()
     let entry = Entry(id: max(100, (messages.last?.id ?? 0) + 1),
-                      ms: UInt64(max(0, now.timeIntervalSince(start)) * 1000),
-                      unixMS: UInt64(now.timeIntervalSince1970 * 1000), pending: false,
+                      ms: UInt64(max(0, spokenAt.timeIntervalSince(start)) * 1000),
+                      unixMS: UInt64(spokenAt.timeIntervalSince1970 * 1000), pending: false,
                       text: text, speech: true)
-    conversations[room, default: []].append(Message(entry: entry, author: author))
+    let phrase = Message(entry: entry, author: author)
+    conversations[room, default: []].append(phrase)
+    audiences[room]?.deliver(phrase)
   }
 
   func endDemo() {
@@ -370,6 +382,11 @@ struct SessionView: View {
       }
       if room == .library && current == nil {
         Button("Start demo…") { perform(.invite) }
+      }
+      if audiences[room] != nil {
+        Button { panel = .audience } label: {
+          Label("Audience", systemImage: "person.2")
+        }.help("Preview what each reader can see")
       }
       if demo && room != .library {
         Button { TranscriptCopy.copy(messages) } label: { Image(systemName: "doc.on.doc") }
@@ -510,8 +527,11 @@ struct SessionView: View {
       HStack {
         markButton
         Spacer()
-        Button("Next phrase", action: advanceExample).disabled(nextExample == nil)
-          .help("Add a scripted line to the demo")
+        if nextExample != nil {
+          Button("Next phrase", action: advanceExample).help("Add a scripted line to the demo")
+        } else {
+          Text("End of sample").font(.callout).foregroundStyle(.secondary)
+        }
         Button("Leave", action: endDemo)
       }.padding(.horizontal, 6).padding(.vertical, 10)
     } else {
@@ -567,6 +587,9 @@ struct SessionView: View {
         Group {
           if panel == .pair {
             PairPreview(model: pairDemo) { self.panel = nil }
+          } else if panel == .audience, let binding = Binding($audiences[room]) {
+            AudiencePreview(audience: binding, messages: messages, live: practicing,
+                            canAdvance: nextExample != nil, advance: advanceExample) { self.panel = nil }
           } else if panel == .people, let tagging {
             PeopleEditor(record: tagging, book: book) { self.panel = nil }
           } else if panel == .threadLink, let id = book.active {
@@ -586,7 +609,7 @@ struct SessionView: View {
               self.panel = nil
             } close: { self.panel = nil }
           } else if panel == .invite {
-            Invite(destination: destination, join: { joinDemo() }) { self.panel = nil }
+            Invite(join: { joinDemo(preview: true) }) { self.panel = nil }
           } else {
             CommandPalette(actions: actions, perform: perform)
           }
