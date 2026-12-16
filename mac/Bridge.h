@@ -8,3 +8,7 @@ void st_redact(uint64_t);
 void st_add(const char *, bool, uint64_t);
 char * _Nonnull st_rows(const char *);
 void st_free(char * _Nonnull);
+#include <transcribe.h>
+#include <transcribe/vad.h>
+uint64_t st_begin(uint64_t);
+void st_finish(uint64_t, const char * _Nonnull);

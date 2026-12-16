@@ -1,106 +1,216 @@
 import AVFoundation
-import Speech
 
-// All state transitions happen on the main queue. Ignore late permission
-// callbacks and recognition results from a previous capture.
+// Device start/stop may block. Keep them off both the UI and the serial
+// sample queue. Stop drains already delivered audio before ending the session.
+private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+  private let deviceQueue = DispatchQueue(label: "steno.device", qos: .userInitiated)
+  private let delivery = DispatchQueue(label: "steno.delivery", qos: .userInitiated)
+  private let capacity = DispatchSemaphore(value: 256)
+  private let stateLock = NSLock()
+  private var closing = false
+  private var receivedAudio = false
+  private let worker = DispatchQueue(label: "steno.audio", qos: .userInitiated)
+  private let session = AVCaptureSession()
+  private var pipeline: AudioPipeline?
+  private var decoder: DecoderSession?
+  private var failed = false
+  private var origin: UInt64 = 0
+  private var observers: [NSObjectProtocol] = []
+  weak var owner: Microphone?
+
+  func start() {
+    deviceQueue.async { [self] in
+      do {
+        decoder = try DecoderSession()
+        guard let device = AVCaptureDevice.default(for: .audio) else {
+          throw AudioFailure("No microphone found. Check Sound → Input.")
+        }
+        let input = try AVCaptureDeviceInput(device: device)
+        let output = AVCaptureAudioDataOutput()
+        guard session.canAddInput(input) else { throw AudioFailure("Microphone unavailable.") }
+        session.addInput(input)
+        guard session.canAddOutput(output) else { throw AudioFailure("Audio output unavailable.") }
+        output.setSampleBufferDelegate(self, queue: delivery)
+        session.addOutput(output)
+        for name in [AVCaptureSession.runtimeErrorNotification, AVCaptureSession.didStopRunningNotification] {
+          observers.append(NotificationCenter.default.addObserver(
+            forName: name, object: session, queue: .main
+          ) { [weak self] _ in
+            self?.owner?.stop("Microphone disconnected or interrupted. Check Sound → Input and retry.")
+          })
+        }
+        guard !stateLock.withLock({ closing }) else { return }
+        session.startRunning()
+        guard session.isRunning else { throw AudioFailure("Couldn’t start the microphone.") }
+        DispatchQueue.main.async { self.owner?.started() }
+        deviceQueue.asyncAfter(deadline: .now() + 4) { [weak self] in
+          guard let self, self.stateLock.withLock({ !self.closing && !self.receivedAudio }) else { return }
+          DispatchQueue.main.async { self.owner?.stop("No microphone audio received. Check Sound → Input.") }
+        }
+      } catch {
+        DispatchQueue.main.async { self.owner?.stop(error.localizedDescription) }
+      }
+    }
+  }
+
+  func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
+                     from connection: AVCaptureConnection) {
+    guard capacity.wait(timeout: .now()) == .success else {
+      DispatchQueue.main.async { self.owner?.stop("Audio processing fell behind. Please restart the mic.") }
+      return
+    }
+    stateLock.withLock { receivedAudio = true }
+    let received = st_ms()
+    // Do not hold the device's buffer pool hostage during decoding.
+    do {
+      let buffer = try microphonePCM(sample)
+      worker.async { [self] in
+        defer { capacity.signal() }
+        process(buffer, received)
+      }
+    } catch {
+      capacity.signal()
+      DispatchQueue.main.async { self.owner?.stop(error.localizedDescription) }
+    }
+  }
+
+  private func process(_ buffer: AVAudioPCMBuffer, _ received: UInt64) {
+    guard !failed else { return }
+    do {
+      let format = buffer.format
+      if pipeline == nil, let decoder {
+        let base = received
+        origin = base - min(base, UInt64(1000 * Double(buffer.frameLength) / format.sampleRate))
+        pipeline = try AudioPipeline(format, decoder: decoder, activity: { [weak self] state, ms in
+          DispatchQueue.main.async {
+            guard let self else { return }
+            self.owner?.update(state, self.origin + ms)
+          }
+        }) { [weak self] text, _ in
+          DispatchQueue.main.async { self?.owner?.commit(text) }
+        }
+      }
+      try pipeline?.push(buffer)
+    } catch {
+      failed = true
+      DispatchQueue.main.async { self.owner?.stop(error.localizedDescription) }
+    }
+  }
+
+  func close(_ done: @escaping (String?) -> Void) {
+    stateLock.withLock { closing = true }
+    deviceQueue.async { [self] in
+      observers.forEach { NotificationCenter.default.removeObserver($0) }
+      session.stopRunning()
+      delivery.sync {}
+      worker.async { [self] in
+        do {
+          if !failed { try pipeline?.finish() }
+          DispatchQueue.main.async { done(nil) }
+        } catch {
+          DispatchQueue.main.async { done(error.localizedDescription) }
+        }
+      }
+    }
+  }
+}
+
 final class Microphone: ObservableObject {
   @Published private(set) var active = false
-  @Published private(set) var live = false
-  @Published private(set) var partial = ""
-  @Published var problem = ""
+  @Published private(set) var finishing = false
+  @Published private(set) var status = ""
+  @Published private(set) var problem = ""
+  @Published private(set) var denied = false
   private var token = UUID()
-  private var engine: AVAudioEngine?
-  private var recognition: SFSpeechRecognitionTask?
-  private var offset: UInt64 = 0
+  private var capture: Capture?
+  private var pending: UInt64 = 0
+  private var completion: (() -> Void)?
   var changed: () -> Void = {}
 
   func start() {
-    guard !active else { return }
+    guard !active && !finishing else { return }
     active = true
-    problem = ""
+    clearError()
+    status = "Checking microphone access…"
     let key = token
-    SFSpeechRecognizer.requestAuthorization { permission in
+    AVCaptureDevice.requestAccess(for: .audio) { allowed in
       DispatchQueue.main.async {
         guard self.token == key else { return }
-        guard permission == .authorized else {
-          self.stop("Allow Speech Recognition in Privacy & Security to use the mic.")
+        guard allowed else {
+          self.denied = true
+          self.stop("Allow Steno in Privacy & Security → Microphone, then retry.")
           return
         }
-        AVCaptureDevice.requestAccess(for: .audio) { allowed in
-          DispatchQueue.main.async {
-            guard self.token == key else { return }
-            if allowed {
-              self.capture(key)
-            } else {
-              self.stop("Allow microphone access in Privacy & Security.")
-            }
-          }
-        }
+        self.status = "Starting offline transcription…"
+        let capture = Capture()
+        capture.owner = self
+        self.capture = capture
+        capture.start()
       }
     }
   }
 
-  private func capture(_ key: UUID) {
-    guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
-      recognizer.supportsOnDeviceRecognition, recognizer.isAvailable
-    else {
-      stop(
-        "On-device English (US) recognition unavailable. Check Dictation settings or type below.")
-      return
-    }
-    let audio = AVAudioEngine()
-    let input = audio.inputNode
-    let format = input.outputFormat(forBus: 0)
-    guard format.sampleRate > 0, format.channelCount > 0 else {
-      stop("No microphone available.")
-      return
-    }
-    let request = SFSpeechAudioBufferRecognitionRequest()
-    request.requiresOnDeviceRecognition = true
-    request.shouldReportPartialResults = true
-    request.addsPunctuation = true
-    input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-      request.append(buffer)
-    }
-    engine = audio
-    let origin = st_ms()
-    do { try audio.start() } catch {
-      stop("Couldn’t start the microphone.")
-      return
-    }
-    live = true
-    recognition = recognizer.recognitionTask(with: request) { result, error in
-      DispatchQueue.main.async {
-        guard self.token == key else { return }
-        if let transcript = result?.bestTranscription, !transcript.formattedString.isEmpty {
-          self.partial = transcript.formattedString
-          self.offset = origin + UInt64(max(0, transcript.segments.first?.timestamp ?? 0) * 1000)
-        }
-        if error != nil {
-          self.stop("Recognition stopped. Check local English (US) Dictation and try again.")
-        } else if result?.isFinal == true {
-          self.stop()
-          self.active = true
-          self.capture(self.token)
-        }
-      }
-    }
+  func clearError() {
+    problem = ""
+    denied = false
   }
 
-  func stop(_ message: String = "") {
-    token = UUID()
-    engine?.stop()
-    engine?.inputNode.removeTap(onBus: 0)
-    engine = nil
-    recognition?.cancel()
-    recognition = nil
-    live = false
-    active = false
-    problem = message
-    if !partial.isEmpty {
-      st_add(partial, true, offset)
-      partial = ""
+  fileprivate func started() {
+    if active && pending == 0 { status = Activity.listening.rawValue }
+  }
+
+  func update(_ state: Activity, _ ms: UInt64) {
+    if active { status = state.rawValue }
+    if state == .speech {
+      pending = st_begin(ms)
       changed()
+    } else if state == .listening && pending != 0 {
+      commit("")
     }
   }
+
+  func commit(_ text: String) {
+    guard pending != 0 else { return }
+    st_finish(pending, text)
+    pending = 0
+    changed()
+  }
+
+  func stop(_ message: String = "", then: (() -> Void)? = nil) {
+    if let then { completion = then }
+    if !message.isEmpty { problem = message }
+    guard !finishing else { return }
+    token = UUID()
+    active = false
+    guard let capture else { complete(nil); return }
+    finishing = true
+    status = "Finishing last phrase…"
+    capture.close { self.complete($0) }
+  }
+
+  private func complete(_ error: String?) {
+    if let error { problem = error }
+    commit("")
+    capture?.owner = nil
+    capture = nil
+    finishing = false
+    status = ""
+    let done = completion
+    completion = nil
+    done?()
+  }
+}
+
+func microphonePCM(_ sample: CMSampleBuffer) throws -> AVAudioPCMBuffer {
+  guard let description = sample.formatDescription,
+    let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description),
+    let format = AVAudioFormat(streamDescription: asbd),
+    sample.numSamples > 0,
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sample.numSamples))
+  else { throw AudioFailure("Invalid microphone format. Check Sound → Input.") }
+  buffer.frameLength = buffer.frameCapacity
+  guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, at: 0,
+    frameCount: Int32(sample.numSamples), into: buffer.mutableAudioBufferList) == noErr
+  else { throw AudioFailure("Couldn’t read microphone audio.") }
+  return buffer
 }

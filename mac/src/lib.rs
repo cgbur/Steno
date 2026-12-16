@@ -43,7 +43,7 @@ pub unsafe extern "C" fn st_rows(query: *const c_char) -> *mut c_char {
         .lock()
         .unwrap()
         .search(&CStr::from_ptr(query).to_string_lossy())
-        .map(|e| json!({"id":e.id,"ms":e.ms,"speech":e.kind==Kind::Speech,"text":e.text}))
+        .map(|e| json!({"id":e.id,"ms":e.ms,"unixMS":e.unix_ms,"pending":e.pending,"speech":e.kind==Kind::Speech,"text":e.text}))
         .collect();
     CString::new(json!(rows).to_string()).unwrap().into_raw()
 }
@@ -52,4 +52,18 @@ pub unsafe extern "C" fn st_rows(query: *const c_char) -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn st_free(ptr: *mut c_char) {
     drop(CString::from_raw(ptr))
+}
+
+#[no_mangle]
+pub extern "C" fn st_begin(ms: u64) -> u64 {
+    SESSION.lock().unwrap().begin_phrase(ms).unwrap_or(0)
+}
+/// # Safety
+/// text must be a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn st_finish(id: u64, text: *const c_char) {
+    SESSION
+        .lock()
+        .unwrap()
+        .finish_phrase(id, &CStr::from_ptr(text).to_string_lossy());
 }
