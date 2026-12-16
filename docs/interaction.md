@@ -26,11 +26,11 @@ Speech reserves its place at onset and receives a single final result or disappe
 
 ## Navigation and search
 
-⌘K opens a fuzzy picker for loaded transcripts and shared examples. ⌘F searches content. Tab keeps the query when switching. Escape closes the panel. ⇧⌘P opens app commands. ⇧⌘R starts, pauses or resumes private capture. In the demo library it previews a scripted transcript or returns to the current practice. Slash outside a field opens search. ⌘+ and ⌘− adjust text size and ⌘0 resets it.
+⌘K opens a fuzzy picker for transcripts and shared examples. Once the personal store is open, typed queries also check up to 160 indexed candidates outside the loaded history. ⌘F searches content. Tab keeps the query when switching. Escape closes the panel. ⇧⌘P opens app commands. ⇧⌘R starts, pauses or resumes private capture. In the demo library it previews a scripted transcript or returns to the current practice. Slash outside a field opens search. ⌘+ and ⌘− adjust text size and ⌘0 resets it.
 
-One Filters menu holds scope, type and author. Demo content search scopes to here or all examples, with authors derived from visible messages. Personal content search uses the encrypted store. Examples are explicitly selectable as a separate scope. Newest-first pages contain 50 records. SQLite triggers maintain FTS5 in the same transaction as edits. Swift checks up to 160 indexed matches plus 240 recent records. Old approximate matches can be missed. Search jumps may load intervening pages synchronously. Large archives still need profiling.
+One Filters menu holds scope, type and author. Demo content search scopes to here or all examples, with authors derived from visible messages. Personal content search uses the encrypted store. Bookmarks only narrows the candidate set before ranking so unmarked passages cannot displace older marks. Examples are explicitly selectable as a separate scope. Newest-first pages contain 50 records. SQLite triggers maintain FTS5 in the same transaction as edits. Swift checks up to 160 indexed matches plus 240 recent records. Old approximate matches can be missed. Search jumps may load intervening pages synchronously. Large archives still need profiling.
 
-Search folds case and accents, accepts fragments and ordered noncontiguous characters, and checks word edit distance. Terms of four or five characters allow one edit and longer terms allow two. Each query term must match. Exact fragments rank before approximate matches. Notices, pending rows and removed entries are excluded.
+Search folds case and accents, accepts fragments and ordered noncontiguous characters, and checks word edit distance. Terms of four or five characters allow one edit and longer terms allow two. Each query term must match. Exact fragments rank before approximate matches. When exact results exist, scattered letter matches are suppressed. Notices, pending rows and removed entries are excluded.
 
 ## Local pair experiment
 

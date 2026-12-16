@@ -42,6 +42,7 @@ struct Record: Decodable, Identifiable {
   let removed: Bool
   let preview: String?
   let markCount: Int?
+  let bookmarked: Bool?
   var date: Date { Date(timeIntervalSince1970: Double(unixMS) / 1000) }
   var title: String { text.isEmpty ? "Transcript" : text }
   var message: Message {

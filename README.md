@@ -15,14 +15,14 @@ open target/Steno.app
 
 The first build needs internet access to fetch locked Rust crates, a pinned [Handy transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) checkout and roughly 505 MiB of checksum-verified GGUF weights. The build copies Cohere Transcribe 2.0 Nano Q8_0 and Silero VAD 6.2 F32 into the ad hoc signed bundle. Git ignores the local models/ and target/ directories.
 
-For a separate installation alongside an older build, run `./build.sh --preview` and open `target/StenoPreview.app`. Each bundle identifier has independent preferences, history and key. Use `open target/StenoPreview.app --args --demo --practice` for a scripted transcript with no microphone or network. Omit `--practice` to browse the fictional library.
+For a separate installation alongside an older build, run `./build.sh --studio` and open `target/StenoStudio.app`. Each bundle identifier has independent preferences, history and key. Use `open target/StenoStudio.app --args --demo --practice` for a scripted transcript with no microphone or network. Omit `--practice` to browse the fictional library.
 
 ## Try it
 
 1. Open **My transcripts**. Choose an input beside **Start transcript** or in **Settings** (⌘,). Start or ⇧⌘R requests microphone access. The compact entry shows the start time and finalized word count. Hover for the latest phrase. Open it to read along.
 2. Press **⌘B** to bookmark the current phrase, or the last completed phrase during silence. Click a marked moment to jump to it. The timestamp menu also lets you bookmark, correct or redact a specific phrase.
 3. **Pause** and **Resume** keep one transcript. **Stop** drains the last phrase and closes it. Stop before quitting. Use the ellipsis menu to rename, copy or delete a finished transcript. Notes saved by older builds remain readable in their original library.
-4. **⌘K** opens a transcript by name or participant from the loaded library. **⌘F** searches passages. Tab switches between them. **⇧⌘P** opens commands. Use **⌘+**, **⌘−** and **⌘0** for reading size.
+4. **⌘K** finds transcripts by title, opening words or demo participant. **⌘F** searches passages. Choose **Filters → Bookmarks only** to revisit marked speech in your personal library. Tab switches between them. **⇧⌘P** opens commands. Use **⌘+**, **⌘−** and **⌘0** for reading size.
 5. To work with an agent, copy the MCP helper path in Settings and configure your local client. Choose **… → Copy agent reference** on a finished transcript. Review the scope, then paste the reference into your client. Use **Agent access** to revoke it early. The reference expires after 15 minutes. Your client may send text to the cloud.
 6. Open **Shared examples** to try the fictional flow. Filter past transcripts by participant. **Join** opens the hikers example from the point of entry. **Next phrase** adds scripted speech. Browse elsewhere and **Return** without leaving. **Leave** ends your participation. The examples never turn on your microphone or send data. A private recording already in progress continues independently.
 
@@ -54,7 +54,7 @@ The standalone development relay and the app’s optional `--check` probe use on
 
 ## Two-client local test
 
-Run `./test-pair.sh target/StenoShowcase.app` after `./build.sh --showcase`. For the default bundle use `./test-pair.sh`. The script passes the two recognized synthetic sentences from the audio check to independent Rust devices. For a faster protocol-only test with fixed strings, run `cargo test --locked -p steno-peer -- --nocapture`.
+Run `./test-pair.sh target/StenoStudio.app` after `./build.sh --studio`. For the default bundle use `./test-pair.sh`. The script passes the two recognized synthetic sentences from the audio check to independent Rust devices. For a faster protocol-only test with fixed strings, run `cargo test --locked -p steno-peer -- --nocapture`.
 
 The two clients run on separate threads with independent keys and temporary SQLCipher files. They authenticate pinned keys with [Noise KK](https://noiseprotocol.org/noise.html) via [snow](https://docs.rs/snow/latest/snow/) and exchange encrypted updates and receipts over actual loopback WebSockets. Tests cover rejected keys and altered ciphertext, lost receipts, duplicate delivery, offline edits, restart, ordering, redaction and batch limits. A plaintext scan of frames and files is a regression check, not a security audit.
 

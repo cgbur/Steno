@@ -1,6 +1,9 @@
 
 @MainActor
 enum SessionCheck {
+  static var searchQuery = ""
+  static var bookmarks = false
+  static var visibleHits: [Hit.Key] = []
   static let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
     styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
   struct Root: View {
@@ -199,6 +202,20 @@ extension SessionView {
       precondition(book.marks[id]?.last?.text == "Final correction.")
       book.redact(marked.id, parent: id)
       precondition(book.marks[id]?.count == 1 && book.items.first { $0.id == id }?.markCount == 1)
+      book.rename(id, "Saturday route")
+      SessionCheck.searchQuery = "trail"
+      panel = .search
+      await SessionCheck.render("personal-search", compact: true)
+      precondition(SessionCheck.visibleHits.count >= 2 && SessionCheck.visibleHits.allSatisfy { $0.room == .solo })
+      panel = nil
+      SessionCheck.searchQuery = ""
+      try! await Task.sleep(nanoseconds: 100_000_000)
+      SessionCheck.bookmarks = true
+      panel = .search
+      await SessionCheck.render("personal-bookmarks", dark: true, compact: true)
+      precondition(SessionCheck.visibleHits == [Hit.Key(room: .solo, id: restored.first!.id)])
+      panel = nil
+      SessionCheck.bookmarks = false
       let rows = try! HistoryDB.call("search", text: "Trail").rows!
       let library: [Room: [Message]] = [.solo: rows.map(\.message)]
       for word in ["Off limits", "Carriage C", "bakery"] {

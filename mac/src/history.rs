@@ -154,7 +154,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
             .collect::<Result<Vec<_>>>()?;
         return Ok(json!({"rows":rows}));
     }
-    if op == "search" {
+    if matches!(op, "search" | "titles" | "bookmarks") {
         // Bound the set handed to Swift's fuzzy scorer. Include recent non-prefix
         // matches, even for punctuation and short fragments that FTS can't index.
         let tokens = body
@@ -168,17 +168,46 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         } else {
             tokens.join(" OR ")
         };
+        if op == "titles" {
+            // Look beyond the visible history. Untitled transcripts are
+            // identified by the same first visible line used by the UI.
+            let mut stmt = db.prepare(
+                "WITH matches AS (
+                  SELECT DISTINCT coalesce(r.parent,r.id) AS root
+                  FROM terms JOIN records r ON r.id=terms.rowid
+                  WHERE terms MATCH ? AND r.removed=0 ORDER BY root DESC LIMIT 160
+                ) SELECT id,parent,kind,body,wall,elapsed,removed,
+                    (SELECT substr(body,1,160) FROM records p
+                     WHERE p.parent=s.id AND p.removed=0 ORDER BY p.typed,p.elapsed,p.wall,p.id LIMIT 1)
+                  FROM records s WHERE id IN (SELECT root FROM matches)
+                  AND kind='session' AND closed=1 ORDER BY id DESC")?;
+            let rows = stmt
+                .query_map([query], record)?
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(json!({"rows":rows}));
+        }
         let mut stmt = db.prepare(
             "WITH exact AS (
-            SELECT rowid FROM terms WHERE terms MATCH ? ORDER BY rowid DESC LIMIT 160
+            SELECT rowid FROM terms WHERE terms MATCH ?1
+              AND (?2=0 OR rowid IN (SELECT phrase FROM marks))
+              ORDER BY rowid DESC LIMIT 160
           ), recent AS (
-            SELECT id FROM records WHERE removed=0 AND body<>'' ORDER BY id DESC LIMIT 240
-          ) SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,NULL FROM records
-            WHERE removed=0 AND id IN (SELECT rowid FROM exact UNION SELECT id FROM recent)
+            SELECT id FROM records WHERE removed=0 AND body<>'' AND ?2=0 ORDER BY id DESC LIMIT 240
+          ), marked AS (
+            SELECT phrase FROM marks WHERE ?2=1 ORDER BY phrase DESC LIMIT 240
+          ) SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,
+                (SELECT nullif(substr(s.body,1,120),'') FROM records s WHERE s.id=r.parent),
+                id IN (SELECT phrase FROM marks)
+            FROM records r
+            WHERE removed=0 AND id IN (SELECT rowid FROM exact UNION SELECT id FROM recent UNION SELECT phrase FROM marked)
             ORDER BY id DESC",
         )?;
         let rows = stmt
-            .query_map([query], record)?
+            .query_map(params![query, op == "bookmarks"], |row| {
+                let mut value = record(row)?;
+                value["bookmarked"] = json!(row.get::<_, bool>(8)?);
+                Ok(value)
+            })?
             .collect::<Result<Vec<_>>>()?;
         return Ok(json!({"rows":rows}));
     }
@@ -294,6 +323,41 @@ mod tests {
         );
         drop(db);
         std::fs::remove_file(path).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn older_titles_and_bookmarks_respect_redaction() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir.path().join("history"), &[9; 32], true)?;
+        run(&mut db, &json!({"op":"session","unixMS":10}))?;
+        run(
+            &mut db,
+            &json!({"op":"phrase","id":1,"text":"Orchard path","unixMS":11}),
+        )?;
+        run(&mut db, &json!({"op":"mark","id":2}))?;
+        run(&mut db, &json!({"op":"stop","id":1}))?;
+        db.execute_batch(
+            "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL
+            SELECT n+1 FROM numbers WHERE n<300) INSERT INTO records(kind,body,wall,closed)
+            SELECT 'session','Unrelated',20+n,1 FROM numbers",
+        )?;
+        let titles = json!({"op":"titles","text":"orch"});
+        assert_eq!(run(&mut db, &titles)?["rows"][0]["preview"], "Orchard path");
+        run(
+            &mut db,
+            &json!({"op":"rename","id":1,"text":"November walk"}),
+        )?;
+        let named = run(&mut db, &json!({"op":"titles","text":"Novem"}))?;
+        assert_eq!(named["rows"][0]["id"], 1);
+        let marks = json!({"op":"bookmarks","text":""});
+        let results = run(&mut db, &marks)?;
+        assert_eq!(results["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(results["rows"][0]["preview"], "November walk");
+        assert_eq!(results["rows"][0]["bookmarked"], true);
+        run(&mut db, &json!({"op":"redact","id":2}))?;
+        assert_eq!(run(&mut db, &marks)?["rows"], json!([]));
+        assert_eq!(run(&mut db, &titles)?["rows"], json!([]));
         Ok(())
     }
 
