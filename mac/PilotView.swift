@@ -11,6 +11,16 @@ struct PilotView: View {
   @ViewState private var history: String?
   @FocusState private var finding: Bool
   var body: some View {
+    Group {
+      if let roster = pilot.roster, let room = roster.joined {
+        PilotLive(pilot:pilot,mic:pilot.mic,roster:roster,room:room)
+          .frame(width:720,height:510)
+      } else { lobby }
+    }.interactiveDismissDisabled(pilot.roster != nil)
+      .onDisappear { pilot.stop() }
+  }
+
+  private var lobby: some View {
     VStack(alignment:.leading,spacing:18) {
       HStack {
         Label("Workspace",systemImage:"person.2").font(.title2.weight(.semibold))
@@ -20,9 +30,7 @@ struct PilotView: View {
           .disabled(pilot.mic.active || pilot.mic.finishing)
       }
       if let roster = pilot.roster {
-        if let room = roster.joined {
-          PilotLive(pilot:pilot,mic:pilot.mic,roster:roster,room:room)
-        } else if let history {
+        if let history {
           Button("Back to workspace",systemImage:"chevron.left"){self.history = nil}.buttonStyle(.plain)
           ScrollView { PilotText(pilot:pilot,roster:roster,room:history) }
         } else {
@@ -93,8 +101,6 @@ struct PilotView: View {
       }
       if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout).foregroundStyle(.secondary) }
     }.padding(26).frame(width:660,height:510)
-      .interactiveDismissDisabled(pilot.roster != nil)
-      .onDisappear { pilot.stop() }
       .alert("Verify \(verify?.name ?? "device")",isPresented:Binding(get:{verify != nil},set:{if !$0 {verify = nil}}),
              presenting:verify) { m in
         Button("Codes match") { pilot.verify(m) }
@@ -127,30 +133,56 @@ private struct PilotLive: View {
   let room: PilotRoom
   @ViewState private var expanded = false
   @ViewState private var ready = false
+  @ViewState private var readFrom: UInt64?
+  @ViewState private var readersOpen = false
   var body: some View {
     let names = room.joined.compactMap { roster.member($0)?.name }
     let readers = room.readers.filter { $0 != roster.me }.compactMap { roster.member($0) }
     let ok = readers.count == room.readers.count - 1 && readers.allSatisfy { pilot.vault?.verified($0) == true }
     let rows = Array(pilot.vault?.store.lines.values ?? [:].values).filter { $0.room == room.id }.sorted { $0.date < $1.date }
-    let speech = rows.suffix(8).compactMap { line -> Message? in
+    let origin = rows.first?.date ?? Date()
+    let speech = rows.compactMap { line -> Message? in
       guard let author = roster.member(line.sender)?.name, let id = UInt64(line.id.prefix(16),radix:16) else { return nil }
-      return Message(entry:Entry(id:id, ms:0, unixMS:0, pending:false, text:line.text,speech:true),author:author)
+      return Message(entry:Entry(id:id, ms:UInt64(max(0,line.date.timeIntervalSince(origin)*1000)), unixMS:UInt64(max(0,line.date.timeIntervalSince1970*1000)), pending:false, text:line.text,speech:true),author:author,displayName:author)
     }
-    ThreadInk(names:names,speech:speech,activeVoice:mic.status == Activity.speech.rawValue ? roster.member(roster.me)?.name : nil,compact:expanded)
-    if expanded { ScrollView { PilotText(pilot:pilot,roster:roster,room:room.id) } }
-    Spacer(minLength:0)
-    Text("Readers include " + readers.map(\.name).formatted(.list(type:.and))).foregroundStyle(.secondary)
-    if !ok { Text("Leave and verify each reader before sharing your speech.") }
-    if !mic.problem.isEmpty { Text(mic.problem).foregroundStyle(.red) }
-    HStack {
-      Button(expanded ? "Hide transcript" : "View transcript") { expanded.toggle() }
-      Spacer()
-      if !pilot.awaiting.isEmpty { Text("Sending…").font(.caption) }
-      Button(mic.active ? "Mute" : "Share my speech") {
+    let problem = !mic.problem.isEmpty ? mic.problem : !ok ? "Verify readers before sharing" :
+      !pilot.issue.isEmpty ? pilot.issue : !pilot.awaiting.isEmpty ? "Sending…" :
+      mic.active ? "Sharing my speech" : "Microphone off"
+    LiveStage(title:"Shared transcript",status:problem,people:names,rows:speech,
+      speaking:mic.status == Activity.speech.rawValue ? roster.member(roster.me)?.name : nil,
+      expanded:expanded,toggle:{ readFrom = nil; expanded.toggle() },
+      reveal:{ item in readFrom = item.id; expanded = true }) {
+      StageButton(label:"Readers",icon:"person.2") { readersOpen.toggle() }
+        .popover(isPresented:$readersOpen) {
+          VStack(alignment:.leading,spacing:10) {
+            Text("Can read this transcript").font(.headline)
+            ForEach(readers) { member in Text(member.name) }
+          }.padding()
+        }
+    } trailing: {
+      if mic.active { Image(systemName:"mic.fill").foregroundStyle(.mint) }
+    } controls: {
+      StageButton(label:mic.active ? "Mute" : "Share my speech",icon:mic.active ? "mic.fill" : "mic.slash") {
         if mic.active { mic.stop() } else { ready = true }
-      }.disabled(!ok || mic.finishing).buttonStyle(.borderedProminent)
-      Button("Leave") { mic.stop { pilot.send(["action":"leave","room":room.id]) } }
-        .disabled(mic.finishing)
+      }.disabled(!ok || mic.finishing)
+      StageButton(label:"Leave",icon:"rectangle.portrait.and.arrow.right",destructive:true) {
+        mic.stop { pilot.send(["action":"leave","room":room.id]) }
+      }.disabled(mic.finishing)
+    } reading: {
+      let blocks = Moment.group(speech)
+      ScrollViewReader { reader in
+        ScrollView {
+          TranscriptPage(blocks:blocks,wide:false,highlight:readFrom,allowEdits:false,
+                         edit:{ _ in },redact:{ _ in })
+            .environment(\.readingSize,18)
+            .padding(.trailing,14)
+        }.onAppear {
+          if let id = readFrom ?? speech.last?.id {
+            let anchor = Moment.anchor(for:id,in:blocks)
+            DispatchQueue.main.async { reader.scrollTo(anchor,anchor:.center) }
+          }
+        }
+      }
     }
     .confirmationDialog("Share your speech with " + readers.map(\.name).formatted(.list(type:.and)) + "?",isPresented:$ready,titleVisibility:.visible) {
       Button("Turn on microphone") { pilot.contribute(room) }

@@ -133,3 +133,14 @@ fn reject_unexpected_fields_and_oversize() {
     }
     assert!(w.apply(&digest("A"), &op, 7).is_err());
 }
+
+#[test]
+fn mailbox_cursor_never_selects_a_partition() {
+    let mut w = setup();
+    let id = digest("B");
+    let valid = parse(&json!({"action":"sync","after":digest("last row")}).to_string()).unwrap();
+    assert!(matches!(w.apply(&id, &valid, 5), Ok(Effect::Sync(Some(_)))));
+    let bad = parse(r#"{"action":"sync","after":"arbitrary"}"#).unwrap();
+    assert!(w.apply(&id, &bad, 5).is_err());
+    assert!(parse(r#"{"action":"sync","pk":"another user"}"#).is_err());
+}

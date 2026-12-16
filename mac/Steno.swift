@@ -318,7 +318,8 @@ struct SessionView: View {
   func advanceExample() {
     guard practicing, let start = room.simulatedAt, let (author, text, offset) = nextExample else { return }
     // Practice has a fixed three-minute timeline. The incoming example uses the actual join clock.
-    let spokenAt = offset.map { start.addingTimeInterval($0) } ?? Date()
+    let spokenAt = offset.map { start.addingTimeInterval($0) }
+      ?? max(Date(),messages.last?.date.addingTimeInterval(5) ?? Date())
     let entry = Entry(id: max(100, (messages.last?.id ?? 0) + 1),
                       ms: UInt64(max(0, spokenAt.timeIntervalSince(start)) * 1000),
                       unixMS: UInt64(spokenAt.timeIntervalSince1970 * 1000), pending: false,
@@ -421,7 +422,7 @@ struct SessionView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
         ForEach(live.values.sorted { $0.title < $1.title }, id: \.self) { target in
-          if let start = target.simulatedAt { sharedTile(target, start: start) }
+          sharedTile(target)
         }
         ExampleShelf(archives: archives, library: conversations, audiences: audiences, open: select,
                      review: live[.night] == nil ? reviewGroup : nil)
@@ -453,6 +454,7 @@ struct SessionView: View {
         }
       }
       .onChange(of: jumpToken, initial: true) { _, _ in
+        if highlight == nil && practicing { DispatchQueue.main.async { reader.scrollTo("bottom") } }
         if let highlight {
           let id = Moment.anchor(for: highlight, in: Moment.group(messages))
           DispatchQueue.main.async { reader.scrollTo(id, anchor: .center) }
@@ -542,27 +544,44 @@ struct SessionView: View {
     return (simulations.contains(target) ? ["You"] : []) + ["Maya", "Leo"]
   }
 
-  @ViewBuilder func sharedTile(_ target: Room, start: Date) -> some View {
-    let joined = simulations.contains(target)
-    if practicing {
-      let expanded = readingPractice.contains(target)
-      let speech = messages.filter { $0.entry.speech && !$0.entry.pending }
-      ThreadInk(names: joinedNames(target), speech: speech, activeVoice: nil, compact: expanded)
-      HStack(spacing: 12) {
-        Button {
-          if expanded { readingPractice.remove(target) } else { readingPractice.insert(target) }
-        } label: {
-          Label(expanded ? "Hide transcript" : "View transcript", systemImage: "text.alignleft")
-        }.buttonStyle(.borderless)
-        Spacer()
-        if nextExample != nil {
-          Button("Next phrase", action: advanceExample).help("Add a scripted line to the demo")
-        } else {
-          Text("End of sample").font(.callout).foregroundStyle(.secondary)
+  private var liveScreen: some View {
+    let target = room
+    let expanded = readingPractice.contains(target)
+    let speech = messages.filter { $0.entry.speech && !$0.entry.pending }
+    let names = joinedNames(target)
+    let present = speech.reduce(into:names) { list, item in
+      if !list.contains(item.author) { list.append(item.author) }
+    }
+    return LiveStage(title:target.title,status:"Live transcript · Demo",people:present,rows:speech,
+      expanded:expanded,toggle:{
+        highlight = nil
+        if expanded { readingPractice.remove(target) } else { readingPractice.insert(target) }
+      },reveal:{ item in
+        highlight = item.id
+        jumpToken = UUID()
+        readingPractice.insert(target)
+      }) {
+        StageButton(label:"Library",icon:"chevron.left") { select(.library) }
+        if book.active != nil && mic.active {
+          StageButton(label:"Private mic",icon:"stop.circle.fill",destructive:true,perform:stopTranscript).help("Stop private transcription")
         }
-        Button("Leave", action: endDemo)
-      }.padding(.horizontal, 6).padding(.vertical, 15)
-    } else {
+      } trailing: {
+        if audiences[target] != nil {
+          StageButton(label:"Readers",icon:"person.2",iconOnly:true) { panel = .audience }
+        }
+        StageButton(label:"Copy transcript",icon:"doc.on.doc",iconOnly:true) { TranscriptCopy.copy(messages) }
+      } controls: {
+        if nextExample != nil {
+          DemoTransport(next:advanceExample,step:messages.count).id(target)
+        }
+        StageButton(label:"Leave",icon:"rectangle.portrait.and.arrow.right",destructive:true,perform:endDemo)
+      } reading: {
+        timeline(wide:false).environment(\.readingSize,18 + CGFloat(zoom)*1.5)
+      }
+  }
+
+  @ViewBuilder func sharedTile(_ target: Room) -> some View {
+    let joined = simulations.contains(target)
       HStack {
         OpenThread(title: target.title, names: joinedNames(target), joined: joined) { joinDemo(target) }
         if !joined && target.destination == .group {
@@ -572,7 +591,6 @@ struct SessionView: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Demo controls")
         }
       }.padding(.bottom, 10)
-    }
   }
 
   func detail(wide: Bool) -> some View {
@@ -583,9 +601,6 @@ struct SessionView: View {
         if room == .library {
           shelf
         } else {
-          if practicing, let start = room.simulatedAt {
-            VStack(spacing: 0) { sharedTile(room, start: start) }.padding(.top, 12)
-          }
           timeline(wide: wide)
         }
       } else if book.ready {
@@ -660,16 +675,8 @@ struct SessionView: View {
   }
 
   var body: some View {
-    HStack(spacing: 0) {
-      Sidebar(room: room, mic: mic, openWorkspace: { workspace = true }, directory: managedChoices.isEmpty ? DemoAudience.Reader.allCases : managedChoices, joined: simulations.sorted { $0.title < $1.title },
-              personal: book.items.filter { $0.kind == "session" && $0.id != book.active }, reveal: reveal, hasTranscript: book.active != nil,
-              stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: select, openPeople: openPeople, panel: $panel)
-      Divider()
-      GeometryReader { geometry in
-        detail(wide: geometry.size.width >= 790)
-          .environment(\.readingSize, 15.5 + CGFloat(zoom) * 1.5)
-          .frame(maxWidth: 1160).frame(maxWidth: .infinity)
-      }
+    Group {
+      if practicing { liveScreen } else { libraryScreen }
     }.frame(minWidth: 740, minHeight: 540)
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
       .overlay { overlay }
@@ -742,5 +749,19 @@ struct SessionView: View {
         keyMonitor = nil
         if book.active != nil || mic.active { stopTranscript() }
       }
+  }
+
+  private var libraryScreen: some View {
+    HStack(spacing: 0) {
+      Sidebar(room: room, mic: mic, openWorkspace: { workspace = true }, directory: managedChoices.isEmpty ? DemoAudience.Reader.allCases : managedChoices, joined: simulations.sorted { $0.title < $1.title },
+              personal: book.items.filter { $0.kind == "session" && $0.id != book.active }, reveal: reveal, hasTranscript: book.active != nil,
+              stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: select, openPeople: openPeople, panel: $panel)
+      Divider()
+      GeometryReader { geometry in
+        detail(wide: geometry.size.width >= 790)
+          .environment(\.readingSize, 15.5 + CGFloat(zoom) * 1.5)
+          .frame(maxWidth: 1160).frame(maxWidth: .infinity)
+      }
+    }
   }
 }

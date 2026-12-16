@@ -32,6 +32,10 @@ STENO_GOOGLE_CLIENT='<desktop-client-id>' ./infra/install.sh
 
 The installer creates the function once. If route deployment fails after creation, review the stack events and deploy only the routes with the foundation's ApiId parameter. For subsequent code-only updates use Lambda update-function-code after testing. Changing the Google audience or runtime role requires a separate reviewed configuration update.
 
+## Local rehearsal
+
+Run ./test-ui.sh on an Apple silicon Mac before connecting a workspace. Two Swift clients send their normal commands over pipes to the Rust workspace model. The test exercises invitation checks, verification, consent, encrypted live delivery and three pages of pending mail after a restart. Only the test target can inject a transport. An in-memory mailbox stands in for DynamoDB. The rehearsal does not exercise Google authentication, WebSocket networking or AWS permissions.
+
 ## Two-device check
 
 Launch the pilot from a trusted local path with STENO_PILOT_FILE set to a private JSON file containing the API identifier under api and the desktop OAuth client fields client_id and client_secret under installed. The app reads only this local configuration or a Pilot.json resource. Do not send a personal token, refresh token or owner code with a build. The default disk image contains no workspace configuration.
@@ -46,4 +50,4 @@ The ownership record, single active socket per user, bounded fan-out, 25 read/wr
 
 Delete the steno-pilot-routes stack and wait for deletion. Delete the steno-pilot Lambda function. Finally delete the steno-pilot foundation and wait for deletion. This permanently deletes pending mail, invitations and roster data. Local device copies survive. Revoke the Google OAuth client separately if retiring the workspace.
 
-Before broader use, address token renewal, automatic reconnect and resend, stale presence cleanup, verified device replacement, owner revocation UI, pagination past unverified senders, large-library performance, shared edits and redactions, and audited key management. The local MCP helper has no access to pilot stores.
+Before broader use, address token renewal, automatic reconnect and resend, stale presence cleanup, verified device replacement, owner revocation UI, large-library performance, shared edits and redactions, and audited key management. The local MCP helper has no access to pilot stores.

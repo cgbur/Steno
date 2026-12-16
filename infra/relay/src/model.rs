@@ -34,7 +34,9 @@ struct Room {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
-    Sync {},
+    Sync {
+        after: Option<String>,
+    },
     Invite {
         digest: String,
     },
@@ -69,7 +71,7 @@ pub struct Admission {
 }
 pub enum Effect {
     Notify,
-    Sync,
+    Sync(Option<String>),
     Send(Vec<Packet>),
     Ack(String),
 }
@@ -205,7 +207,9 @@ impl Workspace {
             return Err("forbidden");
         }
         match action {
-            Action::Sync {} => return Ok(Effect::Sync),
+            Action::Sync { after } if after.as_deref().is_none_or(valid_id) => {
+                return Ok(Effect::Sync(after.clone()))
+            }
             Action::Invite { digest } if id == self.owner && valid_id(digest) => {
                 self.invite = Some((digest.clone(), now + 900));
             }

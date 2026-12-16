@@ -13,13 +13,15 @@ enum SessionCheck {
   }
   static func run() {
     try! PilotVault.check()
+    try! PilotCheck().run()
+    st_reset()
     let app = NSApplication.shared
     app.appearance = NSAppearance(named: .aqua)
     window.titlebarAppearsTransparent = true
     window.contentView = NSHostingView(rootView: Root())
     window.center()
     window.orderBack(nil)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 75) { fatalError("UI test timeout") }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 120) { fatalError("UI test timeout") }
     app.run()
     exit(1)
   }
@@ -199,6 +201,13 @@ extension SessionView {
       let key = Data(repeating: 82, count: 32)
       try! HistoryDB.open(file.path, key, true)
       book.activate()
+      #if STENO_RENDER_SAMPLE
+      if ProcessInfo.processInfo.environment["STENO_RENDER_SAMPLE"] == "1" {
+        try! await stageMovie()
+        try! FileManager.default.removeItem(at:file)
+        exit(0)
+      }
+      #endif
       PeopleIndex.check()
       DemoAudience.check()
       await SessionCheck.render("empty")
@@ -232,6 +241,12 @@ extension SessionView {
       precondition(practicing && messages.allSatisfy { $0.entry.ms >= 179000 })
       await SessionCheck.render("joined-ink")
       await SessionCheck.render("joined-ink-dark", dark: true, compact: true)
+      for _ in 0..<3 { advanceExample() }
+      try? await Task.sleep(nanoseconds:2_000_000_000)
+      await SessionCheck.render("flow")
+      readingPractice.insert(incoming)
+      await SessionCheck.render("reading-ink")
+      readingPractice.remove(incoming)
       let visible = messages.count
       select(.library)
       precondition(simulations.contains(incoming))
@@ -474,6 +489,16 @@ extension SessionView {
       await SessionCheck.render("live-scroll")
       precondition(SessionCheck.transcript(in: SessionCheck.window.contentView) != nil)
       stopTranscript()
+      select(.library)
+      joinDemo(preview:true)
+      precondition(practicing && !mic.active && !mic.finishing)
+      await SessionCheck.render("stage-idle")
+      advanceExample()
+      try? await Task.sleep(nanoseconds:2_100_000_000)
+      await SessionCheck.render("stage-demo")
+      readingPractice.insert(room)
+      await SessionCheck.render("stage-reading")
+      endDemo()
       try! FileManager.default.removeItem(at: file)
       print("Mounted UI passed: pending speech → join → leave → return → stop → reopen → search → edit → redact")
       exit(0)

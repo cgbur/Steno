@@ -216,8 +216,9 @@ impl Server {
         }
         Ok(())
     }
-    async fn pickup(&self, id: &str, s: &str) -> Result<()> {
-        // One bounded page. Request another sync after committing and acknowledging it.
+    async fn pickup(&self, id: &str, s: &str, after: Option<String>) -> Result<()> {
+        // Advance past held/unverified envelopes even if their acknowledgements never arrive.
+        // Never accept a partition from the client.
         let page = self
             .db
             .query()
@@ -225,10 +226,15 @@ impl Server {
             .consistent_read(true)
             .key_condition_expression("pk = :p")
             .expression_attribute_values(":p", A::S(id.into()))
+            .set_exclusive_start_key(after.map(|cursor| key(id, &cursor)))
             .limit(5)
             .send()
             .await
             .map_err(|_| "read")?;
+        let next = page
+            .last_evaluated_key()
+            .and_then(|item| item.get("sk"))
+            .and_then(|a| a.as_s().ok());
         let mut rows = Vec::new();
         for x in page.items() {
             let data = x.get("data").and_then(|a| a.as_s().ok()).ok_or("data")?;
@@ -242,11 +248,8 @@ impl Server {
                 self.remove(id, &packet.id).await?
             }
         }
-        self.post(
-            s,
-            json!({"type":"mail","packets":rows,"more":page.last_evaluated_key.is_some()}),
-        )
-        .await
+        self.post(s, json!({"type":"mail","packets":rows,"next":next}))
+            .await
     }
     async fn remove(&self, id: &str, nonce: &str) -> Result<()> {
         self.db
@@ -303,9 +306,11 @@ impl Server {
                                 .await?;
                         }
                     }
-                    Effect::Sync => {
-                        self.post(s, w.view(&id)).await?;
-                        self.pickup(&id, s).await?
+                    Effect::Sync(after) => {
+                        if after.is_none() {
+                            self.post(s, w.view(&id)).await?;
+                        }
+                        self.pickup(&id, s, after).await?
                     }
                     Effect::Ack(n) => self.remove(&id, &n).await?,
                     Effect::Send(p) => {

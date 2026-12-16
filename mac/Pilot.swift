@@ -15,6 +15,11 @@ import SwiftUI
   private var queue: Task<Void,Never>?
   private var pendingInvite: String?
   private var approvedRoom: PilotRoom?
+  #if STENO_UI_CHECK
+  var transport: (([String:Any]) -> Void)?
+  func useFixture(_ storage:PilotVault) {vault = storage}
+  func receiveFixture(_ frame: Data) throws {try accept(frame)}
+  #endif
   private var heartbeat: Task<Void,Never>?
   func stop() {
     generation = UUID()
@@ -85,6 +90,9 @@ import SwiftUI
     }
   }
   func send(_ command: [String:Any]) {
+    #if STENO_UI_CHECK
+    if let transport {transport(command);return}
+    #endif
     guard let socket, let data = try? JSONSerialization.data(withJSONObject:command) else { return }
     let prior = queue
     let attempt = generation
@@ -138,20 +146,32 @@ import SwiftUI
       if let id = raw["id"] as? String {awaiting.remove(id)}
     case "packet","mail":
       let items = raw["packets"] as? [Any] ?? raw["packet"].map { [$0] } ?? []
-      var held = false
+
       for item in items {
         let packet = try decoder.decode(PilotPacket.self, from:JSONSerialization.data(withJSONObject:item))
         guard let peer = roster?.member(packet.sender), vault?.verified(peer) == true else {
-          held = true
           issue = "Verify the sender to receive pending phrases."
           continue
         }
         do {
           try vault?.receive(packet,from:peer)
           send(["action":"ack","id":packet.id])
-        } catch { held = true; issue = "A phrase couldn’t be verified or saved." }
+        } catch { issue = "A phrase couldn’t be verified or saved." }
       }
-      if !held && raw["more"] as? Bool == true { send(["action":"sync"]) }
+      if let next = raw["next"] as? String, !next.isEmpty {
+        // Read past unverified mail. A later verification starts a fresh sync.
+        // Pace batches to stay below the pilot API's small per-second allowance.
+        #if STENO_UI_CHECK
+        send(["action":"sync","after":next])
+        #else
+        let attempt = generation
+        Task { [weak self] in
+          try? await Task.sleep(nanoseconds: 1_100_000_000)
+          guard let self, self.generation == attempt else { return }
+          self.send(["action":"sync","after":next])
+        }
+        #endif
+      }
     default:
       mic.stop()
       issue = "The relay declined a request. Reconnect to check access."
@@ -159,6 +179,10 @@ import SwiftUI
   }
   func contribute(_ room: PilotRoom) {
     guard let roster, room.id == roster.joined?.id, room.readers == roster.joined?.readers else { return }
+    guard room.readers.count >= 2, room.readers.allSatisfy({ id in
+      id == roster.me || roster.member(id).map { vault?.verified($0) == true } == true
+    }) else { issue = "Verify every reader before sharing your speech."; return }
+    issue = ""
     approvedRoom = room
     mic.finalized = { [weak self] text,_ in self?.publish(text) }
     mic.refreshInputs()

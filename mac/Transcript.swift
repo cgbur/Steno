@@ -4,7 +4,13 @@ private struct ReadingSizeKey: EnvironmentKey {
   static let defaultValue: CGFloat = 15.5
 }
 
+private struct LiveNames: EnvironmentKey { static let defaultValue: [String] = [] }
+
 extension EnvironmentValues {
+  var liveNames: [String] {
+    get { self[LiveNames.self] }
+    set { self[LiveNames.self] = newValue }
+  }
   var readingSize: CGFloat {
     get { self[ReadingSizeKey.self] }
     set { self[ReadingSizeKey.self] = newValue }
@@ -135,7 +141,7 @@ struct TranscriptDocument {
   let text = NSMutableAttributedString()
   var offsets: [UInt64: Int] = [:]
 
-  init(rows: [Passage], highlight: UInt64?, size: CGFloat, solo: Bool) {
+  init(rows: [Passage], highlight: UInt64?, size: CGFloat, solo: Bool, liveNames: [String] = []) {
     let style = NSMutableParagraphStyle()
     style.lineSpacing = size * 0.26
     style.paragraphSpacing = 15
@@ -153,7 +159,12 @@ struct TranscriptDocument {
       let note = !row.first.entry.speech
       if row.named && (!solo || note) {
         let label = (solo ? "" : row.first.display) + (note ? (solo ? "Note" : " · Note") : "")
-        append(label + "   ", note ? .controlAccentColor : .labelColor, .systemFont(ofSize: 13, weight: .semibold))
+        if let index = liveNames.firstIndex(of:row.first.author), !note {
+          append(label + "   ", NSColor(inkColors[index % inkColors.count]),
+                 .systemFont(ofSize:14,weight:.semibold))
+        } else {
+          append(label + "   ", note ? .controlAccentColor : .labelColor, .systemFont(ofSize: 13, weight: .semibold))
+        }
       }
       var written = false
       var pending = false
@@ -289,6 +300,7 @@ struct TranscriptPage: View {
   var visibility: (UInt64, Bool) -> Void = { _, _ in }
   var selecting: () -> Void = {}
   @Environment(\.readingSize) private var readingSize
+  @Environment(\.liveNames) private var liveNames
   @ViewState private var positions: [UInt64: CGFloat] = [:]
 
   private func timestamp(_ row: Passage) -> some View {
@@ -316,7 +328,7 @@ struct TranscriptPage: View {
     let rows = Passage.rows(blocks, wide: wide)
     let notes = blocks.flatMap(\.notes)
     HStack(alignment: .top, spacing: 18) {
-      SelectableTranscript(document: TranscriptDocument(rows: rows, highlight: highlight, size: readingSize, solo: solo),
+      SelectableTranscript(document: TranscriptDocument(rows: rows, highlight: highlight, size: readingSize, solo: solo, liveNames:liveNames),
                            positions: $positions, selecting: selecting)
         .frame(maxWidth: .infinity, minHeight: 25)
         .padding(.leading, 72)
