@@ -18,7 +18,7 @@ struct Room: Hashable {
   var name: String { destination.display }
   var label: String {
     if let simulatedAt { return simulatedAt.formatted(date: .abbreviated, time: .standard) }
-    guard let day else { return self == .solo ? "This session" : "Private DM" }
+    guard let day else { return self == .solo ? "Local history" : "Private DM" }
     let date = Calendar.current.date(byAdding: .day, value: -day, to: Library.today)!
     let end = date.formatted(.dateTime.month().day())
     if self == .night {
@@ -158,7 +158,6 @@ struct Sidebar: View {
           item(Room.list(.group)[0])
         }
       }
-      Label("Local only", systemImage: "lock").foregroundStyle(.secondary).font(.caption).padding(10)
     }.padding(.horizontal, 12).padding(.top, 9).frame(width: 216).background(Color(nsColor: .windowBackgroundColor))
   }
 }

@@ -2,11 +2,11 @@
 
 Steno is a native macOS timeline for keeping spoken ideas and typed notes together. Start a solo session, talk, type a link while you speak, then search for the moment you need. English transcription runs on the Mac.
 
-**Current status** — A local development build. The solo timeline works in memory. People, groups, DMs, shared sessions and membership events are fictional examples. There are no accounts, remote participants or message delivery.
+**Local developer preview.** My Notes saves typed notes and transcripts in an encrypted database on this Mac. People, groups, private chats and invitations are fictional examples. Two Macs can use My Notes independently. They cannot exchange messages or join a shared session.
 
 ## Run on Apple silicon
 
-Use installed Cargo and rustc, Apple Command Line Tools (Swift and Clang), Git and CMake. Tested with Rust 1.100.1 and Swift 6.4.4. Quit the bundle you intend to rebuild after saving anything you need elsewhere. Quitting discards the timeline.
+Use installed Cargo and rustc, Apple Command Line Tools (Swift and Clang), Git and CMake. Tested with Rust 1.100.1 and Swift 6.4.4. Build a separate variant if an older build is running. Older memory-only builds lose their contents on quit and have no automatic import path.
 
 ```sh
 ./build.sh
@@ -15,22 +15,15 @@ open target/Steno.app
 
 The first build needs internet access to fetch locked Rust crates, a pinned [Handy transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) checkout and roughly 505 MiB of checksum-verified GGUF weights. The build copies Cohere Transcribe 2.0 Nano Q8_0 and Silero VAD 6.2 F32 into the ad hoc signed bundle. Git ignores the local models/ and target/ directories.
 
-To run a separate demo alongside a live standard app, build the distinct preview bundle when it is closed.
+For a separate installation alongside an older build, run `./build.sh --notes` and open `target/StenoNotes.app`. Each bundle identifier has independent preferences, history and key. Add `--args --demo` to the open command to start in the fictional library.
 
-```sh
-./build.sh --preview
-open -n target/StenoPreview.app --args --demo
-```
+## Try it
 
-## Try the workflow
-
-1. In **Solo session**, type a message and press Return. Start mic requests microphone permission. Wait for Listening, speak, then pause. A placeholder reserves the speech position so you can keep typing.
-2. Stop mic flushes the last phrase. End session waits for completion and leaves the timeline searchable. New session asks before clearing it. An eraser immediately removes your entry.
-3. Select **Night train** to inspect an overnight conversation. Choose a person to see a separate private DM and dated sessions. Switch back to solo to resume your draft. Demo changes last until quit.
-4. Press **⌘K** to switch conversations or **⇧⌘P** for commands. Type to filter, use ↑ and ↓, then Return or Escape. The gear and **⌘,** open the same settings. Auto follows macOS. Dark and Light override it.
-5. Press **⌘F** or **/** outside text entry. Search Here or All conversations, filter by person and speech or text, and press Return to jump to the selected result. Try `tmtbl` or `timxtablx` in Night train. Try `campxng` across all conversations.
-
-If the mic fails, check System Settings → Privacy & Security → Microphone and Sound → Input. Rebuilding an ad hoc signed app may require permission again. Stop listening before switching conversations.
+1. In **My Notes**, type a note and press Return. **Start** requests microphone permission. Wait for Listening, speak a sentence and pause. Keep typing while speech is in progress. One final phrase replaces each placeholder after processing.
+2. **Pause** drains captured audio. **Resume** continues the same transcript. **Stop** finishes decoding and collapses it. Expand to see duration and open Speaker activity to jump by phrase start time, use the ellipsis to rename or delete, or open a paragraph timestamp to redact one phrase. Independent notes survive transcript deletion. Use **Focus** to hide the transcript without stopping capture. Stop before quitting to finish pending speech.
+3. Choose the input beside Start or in Settings (⌘,). System Default follows macOS. A selected device must be present. If it disconnects, reconnect it or explicitly choose another input and retry. Check System Settings → Privacy & Security → Microphone and Sound → Input. Rebuilding an ad hoc signed app can trigger permission prompts.
+4. **⌘K** finds conversations and **⌘F** searches content. Tab switches categories with the same query. Use arrows and Return to jump, Escape to dismiss. **⇧⌘P** opens commands. Slash outside a field opens search. In a composer try `/search`.
+5. Open Night train and search for `tmtbl` or `timxtablx`. Pick a person to see a private demo thread. Try Session History or Start Session, simulate joining, then end the simulation. Nothing is sent or recorded. Switch back to My Notes to continue. Demo changes disappear on quit.
 
 ## Local checks
 
@@ -42,19 +35,14 @@ target/Steno.app/Contents/MacOS/Steno --check
 codesign --verify --deep --strict target/Steno.app
 ```
 
-The bridge check covers ordering-related data access, search, dates, redaction and reset. The Rust suite covers delayed speech, pending rows, tombstones, session end and the loopback protocol. The audio script uses macOS say with Samantha and Eddy (English US) and afconvert. Both voices must be installed. It writes synthetic audio under target/ and replays mono and 48 kHz stereo through Core Media buffer conversion, resampling, voice detection, real decoding and the timeline. It checks silence, two exact sentences, pause splitting, typing during speech and final flush. A separate forced-voice check exercises the continuous-speech cap. Fixture names do not indicate speaker recognition.
+The Rust tests cover SQLCipher, FTS5, wrong keys, redaction, ordering and a loopback status exchange. The app check uses temporary databases and tests history, presentation, search and input selection. To exercise Keychain with a disposable random item, run the executable with `--check-keychain`.
 
-These checks passed locally. The physical microphone, permission prompts, noisy rooms and long-running sessions still need hands-on validation. The synthetic test bypasses the device and permission path.
+The audio script uses installed macOS Samantha and Eddy (English US) voices and afconvert. It writes synthetic fixtures under target/ and checks exact phrases, silence, pause splitting, final flush, format changes and delayed decoding with interleaved typing. Pass a variant path as the first argument to test that bundle. Voice labels identify fixtures. Steno does no speaker recognition. Real permission prompts, physical device changes, noisy rooms and extended live capture need hands-on testing.
 
 ## Privacy and limits
 
-- Microphone audio stays in memory. Steno has no cloud speech fallback, system-audio capture or app-managed transcript history. Appearance persists. Memory is not securely erased. OS snapshots, swap, crash reports and local process inspection remain possible.
-- Rust owns the solo clock, ordering and local redactions. SwiftUI presents the timeline and searches the current in-memory data. Local erasure does not recall anything copied elsewhere.
-- The optional development relay runs with `cargo run --locked -p steno-relay`. The app probes 127.0.0.1:47321 every five seconds using a fixed status message. The probe carries no session content. A false relay status is normal when the service is stopped. Following a demo link can open a browser.
-- The [interaction notes](docs/interaction.md) describe phrase boundaries, layout, keyboard behavior and search limitations.
+Microphone audio is processed in memory. There is no cloud fallback or system-audio capture. Steno stores personal text, timestamps and the search index in `~/Library/Application Support/<bundle identifier>/notes.sqlite3`. Rust checks [SQLCipher](https://www.zetetic.net/sqlcipher/sqlcipher-api/) before using the database. A random 32-byte secret is kept in a [non-syncing Keychain item](https://developer.apple.com/documentation/security/ksecattrsynchronizable). An unavailable key or unreadable database blocks access. Keep the original file and key together. There is no recovery service or automatic expiry.
 
-## Before a two-Mac test
+Redaction removes local text from the live database, previews and search. It cannot recall copies or guarantee forensic erasure. Unlocked processes, backups, OS snapshots, swap and crash reports remain relevant. Opening a link may launch a browser.
 
-Two Macs can independently run solo sessions today. They cannot join the same session or exchange messages. Keep voice on a separate call and use consenting local tests only.
-
-A shared test needs verified identities and device invitations, authenticated encrypted transport, membership-scoped access, independent author ordering, redaction propagation and reconnect tests. Validate that a late joiner cannot recover earlier content and that private DMs stay separate. Review model and library distribution terms, signing, notarization and microphone permission behavior before distributing a build. The loopback probe provides none of these capabilities.
+The development relay understands only two fixed WebSocket status strings on loopback. The app’s `--check` probe can report false normally. No account, authenticated channel, shared content protocol or remote redaction exists. See [interaction decisions and remaining work](docs/interaction.md).

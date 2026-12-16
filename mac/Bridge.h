@@ -12,3 +12,5 @@ void st_free(char * _Nonnull);
 #include <transcribe/vad.h>
 uint64_t st_begin(uint64_t);
 void st_finish(uint64_t, const char * _Nonnull);
+bool st_history_open(const char * _Nonnull, const uint8_t * _Nonnull, bool);
+char * _Nullable st_history(const char * _Nonnull);

@@ -3,12 +3,12 @@ import SwiftUI
 enum Panel { case settings, commands, switcher, search, invite, history }
 
 enum Destination: String, CaseIterable {
-  case solo = "Solo session", night = "Night train", maya = "Maya", leo = "Leo"
+  case solo = "My Notes", night = "Night train", maya = "Maya", leo = "Leo"
   case nora = "Nora", group = "Weekend hikers"
 
   var kind: String {
     switch self {
-    case .solo: "Local chat"
+    case .solo: "Private notes"
     case .night: "Demo chat"
     case .group: "Demo group"
     default: "Demo person"
@@ -43,7 +43,7 @@ enum Destination: String, CaseIterable {
 
 enum Action: Hashable {
   case switcher
-  case settings, find, compose, demo, solo, newSession, stopMic, theme(Appearance)
+  case settings, find, compose, demo, solo, stopMic, theme(Appearance)
 
   var label: String {
     switch self {
@@ -52,9 +52,8 @@ enum Action: Hashable {
     case .find: "Find in timeline"
     case .compose: "Type a message"
     case .demo: "Try Night train demo"
-    case .solo: "Back to solo"
-    case .newSession: "New session…"
-    case .stopMic: "Stop microphone"
+    case .solo: "Open My Notes"
+    case .stopMic: "Stop transcript"
     case .theme(let value): "Appearance · \(value.rawValue)"
     }
   }
@@ -66,7 +65,6 @@ enum Action: Hashable {
     case .compose: "square.and.pencil"
     case .demo: "person.3"
     case .solo: "person"
-    case .newSession: "plus.circle"
     case .stopMic: "stop.circle"
     case .theme(.auto): "circle.lefthalf.filled"
     case .theme(.light): "sun.max"

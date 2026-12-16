@@ -1,25 +1,36 @@
 # Steno interaction decisions
 
-## Conversations and ownership
+## Personal history
 
-The solo session is the only live destination. Recent shows the last two demo destinations. A person opens a private text thread with separate date tabs for spoken sessions. Groups have dated sessions. The overnight tab spans both local dates. Each example is independent of the Rust solo session. Switching preserves the solo draft and entries. Switching is unavailable during capture and finalization.
+My Notes is continuous. A successful Start appends an expanded transcript. Pause drains it, Resume keeps its identity, and Stop collapses it after finalization. The summary uses the first surviving phrase. Rename changes the title. Typed notes have independent lifetimes even when they appear next to live speech. Manual deletion requires confirmation. Redaction leaves a marker and removes the text from previews and indexed search.
 
-Actors in the demo are fictional. The viewer is **You**. Only completed entries by You offer an eraser. A join notice and a redaction marker illustrate how a future shared view might read. They do not implement access control or remote erasure.
+Consecutive speech shares paragraphs with a static elapsed gutter. An optional speaker index lists loaded phrase starts for finished transcripts and demo sessions. It makes no estimate of volume or duration. A speaker change or substantial gap restores the name and wall time. Use the timestamp menu for individual offsets and own-phrase redaction. Dates and wall times follow macOS preferences. Wide views align speech and notes side by side. Compact views stack them. While following live, a scrolled-away recent note offers a jump back to context. Manual scrolling pauses follow. Focus hides notes while keeping the same capture and composer. Its steady mic label exposes detailed status through accessibility and hover. Errors and final drain stay visible. There is no ticking clock.
 
-## Time and reading order
+## Fictional conversations
 
-Every timeline is chronological. Wide session views put speech on the left, elapsed time in the middle and typing on the right. Notices follow the same clock. Narrow windows collapse to one list, as do DMs. System colors, speaker labels and waveform or keyboard symbols distinguish entries without relying on color alone.
-
-Rust records monotonic elapsed milliseconds and wall time for the solo session. Speech uses its detected onset, including when processing completes after a typed message. SwiftUI formats dates and times with local settings. Hover on a timestamp for the full date and seconds.
+The sidebar stays in a fixed order. Selecting a person opens a private demo DM with local clock times and calendar breaks. Shared sessions have separate titles and dates in Session History. Start Session previews a simulated invitation. Joining opens a separate practice timeline and ending returns to the original destination. Only You can redact your own messages. Join and removal notices illustrate intended behavior without enforcing remote membership. A running or paused personal transcript must be stopped before switching destinations.
 
 ## Speech
 
 AVFoundation supplies PCM audio. A bounded queue decouples capture from serial CPU inference. Audio is converted to 16 kHz mono. Silero evaluates 32 ms frames with 0.50 onset and 0.35 continuation thresholds. Steno keeps 256 ms of leading context and requires four voiced frames before decoding. Silence normally ends a phrase after 576 ms. After eight seconds, a 192 ms pause is sufficient. A forced split at about 15 seconds can cut words. Brief or quiet utterances can be missed.
 
-The pending row gets a stable ID at onset. It receives one final transcript or disappears for discarded noise. Stop and End drain delivered audio. Quit discards the session. Steno owns segmentation and uses Handy’s library directly. It does not reproduce the full Handy app or estimate confidence.
+Capture and decoding have separate queues. The input budget is six seconds or 24 MiB. The decoder budget is sixty seconds or 5 MiB. Overload stops capture with an explicit warning. Conversion changes rebuild the resampler while preserving the speech clock. An explicitly selected missing device never authorizes recording from another device.
 
-## Keyboard and search
+Speech reserves its place at onset and receives a single final result or disappears for noise. Steno uses Handy’s library directly with its own capture, segmentation and presentation. It shows no estimated confidence.
 
-Commands and destination lookup have separate shortcuts and input focus. Escape closes the active panel. Slash opens search only outside text entry so it remains usable in URLs. The search pane defaults to the current room. Expanding the scope includes the solo timeline, demo DMs and dated sessions. Selecting a hit opens its original timeline and highlights the moment without filtering out the surrounding context.
+## Navigation and search
 
-Search folds case and accents, accepts fragments and ordered noncontiguous characters, and checks word edit distance. Terms of four or five characters allow one edit and longer terms allow two. Each query term must match. Exact fragments rank before approximate matches. Notices, pending rows and removed entries are excluded. Results are computed in memory on the UI thread and have not been benchmarked on large archives.
+⌘K and ⌘F open Conversations and Content inside one panel. Tab changes category and keeps the query. Escape closes the panel. ⇧⌘P opens app commands. Slash outside a field opens content search. At the start of an eligible draft, /start, /history and /search offer contextual actions. Escape keeps the literal draft. Embedded slashes remain ordinary text.
+
+Demo content search scopes to here or all examples, with person and media filters. My Notes searches only the encrypted store. Newest-first pages contain 50 records. SQLite triggers maintain FTS5 in the same transaction as edits. Swift checks up to 160 indexed matches plus 240 recent records. Old approximate matches can be missed. Search jumps may load intervening pages synchronously. Large archives still need profiling.
+
+Search folds case and accents, accepts fragments and ordered noncontiguous characters, and checks word edit distance. Terms of four or five characters allow one edit and longer terms allow two. Each query term must match. Exact fragments rank before approximate matches. Notices, pending rows and removed entries are excluded.
+
+## Remaining work
+
+- [ ] Test real microphone authorization, hot disconnects, long sessions, noise, sleep and recovery. Exercise VoiceOver, keyboard focus and scroll preservation under load.
+- [ ] Plan recovery and migration for local keys and databases. Preview retention effects before offering any purge. Keep manual deletion as the default and never delete automatically today.
+- [ ] Keep personal storage independent of accounts and relay addresses. Design configurable endpoints and replaceable authentication behind a common interface. Scope identity, sessions, device trust and credentials per server. Reject cross-endpoint credential forwarding, including redirects.
+- [ ] Replace the loopback status experiment with authenticated encrypted transport, verified device invitations, end-to-end content protection and membership key changes.
+- [ ] Test separate DM and group access, late joins, author ordering, reconnect, revocation and redaction propagation across two Macs.
+- [ ] Review redistribution terms, signing, notarization and upgrade permissions before distribution.

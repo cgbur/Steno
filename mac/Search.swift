@@ -100,9 +100,13 @@ struct SearchPane: View {
   let select: (Room) -> Void
   let library: [Room: [Message]]
   let canSwitch: Bool
+  let notes: Notebook
+  let reveal: (Record) -> Void
   let jump: (Hit) -> Void
   let close: () -> Void
   @ViewState private var query = ""
+  @ViewState private var records: [Record] = []
+  @ViewState private var searchError = false
   @ViewState private var all = false
   @ViewState private var media = Media.any
   @ViewState private var person = "Everyone"
@@ -148,10 +152,25 @@ struct SearchPane: View {
     }
   }
 
+  func choose(_ hit: Hit) {
+    if room == .solo {
+      if let record = records.first(where: { $0.id == hit.message.id }) { reveal(record) }
+    } else { jump(hit) }
+  }
+
+  func lookup() {
+    guard room == .solo, panel == .search, notes.ready else { return }
+    do {
+      records = try HistoryDB.call("search", text: query).rows ?? []
+      searchError = false
+    } catch { records = []; searchError = true }
+  }
+
   var body: some View {
     let switching = panel == .switcher
     let rooms = all && canSwitch ? [room] + library.keys.filter { $0 != room }.sorted { $0.name + $0.label < $1.name + $1.label } : [room]
-    let hits = switching ? [] : Hit.find(query, rooms: rooms, library: library, person: person, media: media)
+    let hits = switching ? [] : Hit.find(query, rooms: room == .solo ? [.solo] : rooms,
+      library: room == .solo ? [.solo: records.map(\.message)] : library, person: person, media: media)
     let items = destinations
     let count = max(1, switching ? items.count : hits.count)
     return VStack(alignment: .leading, spacing: 12) {
@@ -165,7 +184,7 @@ struct SearchPane: View {
             if switching && canSwitch && items.indices.contains(index) {
               select(Room.list(items[index])[0])
               close()
-            } else if hits.indices.contains(index) { jump(hits[index]) }
+            } else if hits.indices.contains(index) { choose(hits[index]) }
           }
         Button(action: close) { Image(systemName: "xmark.circle.fill") }
           .buttonStyle(.plain).help("Close (Esc)")
@@ -182,14 +201,18 @@ struct SearchPane: View {
       if switching {
         conversations(items)
       } else {
+      if room != .solo {
       Picker("Scope", selection: $all) {
         Text("Here").tag(false)
         Text("All conversations").tag(true)
       }.labelsHidden().pickerStyle(.segmented).disabled(!canSwitch)
+      } else { Text(searchError ? "History search unavailable" : "My Notes · Local results").foregroundStyle(.secondary) }
       HStack {
+        if room != .solo {
         Picker("People", selection: $person) {
           ForEach(["Everyone", "You", "Maya", "Leo", "Nora"], id: \.self) { Text($0) }
         }.labelsHidden().frame(width: 115)
+        }
         Picker("Type", selection: $media) {
           ForEach(Media.allCases, id: \.self) { Text($0.rawValue) }
         }.labelsHidden().pickerStyle(.segmented)
@@ -201,12 +224,12 @@ struct SearchPane: View {
           LazyVStack(spacing: 6) {
             if hits.isEmpty { Text("No matches. Try fewer letters or widen the scope.").padding() }
             ForEach(Array(hits.enumerated()), id: \.element.id) { i, hit in
-              Button { jump(hit) } label: {
+              Button { choose(hit) } label: {
                 VStack(alignment: .leading, spacing: 6) {
                   HStack {
                     Text(hit.room.name + " · " + hit.room.label).fontWeight(.medium)
                     Spacer()
-                    if hit.room.isDM {
+                    if hit.room.isDM || hit.room == .solo {
                       Text(hit.message.date, format: .dateTime.month().day().hour().minute())
                     } else { Text(clock(hit.message.entry.ms)).monospacedDigit() }
                   }.font(.caption).foregroundStyle(.secondary)
@@ -229,9 +252,10 @@ struct SearchPane: View {
       }
       }
     }.padding(18).frame(width: 550, height: 470)
-      .onChange(of: panel) { _, _ in index = 0; focused = true }
-      .onChange(of: query) { _, _ in index = 0 }
-      .onAppear { DispatchQueue.main.async { focused = true } }
+      .onChange(of: panel) { _, _ in index = 0; focused = true; lookup() }
+      .onChange(of: query) { _, _ in index = 0; lookup() }
+      .onChange(of: notes.revision) { _, _ in lookup() }
+      .onAppear { lookup(); DispatchQueue.main.async { focused = true } }
       .onChange(of: all) { _, _ in focused = true }
       .onChange(of: person) { _, _ in focused = true }
       .onChange(of: media) { _, _ in focused = true }

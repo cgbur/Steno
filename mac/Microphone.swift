@@ -174,7 +174,9 @@ final class Microphone: ObservableObject {
   private var capture: Capture?
   private var pending: [UInt64: UInt64] = [:]
   private var decoding: Set<UInt64> = []
-  var finalized: (String, UInt64) -> Void = { _, _ in }
+  var didBegin: () -> Void = {}
+  var didFinish: () -> Void = {}
+  var finalized: ((String, UInt64) -> Void)?
   private var completion: (() -> Void)?
   var changed: () -> Void = {}
 
@@ -213,6 +215,7 @@ final class Microphone: ObservableObject {
   }
 
   fileprivate func started() {
+    if active { didBegin() }
     if active && pending.isEmpty { status = Activity.listening.rawValue }
   }
 
@@ -239,8 +242,10 @@ final class Microphone: ObservableObject {
   func commit(_ text: String, _ ms: UInt64) {
     guard let id = pending.removeValue(forKey: ms) else { return }
     decoding.remove(ms)
-    st_finish(id, text)
-    if !text.isEmpty { finalized(text, ms) }
+    if let finalized {
+      st_finish(id, "")
+      if !text.isEmpty { finalized(text, ms) }
+    } else { st_finish(id, text) }
     updateStatus()
     changed()
   }
@@ -266,6 +271,7 @@ final class Microphone: ObservableObject {
     refreshInputs()
     finishing = false
     status = ""
+    didFinish()
     let done = completion
     completion = nil
     done?()

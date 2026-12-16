@@ -105,6 +105,7 @@ struct DirectRow: View {
         HStack(spacing: 8) {
           Text(message.display).fontWeight(.semibold)
           Text(message.date, style: .time).foregroundStyle(.secondary)
+            .help(message.date.formatted(date: .long, time: .standard))
           if message.canRedact {
             Button(action: redact) { Image(systemName: "eraser") }
               .buttonStyle(.plain).foregroundStyle(.secondary).help("Redact message")

@@ -28,6 +28,8 @@ struct Preferences: View {
       Label("Settings", systemImage: "gearshape").font(.title2.bold())
       Divider()
       InputPicker(mic: mic)
+      Text("Speech is transcribed on this Mac. My Notes uses an encrypted local database and keeps entries until you delete them. Audio is never saved. Demo conversations are temporary.")
+        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       Divider()
       Picker("Appearance", selection: $appearance) {
         ForEach(Appearance.allCases, id: \.self) { choice in
@@ -87,7 +89,7 @@ struct MessageRow: View {
   let message: Message
   let wide: Bool
   let highlighted: Bool
-  let redact: () -> Void
+  let redact: (() -> Void)?
   private var row: Entry { message.entry }
   private var notice: Bool { message.fixture == .join || message.fixture == .removed }
   private var color: Color {
@@ -109,7 +111,7 @@ struct MessageRow: View {
         Text(message.date, format: .dateTime.month().day().hour().minute())
           .help(message.date.formatted(date: .long, time: .standard))
           .foregroundStyle(.secondary)
-        if message.canRedact {
+        if message.canRedact, let redact {
           Button(action: redact) { Image(systemName: "eraser") }
             .buttonStyle(.plain).foregroundStyle(.secondary).help("Redact message")
         }

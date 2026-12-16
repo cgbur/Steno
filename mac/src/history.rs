@@ -1,0 +1,282 @@
+//! Local notes only. No account, device identity, relay, or demo state.
+use rusqlite::{ffi, params, Connection, OpenFlags, Result};
+use serde_json::{json, Value};
+use std::ffi::{c_char, CStr, CString};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::Mutex;
+
+const SCHEMA: &str = "
+BEGIN IMMEDIATE;
+CREATE TABLE records (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ parent INTEGER REFERENCES records(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL CHECK(kind IN ('note','session','phrase')),
+ body TEXT NOT NULL, wall INTEGER NOT NULL, elapsed INTEGER NOT NULL DEFAULT 0,
+ removed INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0,
+ CHECK((kind='phrase')=(parent IS NOT NULL))
+);
+CREATE INDEX children ON records(parent,id);
+CREATE VIRTUAL TABLE terms USING fts5(body,tokenize='unicode61 remove_diacritics 2');
+INSERT INTO terms(terms,rank) VALUES('secure-delete',1);
+CREATE TRIGGER added AFTER INSERT ON records WHEN new.body<>'' BEGIN
+ INSERT INTO terms(rowid,body) VALUES(new.id,new.body);
+END;
+CREATE TRIGGER revised AFTER UPDATE OF body,removed ON records BEGIN
+ DELETE FROM terms WHERE rowid=old.id;
+ INSERT INTO terms(rowid,body) SELECT new.id,new.body WHERE new.removed=0 AND new.body<>'';
+END;
+CREATE TRIGGER erased AFTER DELETE ON records BEGIN
+ DELETE FROM terms WHERE rowid=old.id;
+END;
+PRAGMA user_version=1;
+PRAGMA application_id=1398031695;
+COMMIT;";
+
+fn invalid() -> rusqlite::Error {
+    rusqlite::Error::InvalidQuery
+}
+
+fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
+    if create {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|_| invalid())?;
+    }
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    // Pass bytes directly, never format secrets into SQL, logs or argv.
+    if unsafe { ffi::sqlite3_key(db.handle(), key.as_ptr().cast(), 32) } != ffi::SQLITE_OK {
+        return Err(invalid());
+    }
+    let version: String = db.query_row("PRAGMA cipher_version", [], |r| r.get(0))?;
+    if version.is_empty() {
+        return Err(invalid());
+    }
+    db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
+    if create {
+        db.execute_batch(SCHEMA)?;
+    }
+    // Validate before any write on reopen, including files truncated to zero.
+    for (pragma, expected) in [
+        ("PRAGMA application_id", 1398031695),
+        ("PRAGMA user_version", 1),
+    ] {
+        if db.query_row(pragma, [], |r| r.get::<_, i64>(0))? != expected {
+            return Err(invalid());
+        }
+    }
+    db.query_row("SELECT count(*) FROM records WHERE id=0", [], |_| Ok(()))?;
+    db.query_row("SELECT count(*) FROM terms WHERE rowid=0", [], |_| Ok(()))?;
+    Ok(db)
+}
+
+fn record(row: &rusqlite::Row<'_>) -> Result<Value> {
+    Ok(
+        json!({"id":row.get::<_,i64>(0)?, "parent":row.get::<_,Option<i64>>(1)?,
+        "kind":row.get::<_,String>(2)?, "text":row.get::<_,String>(3)?,
+        "unixMS":row.get::<_,i64>(4)?, "ms":row.get::<_,i64>(5)?,
+        "removed":row.get::<_,bool>(6)?, "preview":row.get::<_,Option<String>>(7)?}),
+    )
+}
+
+fn run(db: &mut Connection, q: &Value) -> Result<Value> {
+    let op = q["op"].as_str().ok_or_else(invalid)?;
+    let id = q["id"].as_i64().unwrap_or(0);
+    let before = q["before"].as_i64().unwrap_or(i64::MAX);
+    let body = q["text"].as_str().unwrap_or("").trim();
+    let wall = q["unixMS"].as_i64().unwrap_or_default();
+    let elapsed = q["ms"].as_i64().unwrap_or_default();
+    if op == "page" {
+        let mut stmt = db.prepare("SELECT id,parent,kind,body,wall,elapsed,removed,
+          CASE WHEN kind='session' THEN
+            (SELECT substr(body,1,160) FROM records p WHERE p.parent=r.id AND removed=0 ORDER BY p.id LIMIT 1)
+          END FROM records r WHERE parent IS ? AND id<? ORDER BY id DESC LIMIT 51")?;
+        let rows = stmt
+            .query_map(params![(id > 0).then_some(id), before], record)?
+            .collect::<Result<Vec<_>>>()?;
+        return Ok(json!({"rows":rows}));
+    }
+    if op == "search" {
+        // Bound the set handed to Swift's fuzzy scorer. Include recent non-prefix
+        // matches, even for punctuation and short fragments that FTS can't index.
+        let tokens = body
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .take(8)
+            .map(|s| format!("\"{}\"*", s.chars().take(64).collect::<String>()))
+            .collect::<Vec<_>>();
+        let query = if tokens.is_empty() {
+            "\"\"".to_owned()
+        } else {
+            tokens.join(" OR ")
+        };
+        let mut stmt = db.prepare(
+            "WITH exact AS (
+            SELECT rowid FROM terms WHERE terms MATCH ? ORDER BY rowid DESC LIMIT 160
+          ), recent AS (
+            SELECT id FROM records WHERE removed=0 AND body<>'' ORDER BY id DESC LIMIT 240
+          ) SELECT id,parent,kind,body,wall,elapsed,removed,NULL FROM records
+            WHERE removed=0 AND id IN (SELECT rowid FROM exact UNION SELECT id FROM recent)
+            ORDER BY id DESC",
+        )?;
+        let rows = stmt
+            .query_map([query], record)?
+            .collect::<Result<Vec<_>>>()?;
+        return Ok(json!({"rows":rows}));
+    }
+
+    let tx = db.transaction()?;
+    let changed = match op {
+        "note" | "session" if wall>0 && (op=="session" || !body.is_empty()) =>
+            tx.execute("INSERT INTO records(kind,body,wall) VALUES(?,?,?)",params![op,body,wall])?,
+        "phrase" if !body.is_empty() && wall>0 =>
+            tx.execute("INSERT INTO records(parent,kind,body,wall,elapsed)
+               SELECT id,'phrase',?,?,? FROM records WHERE id=? AND kind='session' AND closed=0",
+               params![body,wall,elapsed,id])?,
+        "stop" => tx.execute("UPDATE records SET closed=1,elapsed=max(elapsed,?) WHERE id=? AND kind='session' AND closed=0",params![elapsed,id])?,
+        "rename" => tx.execute("UPDATE records SET body=? WHERE id=? AND kind='session'",params![body,id])?,
+        "redact" => tx.execute("UPDATE records SET body='',removed=1 WHERE id=? AND kind<>'session' AND removed=0",[id])?,
+        "delete" => tx.execute("DELETE FROM records WHERE id=? AND parent IS NULL",[id])?,
+        _ => return Err(invalid())
+    };
+    if changed != 1 {
+        return Err(invalid());
+    }
+    let new_id = tx.last_insert_rowid();
+    tx.commit()?;
+    Ok(json!({"id":new_id}))
+}
+
+static STORE: Mutex<Option<Connection>> = Mutex::new(None);
+
+/// # Safety
+/// path must be NUL terminated and key must point to exactly 32 readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn st_history_open(
+    path: *const c_char,
+    key: *const u8,
+    create: bool,
+) -> bool {
+    let Ok(mut slot) = STORE.lock() else {
+        return false;
+    };
+    *slot = None;
+    if key.is_null() || path.is_null() {
+        return false;
+    }
+    let Ok(path) = CStr::from_ptr(path).to_str() else {
+        return false;
+    };
+    *slot = open(Path::new(path), &*key.cast::<[u8; 32]>(), create).ok();
+    slot.is_some()
+}
+
+/// # Safety
+/// input is borrowed UTF-8 JSON. Free a non-null result once with st_free.
+#[no_mangle]
+pub unsafe extern "C" fn st_history(input: *const c_char) -> *mut c_char {
+    let result = (|| {
+        let q: Value = serde_json::from_slice(CStr::from_ptr(input).to_bytes()).ok()?;
+        let mut slot = STORE.lock().ok()?;
+        let value = run(slot.as_mut()?, &q).ok()?;
+        CString::new(value.to_string()).ok()
+    })();
+    result.map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn encrypted_reopen_index_and_erasure() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "steno-{}-{}.sqlite3",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let key = [37; 32];
+        let mut db = open(&path, &key, true)?;
+        let secret = "OrchardSyntheticSecret";
+        run(&mut db, &json!({"op":"session","unixMS":101}))?;
+        for text in [secret, "Second preview"] {
+            run(
+                &mut db,
+                &json!({"op":"phrase","id":1,"unixMS":201,"ms":100,"text":text}),
+            )?;
+        }
+        run(
+            &mut db,
+            &json!({"op":"rename","id":1,"text":"Demo meeting"}),
+        )?;
+        run(&mut db, &json!({"op":"stop","id":1,"ms":125}))?;
+        assert!(run(
+            &mut db,
+            &json!({"op":"phrase","id":1,"unixMS":250,"text":"late"})
+        )
+        .is_err());
+        drop(db);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.starts_with(b"SQLite format 3"));
+        assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        assert!(open(&path, &[45; 32], false).is_err());
+        assert!(open(&path, &key, true).is_err());
+        assert_eq!(bytes, std::fs::read(&path).unwrap());
+        let mut db = open(&path, &key, false)?;
+        let page = json!({"op":"page"});
+        assert_eq!(run(&mut db, &page)?["rows"][0]["preview"], secret);
+        assert_eq!(run(&mut db, &page)?["rows"][0]["text"], "Demo meeting");
+        let count = |db: &Connection| {
+            db.query_row(
+                "SELECT count(*) FROM terms WHERE terms MATCH 'Orchard*'",
+                [],
+                |r| r.get::<_, i32>(0),
+            )
+        };
+        assert_eq!(count(&db)?, 1);
+        run(&mut db, &json!({"op":"redact","id":2}))?;
+        assert_eq!(count(&db)?, 0);
+        assert_eq!(run(&mut db, &page)?["rows"][0]["preview"], "Second preview");
+        assert!(!run(&mut db, &json!({"op":"search","text":"orchard"}))?
+            .to_string()
+            .contains(secret));
+        for n in 0..260 {
+            run(
+                &mut db,
+                &json!({"op":"note","text":"fixture","unixMS":300+n}),
+            )?;
+        }
+        assert_eq!(run(&mut db, &page)?["rows"].as_array().unwrap().len(), 51);
+        assert_eq!(
+            run(&mut db, &json!({"op":"page","before":4}))?["rows"][0]["id"],
+            1
+        );
+        assert!(
+            run(&mut db, &json!({"op":"search","text":"second"}))?["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == 3)
+        );
+        run(&mut db, &json!({"op":"delete","id":1}))?;
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM terms WHERE terms MATCH 'second'",
+                [],
+                |r| r.get::<_, i32>(0)
+            )?,
+            0
+        );
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+        Ok(())
+    }
+}
