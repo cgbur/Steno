@@ -82,6 +82,14 @@ fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
         tx.commit()?;
     }
     db.prepare("SELECT typed FROM records LIMIT 0")?;
+    // Additive side table. Earlier clients can still read the original schema.
+    // A mark never holds a second copy of the text.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS marks(
+          phrase INTEGER PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE);
+         CREATE TRIGGER IF NOT EXISTS clear_mark AFTER UPDATE OF removed ON records
+         WHEN new.removed=1 BEGIN DELETE FROM marks WHERE phrase=new.id; END;",
+    )?;
     Ok(db)
 }
 
@@ -101,13 +109,30 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
     let body = q["text"].as_str().unwrap_or("").trim();
     let wall = q["unixMS"].as_i64().unwrap_or_default();
     let elapsed = q["ms"].as_i64().unwrap_or_default();
+    if op == "marks" && id > 0 {
+        let mut stmt = db.prepare(
+            "SELECT id,parent,kind,body,wall,elapsed,removed,NULL FROM records
+             JOIN marks ON marks.phrase=records.id
+             WHERE parent=? AND removed=0 AND typed=0 ORDER BY elapsed,wall,id",
+        )?;
+        let rows = stmt.query_map([id], record)?.collect::<Result<Vec<_>>>()?;
+        return Ok(json!({"rows":rows}));
+    }
     if op == "page" {
         let mut stmt = db.prepare("SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,
           CASE WHEN kind='session' THEN
             (SELECT substr(body,1,160) FROM records p WHERE p.parent=r.id AND removed=0 ORDER BY p.typed,p.elapsed,p.wall,p.id LIMIT 1)
+          END, CASE WHEN kind='session' THEN
+            (SELECT COUNT(*) FROM marks JOIN records p ON p.id=marks.phrase WHERE p.parent=r.id)
           END FROM records r WHERE parent IS ? AND id<? ORDER BY id DESC LIMIT 51")?;
         let rows = stmt
-            .query_map(params![(id > 0).then_some(id), before], record)?
+            .query_map(params![(id > 0).then_some(id), before], |row| {
+                let mut value = record(row)?;
+                if let Some(count) = row.get::<_, Option<i64>>(8)? {
+                    value["markCount"] = json!(count);
+                }
+                Ok(value)
+            })?
             .collect::<Result<Vec<_>>>()?;
         return Ok(json!({"rows":rows}));
     }
@@ -148,6 +173,9 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
             tx.execute("INSERT INTO records(parent,kind,body,wall,elapsed,typed)
                SELECT id,'phrase',?,?,?,? FROM records WHERE id=? AND kind='session' AND closed=0",
                params![body,wall,elapsed,op=="note",id])?,
+        "mark" => tx.execute("INSERT INTO marks(phrase)
+             SELECT id FROM records WHERE id=? AND kind='phrase' AND typed=0 AND removed=0",[id])?,
+        "unmark" => tx.execute("DELETE FROM marks WHERE phrase=?",[id])?,
         "edit" if !body.is_empty() => tx.execute(
             "UPDATE records SET body=? WHERE id=? AND kind<>'session' AND removed=0",params![body,id])?,
         "stop" => tx.execute("UPDATE records SET closed=1,elapsed=max(elapsed,?) WHERE id=? AND kind='session' AND closed=0",params![elapsed,id])?,
@@ -204,6 +232,52 @@ pub unsafe extern "C" fn st_history(input: *const c_char) -> *mut c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn marks_follow_corrections_and_disappear_on_redaction_or_delete() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("steno-marks-{}.sqlite3", std::process::id()));
+        let key = [47; 32];
+        let mut db = open(&path, &key, true)?;
+        run(&mut db, &json!({"op":"session","unixMS":100}))?;
+        run(
+            &mut db,
+            &json!({"op":"note","id":1,"text":"link","unixMS":110}),
+        )?;
+        for word in ["one", "two"] {
+            run(
+                &mut db,
+                &json!({"op":"phrase","id":1,"text":word,"unixMS":120}),
+            )?;
+        }
+        for id in [1, 2, 7] {
+            assert!(run(&mut db, &json!({"op":"mark","id":id})).is_err());
+        }
+        for id in [3, 4] {
+            run(&mut db, &json!({"op":"mark","id":id}))?;
+        }
+        run(&mut db, &json!({"op":"unmark","id":4}))?;
+        run(&mut db, &json!({"op":"mark","id":4}))?;
+        drop(db);
+        let mut db = open(&path, &key, false)?;
+        assert_eq!(
+            run(&mut db, &json!({"op":"page"}))?["rows"][0]["markCount"],
+            2
+        );
+        run(&mut db, &json!({"op":"edit","id":3,"text":"changed"}))?;
+        let marks = json!({"op":"marks","id":1});
+        assert_eq!(run(&mut db, &marks)?["rows"][0]["text"], "changed");
+        run(&mut db, &json!({"op":"redact","id":3}))?;
+        assert!(run(&mut db, &json!({"op":"mark","id":3})).is_err());
+        assert_eq!(run(&mut db, &marks)?["rows"].as_array().unwrap().len(), 1);
+        run(&mut db, &json!({"op":"delete","id":1}))?;
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM marks", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+        Ok(())
+    }
+
     #[test]
     fn transcript_note_and_corrections() -> Result<()> {
         let path = std::env::temp_dir().join(format!("steno-edits-{}.sqlite3", std::process::id()));

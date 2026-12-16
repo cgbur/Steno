@@ -21,14 +21,14 @@ enum Appearance: String, CaseIterable {
 struct Preferences: View {
   @ObservedObject var mic: Microphone
   @AppStorage("appearance") var appearance = Appearance.auto
-  @Environment(\.dismiss) private var dismiss
+  let dismiss: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
       Label("Settings", systemImage: "gearshape").font(.title2.bold())
       Divider()
       InputPicker(mic: mic)
-      Text("Speech is transcribed on this Mac. My Notes uses an encrypted local database and keeps entries until you delete them. Audio is never saved. Demo conversations are temporary.")
+      Text("Speech is transcribed on this Mac. Your transcripts are encrypted on this Mac until you delete them. Steno saves no audio. Shared examples are temporary.")
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       Divider()
       Picker("Appearance", selection: $appearance) {
@@ -63,7 +63,6 @@ struct Message: Identifiable {
         unixMS: UInt64(start.timeIntervalSince1970 + Double(second)) * 1000,
         pending: false, text: text, speech: speech), author: name, fixture: fixture)
     }
-    if destination.isPerson { return Room.direct(destination, now: now) }
     if destination == .solo { return [] }
     if destination == .group {
       return [
@@ -77,7 +76,7 @@ struct Message: Identifiable {
       item(2, "Maya", true, "Let’s take the first train and meet by the ticket office."),
       item(6, "Leo", false, "Here’s the timetable. https://example.com/trains", .timetable),
       item(18, "You", false, "I’ll bring the tickets."),
-      item(37, "Nora", false, "Joined the session · Earlier messages are hidden from Nora", .join),
+      item(37, "Nora", false, "Joined the transcript", .join),
       item(41, "Nora", true, "What time should I be there?"),
       item(47, "Leo", false, "Message redacted", .removed),
       item(53, "Maya", true, "Seven fifteen. I’ll see you both there!")
@@ -86,6 +85,7 @@ struct Message: Identifiable {
 }
 
 struct MessageRow: View {
+  @Environment(\.readingSize) private var readingSize
   let message: Message
   let wide: Bool
   let highlighted: Bool
@@ -124,7 +124,7 @@ struct MessageRow: View {
       } else if message.fixture == .timetable {
         Text("Here’s the timetable. [example.com/trains](https://example.com/trains)").font(.body)
       } else {
-        Text(verbatim: row.text).font(.system(size: 15)).lineSpacing(2)
+        Text(verbatim: row.text).font(.system(size: readingSize)).lineSpacing(2)
           .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       }
     }.padding(12).frame(maxWidth: .infinity, alignment: .leading)

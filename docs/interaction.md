@@ -1,20 +1,24 @@
 # Steno interaction decisions
 
+## Product direction
+
+Start, mark, find and reuse a passage. Steno works alongside an existing call. It has no inbox or unread queue. Audio calls and messaging are outside this preview. If voice is added later, joining audio must leave transcription consent independent. A future agent integration should require an explicit grant, respect participation windows and redactions on each read, and make any off-device transfer visible. Anyone absent from a conversation would need a deliberately shared recap.
+
 ## Personal history
 
-My Notes is continuous. A successful Start appends a compact transcript. The static illustration carries no timing or volume information. Typed notes stay visible while new speech stays folded away. Pause drains it, Resume keeps its identity, and Stop collapses it after finalization. The summary uses the first surviving phrase. Rename changes the title. Typed notes submitted in My Notes during capture or pause belong to the open transcript. Outside it, notes are independent. A schema upgrade keeps all historical standalone notes independent because their original intent cannot be inferred. During final drain new submissions are disabled. Edits preserve identity and time. Removed entries cannot be edited. Manual deletion requires confirmation. Redaction leaves a marker and removes the text from previews and indexed search.
+Start appends a transcript after the microphone starts successfully. Pause drains the current phrase. Resume continues the same entry. Stop closes it. The live entry stays compact until opened. Its artwork changes gently with detected speech, respects Reduce Motion and gains detail as finalized phrases accumulate. The count uses finalized speech only. Hover shows a short excerpt. No running timer is shown. Existing standalone notes and typed entries remain accessible.
 
-View transcript expands the same entry. Consecutive phrases share a native selectable text view. A quiet ellipsis marks pending speech. The elapsed gutter sits outside the selection. Click a timestamp for wall times, correction and redaction. Wide views place typed notes beside speech. Compact views interleave them. Manual scrolling pauses follow and a separate footer returns to the latest phrase. Only the small mic symbol in the composer responds to voice activity. There is no ticking clock.
+⌘B toggles a bookmark on the latest pending onset or the last saved phrase. A discarded pending onset loses its bookmark. Saved bookmarks reference phrase IDs in the encrypted database. They follow corrections. Redaction clears a bookmark and deleting the transcript cascades to it. Selecting a marked moment opens the transcript at the matching passage.
 
-Copy Transcript reads all pages for that transcript, including typed notes, in capture order. The clipboard receives plaintext only on request. Removed entries, unfinished speech and join notices are omitted. Copies already made cannot be recalled.
+Click the time to inspect a phrase, change a bookmark, correct or redact your words. Consecutive phrases share a selectable native text view. Manual scrolling pauses follow. Copy Transcript reads all pages in capture order, including earlier typed notes. Removed entries, unfinished speech and join notices are omitted. The clipboard receives plaintext on request.
 
-## Fictional conversations
+## Shared examples
 
-The sidebar stays in a fixed order. Selecting a person or group opens its own demo thread with local clock times and calendar breaks. Shared sessions have separate titles and dates in Session History. Start Session previews a simulated invitation. Joining opens a separate practice timeline and ending returns to the original destination. Only You can redact your own messages. Join and removal notices illustrate intended behavior without enforcing remote membership. Changing rooms keeps capture pinned to My Notes. The sidebar shows its state and offers Stop from another room. Drafts and edits retain their original destination.
+The library includes a fictional live transcript and completed examples. Faces filter past transcripts. Start demo creates a practice transcript. Join creates local sample content only from the simulated join time. Next phrase advances a finite script. Browsing away preserves participation. Leave exits. The hikers example keeps two simulated participants until the demo menu ends their participation. Locally started practice transcripts close on leave. Only examples you took part in appear in history. This illustrates the flow without network membership or cryptographic access enforcement. Any existing private capture continues separately.
 
 ## Speech
 
-AVFoundation supplies PCM audio. A bounded queue decouples capture from serial CPU inference. Audio is converted to 16 kHz mono. Silero evaluates 32 ms frames with 0.50 onset and 0.35 continuation thresholds. Steno keeps 256 ms of leading context and requires four voiced frames before decoding. Silence normally ends a phrase after 576 ms. After eight seconds, a 192 ms pause is sufficient. A forced split at about 15 seconds can cut words. Brief or quiet utterances can be missed.
+AVFoundation supplies PCM audio. A bounded queue decouples capture from serial CPU inference. Audio is converted to 16 kHz mono. Silero evaluates 32 ms frames with 0.50 onset and 0.35 continuation thresholds. Steno keeps 256 ms of leading context and requires four voiced frames before decoding. Each must contain a sample of magnitude at least 1/32768. This rejects digital silence even if a detector stays high after a split. Real background noise can still trigger recognition. Silence normally ends a phrase after 576 ms. After eight seconds, a 192 ms pause is sufficient. A forced split at about 15 seconds can cut words. Brief or quiet utterances can be missed.
 
 Capture and decoding have separate queues. The input budget is six seconds or 24 MiB. The decoder budget is sixty seconds or 5 MiB. Overload stops capture with an explicit warning. Conversion changes rebuild the resampler while preserving the speech clock. An explicitly selected missing device never authorizes recording from another device.
 
@@ -22,9 +26,9 @@ Speech reserves its place at onset and receives a single final result or disappe
 
 ## Navigation and search
 
-⌘K and ⌘F open Conversations and Content inside one panel. Tab changes category and keeps the query. Escape closes the panel. ⇧⌘P opens app commands. ⇧⌘R starts, pauses or resumes transcription in My Notes. In a demo conversation it previews an invitation. Slash outside a field opens content search. At the start of an eligible draft, /start, /history and /search offer contextual actions. Escape keeps the literal draft. Embedded slashes remain ordinary text.
+⌘K opens a fuzzy picker for loaded transcripts and shared examples. ⌘F searches content. Tab keeps the query when switching. Escape closes the panel. ⇧⌘P opens app commands. ⇧⌘R starts, pauses or resumes private capture. In the demo library it previews a scripted transcript or returns to the current practice. Slash outside a field opens search. ⌘+ and ⌘− adjust text size and ⌘0 resets it.
 
-One Filters menu holds scope, type and author. Demo content search scopes to here or all examples, with authors derived from visible messages. Demo conversations include private demo threads, groups and session history. My Notes searches only the encrypted store. Newest-first pages contain 50 records. SQLite triggers maintain FTS5 in the same transaction as edits. Swift checks up to 160 indexed matches plus 240 recent records. Old approximate matches can be missed. Search jumps may load intervening pages synchronously. Large archives still need profiling.
+One Filters menu holds scope, type and author. Demo content search scopes to here or all examples, with authors derived from visible messages. Personal content search uses the encrypted store. Examples are explicitly selectable as a separate scope. Newest-first pages contain 50 records. SQLite triggers maintain FTS5 in the same transaction as edits. Swift checks up to 160 indexed matches plus 240 recent records. Old approximate matches can be missed. Search jumps may load intervening pages synchronously. Large archives still need profiling.
 
 Search folds case and accents, accepts fragments and ordered noncontiguous characters, and checks word edit distance. Terms of four or five characters allow one edit and longer terms allow two. Each query term must match. Exact fragments rank before approximate matches. Notices, pending rows and removed entries are excluded.
 
@@ -43,5 +47,5 @@ Each client queues the latest version of each local entry in SQLCipher. One sync
 - [ ] Keep personal storage independent of accounts and relay addresses. Design configurable endpoints and replaceable authentication behind a common interface. Scope identity, sessions, device trust and credentials per server. Reject cross-endpoint credential forwarding, including redirects.
 - [x] Exercise encrypted two-client delivery on loopback with independent identity keys, encrypted stores and authenticated updates.
 - [ ] Design human-verifiable device invitations, app pairing, protected network transport, account authentication, mailbox limits and membership key changes. Review the protocol and key lifecycle before enabling real private communication.
-- [ ] Test separate DM and group access, late joins, author ordering, reconnect, revocation and redaction propagation across two Macs.
+- [ ] Test transcript access, late joins, author ordering, reconnect, revocation and redaction propagation across two Macs.
 - [ ] Review redistribution terms, signing, notarization and upgrade permissions before distribution.

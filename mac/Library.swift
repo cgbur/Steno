@@ -5,19 +5,20 @@ struct Room: Hashable {
   let day: Int?
   var simulatedAt: Date? = nil
   static let solo = Room(destination: .solo, day: nil)
+  static let library = Room(destination: .night, day: nil)
   static let night = Room(destination: .night, day: 0)
 
   static func list(_ target: Destination) -> [Room] {
-    if target == .solo { return [.solo] }
+    if target == .solo { return [] }
     let sessions = [0, 4].map { Room(destination: target, day: $0) }
-    return [Room(destination: target, day: nil)] + sessions
+    return sessions
   }
 
   static let all = Destination.allCases.flatMap(list)
-  var name: String { destination.display }
+  var name: String { self == .library ? "Shared transcripts" : destination.display }
   var label: String {
     if let simulatedAt { return simulatedAt.formatted(date: .abbreviated, time: .standard) }
-    guard let day else { return self == .solo ? "Local history" : isDM ? "Private DM" : "Group chat" }
+    guard let day else { return self == .solo ? "Local history" : "Examples" }
     let date = Calendar.current.date(byAdding: .day, value: -day, to: Library.today)!
     let end = date.formatted(.dateTime.month().day())
     if day == 0 && !destination.isPerson {
@@ -28,7 +29,7 @@ struct Room: Hashable {
   }
 
   var title: String {
-    if simulatedAt != nil { return "Practice session" }
+    if simulatedAt != nil { return destination == .group ? "Trailhead plans" : "Departure plans" }
     if day == nil { return label }
     switch destination {
     case .night: return day == 0 ? "Station meetup" : "Route planning"
@@ -45,7 +46,7 @@ enum Library {
   static let today = Calendar.current.startOfDay(for: Date())
 
   static func seed(_ room: Room) -> [Message] {
-    guard let day = room.day else { return Room.direct(room.destination) }
+    guard let day = room.day else { return [] }
     let date = Calendar.current.date(byAdding: .day, value: -day, to: today)!
     if room.destination == .night && day == 0 { return Message.examples(now: date) }
     let lines: [(String, Bool, String)]
@@ -94,6 +95,9 @@ enum Library {
 struct Sidebar: View {
   let room: Room
   @ObservedObject var mic: Microphone
+  let joined: [Room]
+  let personal: [Record]
+  let reveal: (Record) -> Void
   let hasTranscript: Bool
   let stop: () -> Void
   let storageFailed: Bool
@@ -117,25 +121,20 @@ struct Sidebar: View {
   }
 
   func item(_ target: Room) -> some View {
-    let selected = room.destination == target.destination
+    let selected = target == room
     return Button { select(target) } label: {
       HStack(spacing: 10) {
-        if target.destination.isPerson { Avatar(name: target.destination.rawValue) }
-        else {
-          Image(systemName: target.destination.symbol).frame(width: 32, height: 32)
-            .foregroundStyle(selected ? Color.accentColor : .secondary)
-        }
-        VStack(alignment: .leading, spacing: 2) {
-          Text(target.name).fontWeight(selected ? .semibold : .medium)
+        Image(systemName: target == .solo ? "note.text" : target == .library ? "person.2" : "waveform")
+          .frame(width: 20).foregroundStyle(selected ? Color.accentColor : .secondary)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(target == .solo ? "My transcripts" : target == .library ? "Shared examples" : target.title)
+            .fontWeight(selected ? .semibold : .medium).lineLimit(1)
           if target == .solo && (hasTranscript || mic.active || mic.finishing || !mic.problem.isEmpty || storageFailed) {
             let error = !mic.problem.isEmpty || storageFailed
             let status = error ? "Check capture" : mic.finishing ? "Finishing" : mic.active ? (hasTranscript ? "Mic on" : "Starting") : "Paused"
             Label(status, systemImage: error ? "exclamationmark.triangle" : mic.active ? "mic.fill" : "mic.slash")
               .font(.caption.weight(.medium)).foregroundStyle(error ? Color.orange : mic.active ? Color.red : Color.secondary)
-              .help(error ? "Open My Notes for details" : mic.status)
-          }
-          if target.destination.isPerson {
-            Text(target.destination.handle).font(.caption).foregroundStyle(.secondary)
+              .help(error ? "Open My transcripts for details" : mic.status)
           }
         }
         Spacer()
@@ -153,27 +152,38 @@ struct Sidebar: View {
         Button { panel = .settings } label: { Image(systemName: "gearshape") }
           .buttonStyle(.plain).help("Settings (⌘,)").accessibilityLabel("Settings")
       }.padding(10)
-      shortcut("Content", "⌘F", "magnifyingglass", .search)
-      shortcut("Conversations", "⌘K", "arrow.left.arrow.right", .switcher)
+      shortcut("Search", "⌘F", "magnifyingglass", .search)
+      shortcut("Quick open", "⌘K", "text.document", .switcher)
       shortcut("Commands", "⇧⌘P", "command", .commands)
       Divider().padding(.vertical, 8)
       HStack(spacing: 4) {
         item(.solo)
         if room != .solo && (mic.active || hasTranscript) {
           Button(action: stop) { Image(systemName: "stop.circle").font(.title3) }
-            .buttonStyle(.plain).disabled(mic.finishing).help("Stop My Notes transcript")
-            .accessibilityLabel("Stop My Notes transcript")
+            .buttonStyle(.plain).disabled(mic.finishing).help("Stop private transcript")
+            .accessibilityLabel("Stop private transcript")
         }
       }
       ScrollView {
-        VStack(alignment: .leading, spacing: 2) {
-          heading("People · Demo")
-          ForEach([Destination.maya, .leo, .nora], id: \.self) { item(Room.list($0)[0]) }
-          heading("Groups · Demo")
-          item(Room.list(.night)[0])
-          item(Room.list(.group)[0])
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach(personal.prefix(8)) { record in
+            Button { reveal(record) } label: {
+              VStack(alignment: .leading, spacing: 3) {
+                Text(record.text.isEmpty ? record.preview ?? record.title : record.title).lineLimit(1)
+                Text(record.date, format: .dateTime.month().day().hour().minute())
+                  .foregroundStyle(.secondary).font(.caption)
+              }.padding(.vertical, 6).padding(.horizontal, 9)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+          }
         }
       }
-    }.padding(.horizontal, 12).padding(.top, 9).frame(width: 216).background(Color(nsColor: .windowBackgroundColor))
+      Divider().padding(.vertical, 6)
+      if !joined.isEmpty {
+        heading("Joined · Demo")
+        ForEach(joined, id: \.self) { item($0) }
+      }
+      item(.library)
+    }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 216).background(Color(nsColor: .windowBackgroundColor))
   }
 }

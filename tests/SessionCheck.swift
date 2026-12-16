@@ -27,10 +27,10 @@ enum SessionCheck {
     return nil
   }
 
-  static func shortcut() -> NSEvent {
+  static func shortcut(_ symbol: String = "R") -> NSEvent {
     let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-      context: nil, characters: "R", charactersIgnoringModifiers: "R", isARepeat: false, keyCode: 15)!
+      context: nil, characters: symbol, charactersIgnoringModifiers: symbol, isARepeat: false, keyCode: 15)!
     return event
   }
 
@@ -61,64 +61,84 @@ extension SessionView {
       let key = Data(repeating: 82, count: 32)
       try! HistoryDB.open(file.path, key, true)
       book.activate()
+      await SessionCheck.render("empty")
       precondition(book.saveNote("Standalone route map"))
       precondition(primaryAction == .startMic && actions.contains(.startMic))
       precondition(Action.startMic.matches("start session") && Action.invite.matches("start"))
+      panel = .settings
+      await SessionCheck.render("settings")
       panel = .commands
       await SessionCheck.render("commands")
       perform(.startMic)
       precondition(panel == nil && mic.active)
       let id = book.active!
+      precondition(!book.canMark)
       let start = st_ms()
       mic.update(.speech, start)
       mic.update(.processing, start)
-      draftBinding.wrappedValue = "Trail marker"
-      send()
-      draftBinding.wrappedValue = "Unsent solo"
-      let dm = Room.list(.maya)[0]
-      select(dm)
-      precondition(draft.isEmpty && mic.active && book.active == id)
-      draftBinding.wrappedValue = "Window seat only"
-      send()
-      let sent = messages.last!
-      save(Correction(room: room, message: sent, parent: nil), "Window seat confirmed")
-      precondition(messages.last!.entry.text == "Window seat confirmed")
-      draftBinding.wrappedValue = "Unsent DM"
+      precondition(book.saveNote("Trail marker"))
+      select(.library)
+      precondition(mic.active && book.active == id)
       mic.commit("Take the riverside trail.", start)
-      await SessionCheck.render("dm")
-      await SessionCheck.render("dm-dark", dark: true, compact: true)
-      select(Room.list(.night)[0])
-      precondition(draft.isEmpty && mic.active)
-      draftBinding.wrappedValue = "Group only"
-      send()
-      precondition(messages.last!.entry.text == "Group only")
-      await SessionCheck.render("group", dark: true)
-      await SessionCheck.render("group-light", compact: true)
+      await SessionCheck.render("library")
+      await SessionCheck.render("library-dark", dark: true, compact: true)
+      let incoming = live[.group]!
+      precondition(conversations[incoming] == nil)
+      joinDemo(incoming)
+      precondition(practicing && messages.allSatisfy { $0.entry.ms >= 179000 })
+      let visible = messages.count
+      select(.library)
+      precondition(simulations.contains(incoming))
+      joinDemo(incoming)
+      precondition(messages.count == visible)
+      endDemo()
+      precondition(live[.group] == incoming && !simulations.contains(incoming))
+      precondition(conversations[incoming]?.count == visible)
+      finishDemo(incoming)
+      precondition(live[.group] == nil && archives.contains(incoming))
+      joinDemo(incoming)
+      precondition(room == .library)
       panel = .search
       await SessionCheck.render("search")
+      panel = .switcher
+      await SessionCheck.render("switcher")
       panel = nil
       select(.night)
       await SessionCheck.render("group-transcript", dark: true)
+      select(.library)
       precondition(primaryAction == .invite && actions.contains(.invite))
       precondition(handleCaptureKey(SessionCheck.shortcut()))
       precondition(panel == .invite && mic.active && !handleCaptureKey(SessionCheck.shortcut()))
       joinDemo(preview: true)
-      precondition(messages.count == 7)
+      let shared = room
+      precondition(messages.count == 7 && practicing && !readingPractice.contains(room))
+      precondition(demoBookmarks.count == 1)
+      advanceExample()
+      precondition(messages.count == 8 && messages.last?.author == "Leo")
       await SessionCheck.render("practice")
-      precondition(practicing && !readingPractice.contains(room))
-      readingPractice.insert(room)
+      showMoment(demoBookmarks[0])
+      precondition(highlight == 23 && readingPractice.contains(shared))
       await SessionCheck.render("practice-open")
+      perform(.hideLive)
+      precondition(!readingPractice.contains(room))
+      select(.library)
+      precondition(primaryAction == .showLive && !archives.contains(shared))
+      perform(.showLive)
+      precondition(room == shared && practicing)
       endDemo()
-      select(dm)
-      precondition(draft == "Unsent DM" && !messages.contains { $0.entry.text == "Group only" })
+      precondition(current == nil && archives.contains(shared))
       select(.solo)
-      precondition(draft == "Unsent solo" && mic.active && book.active == id)
+      precondition(mic.active && book.active == id)
       for row in Moment.fixtures().prefix(13) where row.entry.speech {
         let onset = start + 3000 + row.entry.ms
         mic.update(.speech, onset)
         mic.commit(row.entry.text, onset)
       }
+      book.markCurrent()
+      precondition(book.currentMarked && book.marks[id]?.count == 1)
       mic.update(.speech, start + 58000)
+      book.markCurrent()
+      precondition(book.currentMarked && book.waitingMarks.contains(start + 58000))
       precondition(!book.expanded.contains(id))
       await SessionCheck.render("notebook")
       precondition(SessionCheck.transcript(in: SessionCheck.window.contentView) == nil)
@@ -134,10 +154,19 @@ extension SessionView {
       precondition(copied.contains("\n") && copied.contains("past the old mill"))
       await SessionCheck.render("selection")
       mic.commit("Last sentence.", start + 58000)
+      precondition(book.waitingMarks.isEmpty && book.marks[id]?.last?.text == "Last sentence.")
+      mic.update(.speech, start + 62000)
+      book.markCurrent()
+      mic.commit("", start + 62000)
+      precondition(book.waitingMarks.isEmpty && book.marks[id]?.count == 2)
       try! await Task.sleep(nanoseconds: 220_000_000)
       precondition(view.string.hasSuffix("Last sentence.") && SessionCheck.checkCopy(view) == copied)
       view.setSelectedRange(NSRange(location: 0, length: 0))
+      precondition(handleZoomKey(SessionCheck.shortcut("+")) && zoom == 1)
+      precondition(handleZoomKey(SessionCheck.shortcut("-")) && zoom == 0)
+      for _ in 0..<4 { _ = handleZoomKey(SessionCheck.shortcut("+")) }
       await SessionCheck.render("compact", compact: true)
+      precondition(handleZoomKey(SessionCheck.shortcut("0")) && zoom == 0)
       precondition(handleCaptureKey(SessionCheck.shortcut()))
       precondition(!mic.active && book.active == id && primaryAction == .resumeMic)
       precondition(handleCaptureKey(SessionCheck.shortcut()))
@@ -147,11 +176,22 @@ extension SessionView {
       print("Native multi-paragraph selection, selection during append, full copy and capture commands passed")
       stopTranscript()
       precondition(!mic.active && book.active == nil && !book.expanded.contains(id))
+      precondition(book.items.first { $0.id == id }?.markCount == 2)
+      await SessionCheck.render("finished")
       try! HistoryDB.open(file.path, key, false)
       book.activate()
+      let restored = try! HistoryDB.call("marks", id: id).rows!
+      precondition(restored.count == 2 && restored.last?.text == "Last sentence.")
+      book.reveal(restored.last!)
+      await SessionCheck.render("marked")
+      let marked = restored.last!
+      book.edit(marked.id, parent: id, text: "Final correction.")
+      precondition(book.marks[id]?.last?.text == "Final correction.")
+      book.redact(marked.id, parent: id)
+      precondition(book.marks[id]?.count == 1 && book.items.first { $0.id == id }?.markCount == 1)
       let rows = try! HistoryDB.call("search", text: "Trail").rows!
       let library: [Room: [Message]] = [.solo: rows.map(\.message)]
-      for word in ["Window seat confirmed", "Group only", "Unsent DM"] {
+      for word in ["Off limits", "Carriage C", "bakery"] {
         precondition(!rows.contains { $0.text == word })
       }
       let hit = Hit.find("marker", rooms: [.solo], library: library).first!
@@ -184,7 +224,7 @@ extension SessionView {
       precondition(SessionCheck.transcript(in: SessionCheck.window.contentView) != nil)
       stopTranscript()
       try! FileManager.default.removeItem(at: file)
-      print("Mounted UI passed: pending speech → DM → group → return → stop → reopen → search → edit → redact")
+      print("Mounted UI passed: pending speech → join → leave → return → stop → reopen → search → edit → redact")
       exit(0)
     }
   }

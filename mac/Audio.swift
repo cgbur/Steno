@@ -93,7 +93,11 @@ struct Phrases {
       let frame = pending[index..<(index + 512)]
       let probability = try score(frame)
       samples.append(contentsOf: frame)
-      if probability >= (voiced == 0 ? 0.5 : 0.35) {
+      // A stateful detector can stay high into silence after a forced cut.
+      // Count evidence only on the current frame, never on pre-roll or padding.
+      let hasSpeech = probability >= (voiced == 0 ? 0.5 : 0.35)
+        && frame.contains { abs($0) >= 1.0 / 32768 }
+      if hasSpeech {
         if voiced == 0 { onset = cursor; activity(.speech, onset) }
         voiced += 1
         quiet = 0

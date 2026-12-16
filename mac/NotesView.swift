@@ -3,6 +3,7 @@ import SwiftUI
 struct NotesView: View {
   @ObservedObject var book: Notebook
   let captureTitle: String
+  let speaking: Bool
   let wide: Bool
   let edit: (Message, UInt64?) -> Void
   @ViewState private var renaming: Record?
@@ -32,8 +33,11 @@ struct NotesView: View {
         HStack(spacing: 10) {
           Image(systemName: book.expanded.contains(item.id) ? "chevron.down" : "chevron.right").foregroundStyle(.secondary)
           Image(systemName: "waveform").foregroundStyle(Color.accentColor)
-          Text(item.id == book.active ? captureTitle : item.title).font(.headline).lineLimit(1)
+          Text(item.text.isEmpty ? (item.preview ?? item.title) : item.title).font(.headline).lineLimit(1)
           Spacer()
+          if let count = item.markCount, count > 0 {
+            Label(String(count), systemImage: "bookmark.fill").foregroundStyle(Color.accentColor).font(.callout)
+          }
           if book.active != item.id && book.expanded.contains(item.id) { Text(clock(item.ms)).monospacedDigit().foregroundStyle(.secondary) }
           Text(item.date, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
         }.contentShape(Rectangle())
@@ -50,17 +54,19 @@ struct NotesView: View {
   }
 
   @ViewBuilder func row(_ item: Record) -> some View {
+    if item.kind == "session" && item.id != book.active { header(item) }
+    let marks = book.marks[item.id] ?? []
+    if item.id == book.active || book.expanded.contains(item.id) {
+      MarkedMoments(phrases: marks.map(\.message)) { phrase in
+        if let record = marks.first(where: { $0.id == phrase.id }) { book.reveal(record) }
+      } remove: { phrase in book.toggleMark(phrase.id, in: item.id) }
+    }
     if item.id == book.active && !book.expanded.contains(item.id) {
-      VoiceEntry(title: captureTitle, date: item.date) {
-        following = true
-        book.toggle(item)
-      }
       ForEach(liveNotes.reversed().filter { !$0.removed }) { note in
         WrittenNote(message: note.message, edit: { edit(note.message, item.id) },
                     remove: { book.redact(note.id, parent: item.id) }).id(note.id)
       }
     } else if item.kind == "session" {
-      header(item)
       if book.expanded.contains(item.id) {
         if book.more.contains(item.id) {
           Button("Load earlier entries") { book.reload(item.id, older: true); following = false }
@@ -71,11 +77,12 @@ struct NotesView: View {
         } else {
           TranscriptPage(blocks: blocks, wide: wide, highlight: selected, solo: true,
             edit: { edit($0, item.id) }, redact: { book.redact($0.id, parent: item.id) },
+            marks: Set(marks.map(\.id)), mark: { book.toggleMark($0.id, in: item.id) },
             visibility: { id, shown in
               if shown { seen.insert(id); visible.insert(id) } else { visible.remove(id) }
             }, selecting: { following = false })
         }
-      } else {
+      } else if !item.text.isEmpty {
         Text(item.preview ?? "No speech").foregroundStyle(.secondary).lineLimit(2)
       }
     } else {
@@ -97,17 +104,32 @@ struct NotesView: View {
   var body: some View {
     ScrollViewReader { reader in
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 12) {
+        LazyVStack(alignment: .leading, spacing: 12, pinnedViews: [.sectionHeaders]) {
           if book.more.contains(0) {
             Button("Load older items") { book.reload(older: true); following = false }
           }
           ForEach(book.items.reversed()) { item in
-            VStack(alignment: .leading, spacing: 12) {
-              row(item)
-            }.id(item.id)
+            if item.id == book.active {
+              Section {
+                VStack(alignment: .leading, spacing: 12) { row(item) }.id(item.id)
+              } header: {
+                VoiceEntry(title: captureTitle, date: item.date, expanded: book.expanded.contains(item.id),
+                           speech: (book.children[item.id] ?? []).reversed().map(\.message), speaking: speaking) {
+                  following = true
+                  book.toggle(item)
+                }.contextMenu {
+                  Button("Copy Transcript") {
+                    do { TranscriptCopy.copy(try HistoryDB.transcript(item.id)) }
+                    catch { copyError = true }
+                  }
+                }.padding(.vertical, 6).background(Color(nsColor: .windowBackgroundColor))
+              }
+            } else {
+              VStack(alignment: .leading, spacing: 12) { row(item) }.id(item.id)
+            }
           }
           Color.clear.frame(height: 1).id("last")
-        }.padding(.vertical, 16).padding(.trailing, 16)
+        }.id(book.active).padding(.vertical, 16).padding(.trailing, 16)
       }
       .onScrollPhaseChange { _, phase in
         if phase == .interacting { following = false }
@@ -120,13 +142,14 @@ struct NotesView: View {
         awayFromEnd = away
         if !away { following = true }
       }
-      .onChange(of: book.jump) { _, _ in
+      .onChange(of: book.jump, initial: true) { _, _ in
+        guard book.target != nil else { return }
         following = false
         selected = book.target
-        if let id = selected { DispatchQueue.main.async { reader.scrollTo(locate(id), anchor: .center) } }
+        if let id = selected { DispatchQueue.main.async { reader.scrollTo(locate(id), anchor: .center); book.target = nil } }
       }
-      .onChange(of: book.expanded) { _, expanded in
-        if let active = book.active, !expanded.contains(active) {
+      .onChange(of: book.expanded) { previous, expanded in
+        if let active = book.active, previous.contains(active), !expanded.contains(active) {
           selected = nil; following = true
           DispatchQueue.main.async { reader.scrollTo("last", anchor: .bottom) }
         }
@@ -137,9 +160,9 @@ struct NotesView: View {
       .overlay {
         if book.items.isEmpty {
           VStack(spacing: 10) {
-            Image(systemName: "note.text").font(.largeTitle).foregroundStyle(Color.accentColor)
-            Text("My Notes").font(.title2.bold())
-            Text("Type a note or start a transcript. Both stay on this Mac.").foregroundStyle(.secondary)
+            Ink().scaleEffect(1.5).padding(.bottom, 10)
+            Text("Your first transcript").font(.title2.bold())
+            Text("Press Start to transcribe on this Mac.").foregroundStyle(.secondary)
           }
         }
       }

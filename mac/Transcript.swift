@@ -1,5 +1,16 @@
 import SwiftUI
 
+private struct ReadingSizeKey: EnvironmentKey {
+  static let defaultValue: CGFloat = 15.5
+}
+
+extension EnvironmentValues {
+  var readingSize: CGFloat {
+    get { self[ReadingSizeKey.self] }
+    set { self[ReadingSizeKey.self] = newValue }
+  }
+}
+
 // A display group never changes entry IDs, audio offsets or redaction scope.
 struct Moment: Identifiable {
   var speech: [Message] = []
@@ -124,10 +135,9 @@ struct TranscriptDocument {
   let text = NSMutableAttributedString()
   var offsets: [UInt64: Int] = [:]
 
-  init(rows: [Passage], highlight: UInt64?, large: Bool, solo: Bool) {
-    let size: CGFloat = large ? 19 : 15.5
+  init(rows: [Passage], highlight: UInt64?, size: CGFloat, solo: Bool) {
     let style = NSMutableParagraphStyle()
-    style.lineSpacing = large ? 6 : 4
+    style.lineSpacing = size * 0.26
     style.paragraphSpacing = 15
     let font = NSFont.systemFont(ofSize: size)
     func append(_ string: String, _ color: NSColor, _ face: NSFont, selected: Bool = false) {
@@ -274,9 +284,11 @@ struct TranscriptPage: View {
   var solo = false
   let edit: (Message) -> Void
   let redact: (Message) -> Void
+  var marks = Set<UInt64>()
+  var mark: ((Message) -> Void)? = nil
   var visibility: (UInt64, Bool) -> Void = { _, _ in }
   var selecting: () -> Void = {}
-  @AppStorage("largeTranscript") private var large = false
+  @Environment(\.readingSize) private var readingSize
   @ViewState private var positions: [UInt64: CGFloat] = [:]
 
   private func timestamp(_ row: Passage) -> some View {
@@ -284,6 +296,9 @@ struct TranscriptPage: View {
       ForEach(row.messages.filter { !$0.entry.pending }) { phrase in
         Section(phrase.date.formatted(date: .abbreviated, time: .standard)) {
           Text(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
+          if let mark, phrase.entry.speech, phrase.fixture != .removed {
+            Button(marks.contains(phrase.id) ? "Remove bookmark" : "Mark moment") { mark(phrase) }
+          }
           if phrase.canRedact {
             Button("Edit…") { edit(phrase) }
             Button("Redact", role: .destructive) { redact(phrase) }
@@ -291,22 +306,23 @@ struct TranscriptPage: View {
         }
       }
     } label: {
-      Text(clock(row.first.entry.ms)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+      Text(clock(row.first.entry.ms)).font(.caption.monospacedDigit())
+        .foregroundStyle(row.messages.contains { marks.contains($0.id) } ? Color.accentColor : Color.secondary)
     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .disabled(row.messages.allSatisfy { $0.entry.pending })
-      .help("Phrase times, edit and redaction")
+      .help("Phrase times, bookmarks, edits and redaction")
   }
 
   var body: some View {
     let rows = Passage.rows(blocks, wide: wide)
     let notes = blocks.flatMap(\.notes)
     HStack(alignment: .top, spacing: 18) {
-      SelectableTranscript(document: TranscriptDocument(rows: rows, highlight: highlight, large: large, solo: solo),
+      SelectableTranscript(document: TranscriptDocument(rows: rows, highlight: highlight, size: readingSize, solo: solo),
                            positions: $positions, selecting: selecting)
         .frame(maxWidth: .infinity, minHeight: 25)
         .padding(.leading, 72)
         .overlay(alignment: .topLeading) {
-          let tops = rows.map { (positions[$0.id] ?? 0) + (large ? 4 : 2) }
+          let tops = rows.map { (positions[$0.id] ?? 0) + max(1, (readingSize - 11) / 2) }
           AlignedColumn(tops: tops, width: 58) {
             ForEach(rows) { row in
               timestamp(row).opacity(positions[row.id] == nil ? 0 : 1).id(row.id)

@@ -15,6 +15,23 @@ func checkAudio(_ paths: [String]) throws {
   try continuous.finish()
   precondition(lengths.count == 2 && lengths.max()! <= 240512 && lengths.reduce(0, +) == 320000)
 
+  // Simulate a detector stuck high after the hard cut, with a partial
+  // buffer left on Stop. Neither pre-roll nor silence should become a phrase.
+  var saved: [UInt64] = []
+  var detected: [UInt64] = []
+  var tail = Phrases(score: { _ in 1 }, activity: { phase, ms in
+    if phase == .speech { detected.append(ms) }
+  }) { _, ms in saved.append(ms) }
+  let chunk = 469 * 512
+  try [Float](repeating: 0.03, count: chunk * 12).withUnsafeBufferPointer { try tail.push($0) }
+  try [Float](repeating: 0, count: 6 * 512).withUnsafeBufferPointer { try tail.push($0) }
+  try [Float](repeating: 0.000001, count: 8 * 512 + 133).withUnsafeBufferPointer { try tail.push($0) }
+  try tail.finish()
+  try tail.finish()
+  precondition(saved.count == 12 && detected == saved)
+  precondition(saved == (0..<12).map { UInt64($0 * 469 * 32) })
+  print("Twelve forced chunks, silent tail, partial frame and repeated stop passed")
+
   let decoder = try DecoderSession()
   let files = try paths.prefix(2).map { try AVAudioFile(forReading: URL(fileURLWithPath: $0)) }
   let format = files[0].processingFormat
@@ -107,4 +124,27 @@ func checkAudio(_ paths: [String]) throws {
   precondition(rows.filter(\.speech).map { $0.text.lowercased() } == results)
   precondition(stream.formatChanges == (paths.count == 3 ? 2 : 0))
   print("Format changes: \(stream.formatChanges). Silence, pause split, stop flush and Rust timeline passed")
+}
+
+
+// Keep a genuine short closing phrase. Never filter words by their spelling.
+func checkClosingPhrase(_ path: String) throws {
+  let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+  let format = file.processingFormat
+  let decoder = try DecoderSession()
+  var results: [String] = []
+  let audio = try AudioPipeline(format, decoder: decoder) { text, _ in results.append(text) }
+  let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length))!
+  try file.read(into: pcm)
+  try audio.push(pcm)
+  let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4093)!
+  silence.frameLength = silence.frameCapacity
+  for channel in 0..<Int(format.channelCount) {
+    silence.floatChannelData![channel].initialize(repeating: 0, count: Int(silence.frameLength))
+  }
+  for _ in 0..<20 { try audio.push(silence) }
+  try audio.finish()
+  let words = results.map { $0.lowercased().filter { $0.isLetter } }
+  guard words == ["thankyou"] else { throw AudioFailure("Expected one spoken closing phrase, got \(results)") }
+  print("One spoken thank you survived trailing silence and stop")
 }

@@ -41,6 +41,7 @@ struct Record: Decodable, Identifiable {
   let unixMS, ms: UInt64
   let removed: Bool
   let preview: String?
+  let markCount: Int?
   var date: Date { Date(timeIntervalSince1970: Double(unixMS) / 1000) }
   var title: String { text.isEmpty ? "Transcript" : text }
   var message: Message {
@@ -156,6 +157,8 @@ final class Notebook: ObservableObject {
   @Published private(set) var active: UInt64?
   @Published private(set) var revision = 0
   @Published private(set) var pending: [Message] = []
+  @Published private(set) var marks: [UInt64: [Record]] = [:]
+  @Published private(set) var waitingMarks = Set<UInt64>()
   @Published var expanded = Set<UInt64>()
   @Published var target: UInt64?
   @Published var jump = UUID()
@@ -211,6 +214,8 @@ final class Notebook: ObservableObject {
     problem = "History access failed. The last change may be unsaved. Capture stopped. Reopen Steno to retry."
     items = []
     children = [:]
+    marks = [:]
+    waitingMarks = []
     microphone?.stop()
     active = nil
     pending = []
@@ -287,6 +292,7 @@ final class Notebook: ObservableObject {
     children[id] = nil
     active = nil
     pending = []
+    waitingMarks = []
     st_reset()
     reload()
   }
@@ -295,6 +301,7 @@ final class Notebook: ObservableObject {
     guard ready else { return }
     revision += 1
     let start = origin ?? 0
+    waitingMarks.formIntersection(microphone?.pending.keys.map { $0 } ?? [])
     pending = (microphone?.pending ?? [:]).map { onset, id in
       let offset = onset - min(start, onset)
       return Message(entry: Entry(id: UInt64.max - id,
@@ -308,14 +315,53 @@ final class Notebook: ObservableObject {
     if origin == nil { begin() }
     guard let id = active, let origin else { return }
     let offset = ms - min(ms, origin)
-    guard write("phrase", id: id, text: text, ms: accumulated + offset, wall: captureWall + offset) != nil else { return }
+    guard let phrase = write("phrase", id: id, text: text, ms: accumulated + offset, wall: captureWall + offset) else { return }
+    if waitingMarks.remove(ms) != nil {
+      guard write("mark", id: phrase) != nil else { return }
+      loadMarks(id)
+    }
     reload(id)
     reload()
   }
 
+  private var lastPhrase: Record? {
+    guard let active else { return nil }
+    return children[active]?.first { $0.kind == "phrase" && !$0.removed }
+  }
+
+  var canMark: Bool { active != nil && (!pending.isEmpty || lastPhrase != nil) }
+
+  var currentMarked: Bool {
+    guard let active else { return false }
+    if let onset = microphone?.pending.keys.max() { return waitingMarks.contains(onset) }
+    return marks[active]?.contains { $0.id == lastPhrase?.id } == true
+  }
+
+  func markCurrent() {
+    guard let active else { return }
+    // Bind to the exact onset. Dropping noise must never mark the following phrase.
+    if let onset = microphone?.pending.keys.max() {
+      if !waitingMarks.insert(onset).inserted { waitingMarks.remove(onset) }
+    } else if let lastPhrase { toggleMark(lastPhrase.id, in: active) }
+  }
+
+  func toggleMark(_ id: UInt64, in parent: UInt64) {
+    let marked = marks[parent]?.contains { $0.id == id } == true
+    guard marked || children[parent]?.contains(where: { $0.id == id && !$0.removed && $0.kind == "phrase" }) == true else { return }
+    guard write(marked ? "unmark" : "mark", id: id) != nil else { return }
+    loadMarks(parent)
+    reload(refreshAll: true)
+  }
+
+  func loadMarks(_ parent: UInt64) {
+    guard ready else { return }
+    do { marks[parent] = try HistoryDB.call("marks", id: parent).rows ?? [] }
+    catch { fail() }
+  }
+
   func toggle(_ item: Record) {
     if expanded.contains(item.id) { expanded.remove(item.id) }
-    else { expanded.insert(item.id); reload(item.id) }
+    else { expanded.insert(item.id); reload(item.id); loadMarks(item.id) }
   }
 
   func rename(_ id: UInt64, _ text: String) {
@@ -325,6 +371,7 @@ final class Notebook: ObservableObject {
   func remove(_ id: UInt64) {
     guard id != active, write("delete", id: id) != nil else { return }
     children[id] = nil
+    marks[id] = nil
     expanded.remove(id)
     reload(refreshAll: true)
   }
@@ -334,13 +381,13 @@ final class Notebook: ObservableObject {
     guard current.contains(where: { $0.id == id && !$0.removed && $0.kind != "session" }),
           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
           write("edit", id: id, text: text) != nil else { return }
-    if let parent { reload(parent, refreshAll: true) }
+    if let parent { reload(parent, refreshAll: true); loadMarks(parent) }
     reload(refreshAll: true)
   }
 
   func redact(_ id: UInt64, parent: UInt64?) {
     guard write("redact", id: id) != nil else { return }
-    if let parent { reload(parent, refreshAll: true) }
+    if let parent { reload(parent, refreshAll: true); loadMarks(parent) }
     reload(refreshAll: true)
   }
 
@@ -351,6 +398,7 @@ final class Notebook: ObservableObject {
     }
     if let parent = record.parent {
       expanded.insert(parent)
+      loadMarks(parent)
       reload(parent, refreshAll: true)
       while ready && children[parent]?.contains(where: { $0.id == record.id }) == false && more.contains(parent) {
         reload(parent, older: true)

@@ -85,28 +85,14 @@ struct Hit: Identifiable {
     precondition(find("tickets", rooms: [.night], library: data, person: "Leo").isEmpty)
     precondition(find("camping", rooms: [.night], library: data).isEmpty)
     precondition(find("camping", rooms: Room.all, library: data).first?.room.day == 4)
-    let dm = Room.list(.maya)[0]
-    let group = Room.list(.night)[0]
-    precondition(group.isThread && !group.isDM && Room.night.home == group)
-    precondition(authors([dm], data) == ["Maya", "You"])
-    precondition(authors([group], data) == ["Leo", "Maya", "Nora", "You"])
+    let pair = Room.list(.maya)[0]
+    precondition(authors([pair], data) == ["Maya", "You"])
     for name in authors(Room.all, data) {
       let matches = find("", rooms: Room.all, library: data, person: name)
       precondition(!matches.isEmpty && matches.allSatisfy { $0.message.author == name })
     }
-    precondition(find("carriage", rooms: [group], library: data, person: "Maya").first?.message.display == "Maya Chen")
-    precondition(find("lighthouse", rooms: Room.all, library: data).first?.room == dm)
-    let simulated = Room(destination: .maya, day: nil, simulatedAt: Date())
-    precondition(dm.isDM && !simulated.isDM && simulated.home == dm)
-    precondition(!simulated.simulation().contains { $0.entry.text.contains("lighthouse") })
-    precondition(find("lighthouse", rooms: [.night, simulated], library: data).isEmpty)
-    let erased = data[dm]!.first(where: { $0.canRedact })!.erased
-    precondition(!erased.canRedact && find("", rooms: [dm], library: [dm: [erased]]).isEmpty)
-    precondition(ChatCommand.matches("/sta", demo: true) == [.start])
-    precondition(ChatCommand.matches("/start", demo: false).isEmpty)
-    for literal in ["a/b", "https://example.com", "/tmp/path", "note /start"] {
-      precondition(ChatCommand.matches(literal, demo: true).isEmpty)
-    }
+    let erased = data[pair]!.first(where: { $0.canRedact })!.erased
+    precondition(!erased.canRedact && find("", rooms: [pair], library: [pair: [erased]]).isEmpty)
     precondition(Fuzzy.score("cafe", in: "CAFÉ") == 0)
   }
 }
@@ -129,39 +115,59 @@ struct SearchPane: View {
   @ViewState private var index = 0
   @FocusState private var focused: Bool
 
-  var destinations: [Destination] {
-    Destination.allCases.compactMap { target in
-      target.score(query).map { (target, $0) }
+  struct ResultItem: Identifiable {
+    let room: Room
+    let local: Record?
+    let title: String
+    let detail: String
+    struct Key: Hashable { let room: Room; let record: UInt64? }
+    var id: Key { Key(room: room, record: local?.id) }
+  }
+
+  var destinations: [ResultItem] {
+    var options = [ResultItem(room: .solo, local: nil, title: Room.solo.name, detail: "On this Mac")]
+    for record in notes.items where record.kind == "session" && record.id != notes.active {
+      options.append(ResultItem(room: .solo, local: record,
+        title: record.text.isEmpty ? record.preview ?? record.title : record.title,
+        detail: record.date.formatted(date: .abbreviated, time: .shortened)))
+    }
+    options.append(ResultItem(room: .library, local: nil, title: "Shared examples", detail: "Demo"))
+    for target in library.keys.sorted(by: { $0.title < $1.title }) {
+      let names = Hit.authors([target], library).filter { $0 != "You" }.joined(separator: ", ")
+      options.append(ResultItem(room: target, local: nil, title: target.title, detail: names + " · Demo"))
+    }
+    return options.compactMap { option -> (ResultItem, Int)? in
+      Fuzzy.score(query, in: option.title + " " + option.room.name + " " + option.detail).map { (option, $0) }
     }.sorted { $0.1 < $1.1 }.map { $0.0 }
   }
 
-  @ViewBuilder func conversations(_ items: [Destination]) -> some View {
+  func choose(_ item: ResultItem) {
+    if let record = item.local { reveal(record) } else { select(item.room) }
+    close()
+  }
+
+  @ViewBuilder func transcripts(_ items: [ResultItem]) -> some View {
     if items.isEmpty {
-      Text("No matching conversations").foregroundStyle(.secondary).padding()
+      Text("No matching transcripts").foregroundStyle(.secondary).padding()
     } else {
       ScrollViewReader { reader in
         ScrollView {
-          VStack(spacing: 3) {
-            ForEach(Array(items.enumerated()), id: \.element) { i, target in
-              Button {
-                select(Room.list(target)[0])
-                close()
-              } label: {
+          LazyVStack(spacing: 3) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { i, target in
+              Button { choose(target) } label: {
                 HStack(spacing: 12) {
-                  if target.isPerson { Avatar(name: target.rawValue) }
-                  else { Image(systemName: target.symbol).frame(width: 32) }
-                  Text(target.display).fontWeight(.medium)
-                  Text(target.handle).foregroundStyle(.secondary)
+                  Image(systemName: target.room == .solo ? "text.document" : "person.2").frame(width: 24)
+                  Text(target.title).fontWeight(.medium).lineLimit(1)
                   Spacer()
-                  Text(target.kind).foregroundStyle(.secondary)
+                  Text(target.detail).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
                 }.padding(.horizontal, 10).frame(height: 44)
                   .background(i == index ? Color.accentColor.opacity(0.14) : .clear,
                               in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
-              }.buttonStyle(.plain).focusable(false).id(target)
+              }.buttonStyle(.plain).focusable(false).id(target.id)
                 .accessibilityAddTraits(i == index ? .isSelected : [])
             }
           }
-        }.onChange(of: index) { _, i in if items.indices.contains(i) { reader.scrollTo(items[i]) } }
+        }.onChange(of: index) { _, i in if items.indices.contains(i) { reader.scrollTo(items[i].id) } }
       }
     }
   }
@@ -199,11 +205,13 @@ struct SearchPane: View {
 
   private func filterMenu(_ people: [String]) -> some View {
     Menu {
-      Picker("Search in", selection: $all) {
-        Text(room == .solo ? "My Notes" : "This conversation").tag(false)
-        Text("All demo conversations").tag(true)
+      if room != .library {
+        Picker("Search in", selection: $all) {
+        Text(room == .solo ? "My transcripts" : "This transcript").tag(false)
+        Text("All examples").tag(true)
       }.pickerStyle(.inline)
-      Divider()
+        Divider()
+      }
       if people.count > 1 {
         Picker("From", selection: $person) {
           Text("Everyone").tag("Everyone")
@@ -244,7 +252,7 @@ struct SearchPane: View {
           HStack(spacing: 6) {
             if hit.room != .solo { Text(hit.message.display).fontWeight(.medium) }
             if all { Text(hit.room.name).foregroundStyle(.secondary).lineLimit(1) }
-            if !hit.room.isThread && hit.room != .solo {
+            if hit.room != .solo {
               Text(hit.room.title).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
@@ -262,31 +270,32 @@ struct SearchPane: View {
 
   var body: some View {
     let switching = panel == .switcher
-    let rooms = all ? library.keys.filter { $0 != .solo }.sorted { $0.name + $0.label < $1.name + $1.label } : [room]
+    let rooms = library.keys.filter { candidate in
+      candidate != .solo && (all || room == .library || candidate == room)
+    }.sorted { $0.name + $0.label < $1.name + $1.label }
     let personal = room == .solo && !all
     let source = personal ? [.solo: records.map(\.message)] : library
     let people = personal ? ["You"] : Hit.authors(rooms, source)
     let hits = switching ? [] : Hit.find(query, rooms: rooms, library: source, person: person, media: media)
-    let items = destinations
+    let items = switching ? destinations : []
     let count = max(1, switching ? items.count : hits.count)
     return VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 11) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField(switching ? "Find people, groups or chats…" : "Search " + (all ? "all demo conversations" : room.name) + "…", text: $query)
+        TextField(switching ? "Find a transcript or person…" : "Search " + (all ? "all examples" : room.name) + "…", text: $query)
           .textFieldStyle(.plain).font(.title3).focused($focused)
           .onKeyPress(.downArrow) { index = (index + 1) % count; return .handled }
           .onKeyPress(.upArrow) { index = (index + count - 1) % count; return .handled }
           .onSubmit {
             if switching && items.indices.contains(index) {
-              select(Room.list(items[index])[0])
-              close()
+              choose(items[index])
             } else if hits.indices.contains(index) { choose(hits[index]) }
           }
         Button(action: close) { Image(systemName: "xmark.circle.fill") }
           .buttonStyle(.plain).help("Close (Esc)")
       }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 6)
       HStack(spacing: 18) {
-        tab("Conversations", .switcher).help("⌘K")
+        tab("Transcripts", .switcher).help("⌘K")
         tab("Content", .search).help("⌘F")
         Spacer()
         if !switching {
@@ -299,13 +308,13 @@ struct SearchPane: View {
       }.padding(.horizontal, 20)
       Divider()
       if switching {
-        conversations(items).padding(10)
+        transcripts(items).padding(10)
       } else {
       ScrollViewReader { reader in
         ScrollView {
           LazyVStack(spacing: 2) {
             if hits.isEmpty {
-              Text(personal && searchError ? "History search unavailable" : "No matching messages")
+              Text(personal && searchError ? "History search unavailable" : "No matching passages")
                 .foregroundStyle(.secondary).padding(.top, 50)
             }
             ForEach(Array(hits.enumerated()), id: \.element.id) { i, hit in
