@@ -1,78 +1,13 @@
 import SwiftUI
 
-let inkColors = [
-  Color(red:0.39,green:0.88,blue:1), Color(red:0.73,green:0.61,blue:1),
-  Color(red:1,green:0.62,blue:0.71), Color(red:0.54,green:0.93,blue:0.75),
-  Color(red:1,green:0.79,blue:0.52), Color(red:0.53,green:0.69,blue:1),
-  Color(red:0.87,green:0.61,blue:0.91), Color(red:0.88,green:0.94,blue:0.65)
-]
-
-private struct Silk: View {
-  let active: Int?
-  @Environment(\.accessibilityReduceMotion) var reduced
-
-  // Slowly lift one fold when speech arrives. Silence never drives the display.
-  private func draw(_ ctx: inout GraphicsContext, _ size: CGSize, _ phase: Double) {
-    let stops: [[Color]] = [
-      [.cyan, inkColors[0], .indigo, inkColors[1], .purple],
-      [.indigo, Color(red:0.50,green:0.42,blue:1), inkColors[1], inkColors[2], .orange],
-      [.blue, .indigo, inkColors[2], .purple, .indigo]
-    ]
-    let height = min(size.height * 0.38, size.width * 0.26)
-    func point(_ x: Double,_ y: Double) -> CGPoint {
-      CGPoint(x:x * size.width, y:size.height * 0.43 + height * y)
-    }
-    for i in 0..<3 {
-      let shade = GraphicsContext.Shading.linearGradient(Gradient(colors: stops[i]),
-        startPoint:point(0,0),endPoint:point(1,0))
-      let move = active.map { $0 % 3 == i } == true ? 0.055 * sin(phase) : 0
-      func fold(_ t: Double) -> Path {
-        var p = Path()
-        switch i {
-        case 0:
-          p.move(to:point(-0.05,0.11+t*0.08))
-          p.addCurve(to:point(0.51,0.04-t*0.10),control1:point(0.16,-0.75+t*0.72-move),control2:point(0.25,0.53-t*0.17))
-          p.addCurve(to:point(1.05,0.05+t*0.09),control1:point(0.73,-0.4+t*0.6),control2:point(0.84,-0.14))
-        case 1:
-          p.move(to:point(-0.05,-0.12+t*0.06))
-          p.addCurve(to:point(0.51,0.06-t*0.04),control1:point(0.14,0.64-t*0.45),control2:point(0.30,-0.65+t*0.73+move))
-          p.addCurve(to:point(1.05,-0.16+t*0.34),control1:point(0.76,0.62-t*0.63),control2:point(0.83,-0.46+t*0.18))
-        default:
-          p.move(to:point(-0.04,0.19-t*0.26))
-          p.addCurve(to:point(0.56,0.045+t*0.02),control1:point(0.25,-0.21+t*0.36),control2:point(0.33,0.18-t*0.33))
-          p.addCurve(to:point(1.05,-0.05+t*0.09),control1:point(0.79,-0.13+t*0.38),control2:point(0.8,-0.61+t*0.68-move))
-        }
-        return p
-      }
-      ctx.blendMode = .plusLighter
-      ctx.drawLayer { layer in
-        layer.addFilter(.blur(radius:24))
-        layer.opacity = 0.18
-        layer.stroke(fold(0.17),with:shade,lineWidth:33)
-      }
-      for n in 0...48 {
-        let t = Double(n)/48
-        ctx.opacity = (n == 0 ? 0.77 : 0.32 * pow(1-t,1.35) + 0.012)
-        ctx.stroke(fold(t),with:shade,lineWidth:n == 0 ? 1.05 : 0.65)
-      }
-    }
-  }
-
-  var body: some View {
-    ZStack {
-      LinearGradient(colors:[Color(red:0.055,green:0.056,blue:0.14),
-        Color(red:0.115,green:0.105,blue:0.235), Color(red:0.045,green:0.046,blue:0.11)],
-        startPoint:.top,endPoint:.bottom)
-      GeometryReader { geo in
-        let w = geo.size.width
-        RadialGradient(colors:[.cyan.opacity(0.2),.clear],center:UnitPoint(x:0.04,y:0.4),startRadius:0,endRadius:w*0.48)
-        RadialGradient(colors:[.pink.opacity(0.15),.clear],center:UnitPoint(x:0.92,y:0.45),startRadius:0,endRadius:w*0.46)
-        RadialGradient(colors:[.indigo.opacity(0.28),.clear],center:UnitPoint(x:0.5,y:0.31),startRadius:0,endRadius:w*0.42)
-      }
-      TimelineView(.animation(minimumInterval:1.0/20,paused:reduced || active == nil)) { tick in
-        Canvas { ctx,size in draw(&ctx,size,reduced ? 0 : tick.date.timeIntervalSinceReferenceDate * 1.25) }
-      }
-    }.ignoresSafeArea().accessibilityHidden(true)
+// Use the same ink for an attribution, its place in the history, and the full text.
+enum StageInk {
+  static func color(_ index: Int, dark: Bool) -> Color {
+    let colors = dark
+      ? [0x88c6be,0xbdb2f0,0xe6a589,0x99bcdf,0xc8c18e,0xdba4bf,0xadd29b,0x9cccd7]
+      : [0x246b65,0x665395,0x9a482d,0x39618e,0x786325,0x914062,0x436937,0x236b81]
+    let rgb = colors[index % colors.count]
+    return Color(red:Double(rgb >> 16)/255, green:Double((rgb >> 8) & 255)/255, blue:Double(rgb & 255)/255)
   }
 }
 
@@ -85,108 +20,143 @@ struct StageButton: View {
   let perform: () -> Void
   @ViewState private var hover = false
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.colorScheme) private var scheme
   var body: some View {
+    let accent = destructive ? (scheme == .dark ? Color(red:1,green:0.62,blue:0.57)
+      : Color(red:0.69,green:0.19,blue:0.14)) : Color.primary
     Button(action:perform) {
-      HStack(spacing:8) {
+      HStack(spacing:7) {
         Image(systemName:icon).frame(width:16)
         if !iconOnly { Text(label).fixedSize() }
       }.font(.system(size:13,weight:.medium))
-        .padding(.horizontal,iconOnly ? 12 : 17).frame(height:40)
-        .foregroundStyle(selected ? Color.black : Color.white)
-        .background(destructive ? Color(red:0.79,green:0.22,blue:0.3) :
-          selected ? .white : .white.opacity(hover ? 0.19 : 0.095),in:Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.10)))
-        .brightness(hover ? 0.05 : 0).opacity(enabled ? 1 : 0.5)
-        .clipShape(Capsule()).contentShape(Capsule())
+        .padding(.horizontal,iconOnly ? 10 : 13).frame(height:36)
+        .foregroundStyle(accent)
+        .background(accent.opacity(hover && enabled ? 0.14 : selected || destructive ? 0.085 : 0),in:Capsule())
+        .opacity(enabled ? 1 : 0.5).contentShape(Capsule())
     }.buttonStyle(.plain).onHover { hover = $0 }.help(label).accessibilityLabel(label)
   }
 }
 
-private struct StagePerson: View {
-  let name: String
-  let tint: Color
-  let active: Bool
-  let size: Double
-  @Environment(\.accessibilityReduceMotion) var reduced
-  var body: some View {
-    VStack(spacing:11) {
-      ZStack {
-        Circle().fill(RadialGradient(colors:[tint.opacity(0.95),tint.opacity(0.48),tint.opacity(0.16)],
-          center:UnitPoint(x:0.24,y:0.07),startRadius:0,endRadius:size))
-        Circle().stroke(LinearGradient(colors:[.white.opacity(0.8),.clear,tint.opacity(0.8)],
-                                       startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:1)
-        Text(String(name.split(separator:" ").compactMap(\.first).prefix(2))).font(.system(size:size*0.39,weight:.medium,design:.rounded))
-          .shadow(color:.black.opacity(0.18),radius:3,y:1)
-      }.frame(width:size,height:size)
-        .shadow(color:tint.opacity(active ? 0.65 : 0.1),radius:active ? 24 : 9)
-        .overlay(Circle().stroke(tint.opacity(active ? 0.9 : 0),lineWidth:1.5).padding(-5))
-      Text(name).font(.system(size:14,weight:.medium)).lineLimit(1).help(name)
-    }.foregroundStyle(.white.opacity(active ? 1 : 0.82)).animation(reduced ? nil : .easeInOut(duration:0.8),value:active)
+// A phrase index, independent of clock skew and silent intervals. Each phrase
+// gets the same hit area. The strip never advances on a timer.
+struct PhraseIndex {
+  let count: Int
+  func index(at x: CGFloat, width: CGFloat) -> Int? {
+    guard count > 0, width > 0 else { return nil }
+    return min(count-1, Int(min(1, max(0,x/width)) * CGFloat(count)))
   }
 }
 
-// Marks represent time between phrase onsets. They never imply measured audio levels.
 private struct ConversationStrip: View {
   let rows:[Message]
   let tint:(String)->Color
   @Binding var preview: UInt64?
   let read:(Message)->Void
-  private struct Span { let start,end: Double; let row: Message }
-  private var spans:[Span] {
-    guard let first = rows.first, let last = rows.last else { return [] }
-    let origin = Double(first.entry.unixMS)
-    let duration = max(12000,Double(last.entry.unixMS) - origin + 4000)
-    return rows.enumerated().map { i,row in
-      let start = Double(row.entry.unixMS) - origin
-      let next = i+1 < rows.count ? Double(rows[i+1].entry.unixMS) - origin : start+4000
-      return Span(start:start/duration,end:min(start+12000,next)/duration,row:row)
-    }
-  }
   var body: some View {
-    let points = spans
+    let map = PhraseIndex(count:rows.count)
     GeometryReader { geo in
-      let width = max(1, geo.size.width)
+      let width = geo.size.width
       Canvas { context,_ in
-        context.fill(Path(roundedRect:CGRect(x:0,y:13,width:width,height:2),cornerRadius:1),with:.color(.white.opacity(0.1)))
-        for span in points {
-          let selected = preview == span.row.id
-          let rect = CGRect(x:width*span.start,y:selected ? 9 : 11,width:max(1,width*(span.end-span.start)-3),height:selected ? 10 : 6)
-          context.fill(Path(roundedRect:rect,cornerRadius:3),with:.color(tint(span.row.author).opacity(selected ? 1 : 0.74)))
+        let step = width / CGFloat(max(1,rows.count))
+        let gap = min(4,step * 0.12)
+        // Sample once per pixel for a long conversation.
+        let samples = min(rows.count, max(1,Int(width)))
+        for i in 0..<samples {
+          let x = CGFloat(i) * width / CGFloat(samples)
+          let n = i == samples-1 ? rows.count-1 : i * rows.count / samples
+          let item = rows[n]
+          let selected = item.id == (preview ?? rows.last?.id)
+          let h: CGFloat = selected ? 5 : 3
+          let rect = CGRect(x:x,y:12-h/2,width:max(1,step-gap),height:h)
+          context.fill(Path(roundedRect:rect,cornerRadius:min(h/2,step/4)),
+                       with:.color(tint(item.author).opacity(selected ? 1 : 0.48)))
         }
       }.contentShape(Rectangle())
         .onContinuousHover { phase in
-          if case .active(let location) = phase {
-            preview = points.last { $0.start <= location.x/width }?.row.id
+          if case .active(let p) = phase, let i = map.index(at:p.x,width:width) {
+            if preview != rows[i].id { preview = rows[i].id }
           } else { preview = nil }
         }
-        .onTapGesture { location in
-          if let item = points.last(where:{ $0.start <= location.x/width }) { preview = nil; read(item.row) }
+        .onTapGesture { p in
+          if let i = map.index(at:p.x,width:width) { preview = nil; read(rows[i]) }
         }
-    }.frame(height:28).help("Hover to preview a phrase. Click to read it in context.")
-      .accessibilityLabel("Conversation timeline").accessibilityHint("Open Transcript to read all phrases.")
+    }.frame(maxWidth:CGFloat(rows.count)*54).frame(height:24).help("Hover to preview a phrase. Click to read it in context.")
+      .accessibilityLabel("Conversation history").accessibilityHint("Open Transcript to read all phrases.")
   }
 }
 
-// A completed phrase settles as one line of thought, never character-by-character.
-// The first render (history, return or hover) is immediately readable.
-private struct SettlingText: View {
-  let text:String
-  let small:Bool
-  let animate:Bool
-  @ViewState private var settled = false
-  var body: some View {
-    Text(verbatim:text)
-      .font(.system(size:small ? 23 : 30,weight:.regular,design:.rounded)).lineSpacing(5)
-      .multilineTextAlignment(.center).lineLimit(3).truncationMode(.head)
-      .mask {
-        GeometryReader { geo in
-          LinearGradient(colors:[.white,.white,.white.opacity(0.45),.white.opacity(0.45)],
-            startPoint:.leading,endPoint:.trailing)
-            .frame(width:geo.size.width*3)
-            .offset(x:!animate || settled ? 0 : -2*geo.size.width)
+// A head-truncated multiline Text can drop words in the middle of a sentence.
+// Keep a continuous excerpt from the end. The full transcript always uses the original.
+enum ReadingExcerpt {
+  static func ending(_ text:String, width:CGFloat, size:CGFloat, lines:Int) -> String {
+    let base = NSFont.systemFont(ofSize:size)
+    let font = base.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor:$0,size:size) } ?? base
+    let attributes: [NSAttributedString.Key:Any] = [.font:font]
+    let line = ("Ag" as NSString).boundingRect(with:NSSize(width:width,height:1000),
+      options:.usesLineFragmentOrigin,attributes:attributes).height
+    func fits(_ value:String) -> Bool {
+      (value as NSString).boundingRect(with:NSSize(width:width * 0.97,height:.greatestFiniteMagnitude),
+        options:.usesLineFragmentOrigin,attributes:attributes).height <= line * CGFloat(lines) + 1
+    }
+    if fits(text) { return text }
+    let words = text.split(whereSeparator: { $0.isWhitespace })
+    guard words.count > 1 else { return text }
+    func suffix(_ n:Int) -> String { "… " + words.suffix(n).joined(separator:" ") }
+    var low = 1, high = words.count-1
+    while low < high {
+      let mid = (low+high+1)/2
+      if fits(suffix(mid)) { low = mid } else { high = mid-1 }
+    }
+    return suffix(low)
+  }
+}
+
+// Lay out the finished text once. A soft leading edge follows the reading
+// order through wrapped lines, without moving the words as the ink darkens.
+private struct SettingInk: TextRenderer {
+  var progress: Double
+  var animatableData: Double {
+    get { progress }
+    set { progress = newValue }
+  }
+  func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+    if progress >= 1 {
+      for line in layout { context.draw(line) }
+      return
+    }
+    let length = layout.reduce(0) { $0 + $1.typographicBounds.width }
+    var offset: CGFloat = 0
+    for line in layout {
+      for run in line {
+        for glyph in run {
+          var copy = context
+          let position = offset / max(1,length)
+          let t = min(1,max(0,progress * 2 - position))
+          copy.opacity = 0.24 + 0.76 * t * t * (3 - 2*t)
+          copy.draw(glyph)
+          offset += glyph.typographicBounds.width
         }
       }
-      .onAppear { withAnimation(.easeInOut(duration:1.9)) { settled = true } }
+    }
+  }
+}
+
+private struct SettlingText: View {
+  let text:String
+  let size:CGFloat
+  let animate:Bool
+  let lines:Int
+  @ViewState private var progress = 0.0
+  var body: some View {
+    Text(verbatim:text)
+      .font(.system(size:size,design:.serif)).lineSpacing(size*0.16)
+      .multilineTextAlignment(.leading).lineLimit(lines).truncationMode(.head)
+      .minimumScaleFactor(0.75)
+      .textRenderer(SettingInk(progress:animate ? progress : 1))
+      .onChange(of:animate,initial:true) {
+        guard animate else { return }
+        withAnimation(.easeOut(duration:min(2.3,1.1+Double(text.count)*0.012))) { progress = 1 }
+      }
   }
 }
 
@@ -196,6 +166,7 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
   let people:[String]
   let rows:[Message]
   var speaking:String?
+  var zoom:CGFloat = 0
   let expanded:Bool
   let toggle:()->Void
   let reveal:(Message)->Void
@@ -203,103 +174,158 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
   @ViewBuilder let trailing:()->Trailing
   @ViewBuilder let controls:()->Controls
   @ViewBuilder let reading:()->Reading
-  @ViewState private var initialID:UInt64?
   @ViewState private var preview:UInt64?
-  @ViewState private var lastVoice:String?
+  @ViewState private var visibleID:UInt64?
+  @ViewState private var arriving:UInt64?
+  @ViewState private var fading = false
   @Environment(\.accessibilityReduceMotion) private var reduced
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.colorScheme) private var scheme
 
+  private var dark:Bool { scheme == .dark }
+  private var paper:Color { dark ? Color(red:0.097,green:0.099,blue:0.105) : Color(red:0.989,green:0.983,blue:0.963) }
+  private var ink:Color { dark ? Color(red:0.95,green:0.932,blue:0.89) : Color(red:0.145,green:0.139,blue:0.124) }
   private func color(_ name:String) -> Color {
-    guard let i = people.firstIndex(of:name) else {return .gray}
-    return inkColors[i % inkColors.count]
+    guard let i = people.firstIndex(of:name) else {return ink}
+    return StageInk.color(i,dark:dark)
   }
 
-  private func faces(_ small:Bool) -> some View {
-    HStack(alignment:.top,spacing:small ? 6 : 16) {
-      ForEach(Array(people.enumerated()),id:\.offset) { i,name in
-        StagePerson(name:name,tint:color(name),active:(speaking ?? lastVoice) == name,
-                    size:small ? 44 : 64).frame(maxWidth:small ? 84 : 118)
+  private func byline(_ item:Message, earlier:Bool) -> some View {
+    HStack(spacing:10) {
+      Capsule().fill(color(item.author)).frame(width:earlier ? 15 : 24,height:2)
+      Text(item.display).lineLimit(1).fontWeight(.semibold)
+      if !earlier && preview != nil {
+        Text(item.date,style:.time).foregroundStyle(.secondary)
       }
-    }.padding(.horizontal,22)
+    }.font(.system(size:earlier ? 13 : 15)).foregroundStyle(color(item.author))
   }
 
-  private func phrase(_ item:Message?,small:Bool) -> some View {
-    VStack(spacing:12) {
-      if let item {
-        HStack(spacing:7) {
-          Circle().fill(color(item.author)).frame(width:6,height:6)
-          Text(item.author).fontWeight(.semibold)
-          if preview != nil {
-            Text(item.date,style:.time).foregroundStyle(.white.opacity(0.65))
-          }
-        }.font(.callout).foregroundStyle(color(item.author))
-        SettlingText(text:item.entry.text,small:small,animate:!reduced && preview == nil && initialID != item.id)
-          .frame(maxWidth:740).padding(.horizontal,42)
-          .textSelection(.enabled)
+  private func page(_ size:CGSize) -> some View {
+    let compact = size.height < 385
+    let fontSize = min(compact ? 30 : 44, size.width * 0.057) + zoom * 2
+    let current = (preview ?? visibleID).flatMap { id in rows.lastIndex { $0.id == id } } ?? rows.indices.last
+    let baseline = size.height * (compact ? 0.38 : 0.41)
+    let motion = !reduced && contrast != .increased && preview == nil && arriving == rows.last?.id
+    return ZStack(alignment:.topLeading) {
+      if let i = current {
+        let item = rows[i]
+        if i > 0 {
+          let prior = rows[i-1]
+          let priorText = ReadingExcerpt.ending(prior.entry.text,width:size.width,size:fontSize*0.72,lines:compact ? 1 : 2)
+          VStack(alignment:.leading,spacing:8) {
+            if prior.author != item.author { byline(prior,earlier:true) }
+            Text(verbatim:priorText).accessibilityLabel(prior.entry.text)
+              .font(.system(size:fontSize * 0.72,design:.serif)).lineSpacing(4)
+              .lineLimit(compact ? 1 : 2).truncationMode(.head)
+          }.opacity(contrast == .increased ? 0.85 : 0.57)
+            .frame(width:size.width,height:baseline-(compact ? 21 : 40),alignment:.bottomLeading)
+        }
+        let available = size.height-baseline-(compact ? 28 : 34)
+        let lines = max(1,min(compact ? 3 : 4,Int(available/(fontSize*1.35))))
+        let excerpt = ReadingExcerpt.ending(item.entry.text,width:size.width,size:fontSize,lines:lines)
+        VStack(alignment:.leading,spacing:compact ? 8 : 12) {
+          byline(item,earlier:false)
+          SettlingText(text:excerpt,size:fontSize,animate:motion,lines:lines)
+            .accessibilityLabel(item.entry.text)
+            .textSelection(.enabled)
+        }.frame(width:size.width,height:size.height-baseline,alignment:.topLeading)
+          .opacity(fading ? 0.16 : 1)
+          .id(item.id).transition(.identity)
+          .offset(y:baseline)
       } else {
-        Text("Ready for the first phrase").foregroundStyle(.white.opacity(0.7)).font(.title3)
+        Text("Ready for the first phrase")
+          .font(.system(size:fontSize*0.82,design:.serif)).foregroundStyle(.secondary)
+          .frame(width:size.width,height:size.height,alignment:.center)
       }
-    }.id(item?.id).transition(.opacity)
+    }.frame(width:size.width,height:size.height,alignment:.topLeading)
+
+  }
+
+  private func audience(_ short:Bool) -> some View {
+    HStack(spacing:short ? 14 : 20) {
+      ForEach(Array(people.prefix(5).enumerated()),id:\.offset) { _,name in
+        HStack(spacing:6) {
+          Circle().fill(color(name)).frame(width:6,height:6)
+            .overlay { Circle().stroke(color(name),lineWidth:1).padding(-3).opacity(speaking == name ? 1 : 0) }
+          Text(name).lineLimit(1).help(name)
+        }.foregroundStyle(speaking == name ? color(name) : ink.opacity(0.7))
+          .fontWeight(.medium)
+          .animation(reduced ? nil : .easeInOut(duration:0.45),value:speaking)
+      }
+      if people.count > 5 { Text("+\(people.count-5)").help(people.dropFirst(5).joined(separator:", ")) }
+    }.font(.system(size:13))
   }
 
   var body: some View {
-    let voice = speaking ?? lastVoice
-    let shown = preview.flatMap { id in rows.first { $0.id == id } } ?? rows.last
     GeometryReader { geo in
-      let short = geo.size.height < 645
-      ZStack {
-        Silk(active:expanded ? nil : people.firstIndex(of:voice ?? "")).opacity(expanded ? 0.08 : 1)
+      let short = geo.size.height < 640
+      let column = min(760,geo.size.width * 0.77)
+      VStack(spacing:0) {
+        HStack(spacing:6) {
+          leading()
+          Spacer(minLength:8)
+          trailing()
+        }.overlay {
+          VStack(spacing:4) {
+            Text(title).font(.system(size:17,weight:.semibold)).lineLimit(1)
+            HStack(spacing:6) {
+              Circle().fill(StageInk.color(0,dark:dark)).frame(width:6,height:6)
+              Text(status).font(.system(size:12)).foregroundStyle(ink.opacity(0.7)).lineLimit(1).help(status)
+            }
+          }.frame(maxWidth:geo.size.width * 0.35)
+        }.padding(.horizontal,22).padding(.top,short ? 12 : 20).padding(.bottom,short ? 12 : 24)
         if expanded {
-          reading().environment(\.liveNames,people).frame(maxWidth:860).padding(.horizontal,40)
-            .padding(.top,88).padding(.bottom,102)
+          reading().environment(\.liveNames,people).frame(maxWidth:840)
+            .padding(.horizontal,36).padding(.bottom,16)
         } else {
-          faces(short || people.count > 5)
-            .position(x:geo.size.width*0.5,y:geo.size.height*0.25)
-          if !short, preview == nil, let prior = rows.dropLast().last {
-            Text(verbatim:prior.entry.text).font(.system(size:16,design:.rounded))
-              .foregroundStyle(.white.opacity(0.52)).lineLimit(1).truncationMode(.head)
-              .frame(maxWidth:550).padding(.horizontal,44)
-              .position(x:geo.size.width*0.5,y:geo.size.height*0.545)
-              .id(prior.id).transition(.opacity)
-              .accessibilityHidden(true)
-          }
-          phrase(shown,small:short)
-            .position(x:geo.size.width*0.5,y:geo.size.height*(short ? 0.65 : 0.68))
-            .animation(reduced || preview != nil ? nil : .easeInOut(duration:1.15),value:shown?.id)
+          GeometryReader { sheet in page(sheet.size) }
+            .frame(width:column)
+          VStack(spacing:1) {
+            audience(short)
+            if !rows.isEmpty {
+              ConversationStrip(rows:rows,tint:color,preview:$preview,read:reveal)
+            }
+          }.frame(width:column).padding(.bottom,short ? 9 : 22)
         }
-        VStack(spacing:0) {
-          HStack(spacing:10) {
-            leading()
-            Spacer()
-            trailing()
-          }.overlay {
-            VStack(spacing:4) {
-              Text(title).font(.system(size:19,weight:.semibold)).lineLimit(1)
-              HStack(spacing:6) {
-                Circle().fill(Color.mint).frame(width:6,height:6)
-                Text(status).font(.callout).foregroundStyle(.white.opacity(0.72)).lineLimit(1)
-              }
-            }.frame(maxWidth:geo.size.width * 0.39)
-          }
-          Spacer()
-          if !expanded {
-            ConversationStrip(rows:rows,tint:color,preview:$preview,read:reveal)
-              .frame(maxWidth:630).padding(.horizontal,36).padding(.bottom,short ? 6 : 14)
-          }
-          HStack(spacing:10) {
-            StageButton(label:expanded ? "Hide transcript" : "Transcript",icon:"text.alignleft",selected:expanded,perform:toggle)
-            controls()
-          }.padding(8).background(.ultraThinMaterial,in:Capsule()).overlay(Capsule().strokeBorder(.white.opacity(0.11))).clipShape(Capsule())
-        }.padding(.horizontal,24).padding(.top,22).padding(.bottom,short ? 18 : 32)
-      }.background(Color(red:0.045,green:0.046,blue:0.11).ignoresSafeArea())
-       .foregroundStyle(.white).environment(\.colorScheme,.dark)
-    }.onAppear { initialID = rows.last?.id }.task(id:rows.last?.id) {
-      lastVoice = rows.last?.author
-      try? await Task.sleep(nanoseconds:3_800_000_000)
-      if !Task.isCancelled {lastVoice = nil}
-    }
+        HStack(spacing:4) {
+          StageButton(label:expanded ? "Back to live" : "Transcript",icon:expanded ? "arrow.left" : "text.alignleft",selected:expanded,perform:toggle)
+          Divider().frame(height:18).padding(.horizontal,4)
+          controls()
+        }.padding(6)
+          .background {
+            Capsule().fill(Color.white.opacity(dark ? 0.055 : 0.9))
+              .shadow(color:.black.opacity(dark ? 0.12 : 0.055),radius:10,y:3)
+          }.overlay(RoundedRectangle(cornerRadius:24,style:.circular).strokeBorder(ink.opacity(0.09)))
+          .padding(.bottom,short ? 16 : 30)
+      }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        .foregroundStyle(ink).background(paper.ignoresSafeArea())
+    }.onChange(of:expanded) {
+      preview = nil
+      showLatest()
+    }.onChange(of:preview) { showLatest() }
+      .task(id:rows.last?.id) {
+        guard !expanded, preview == nil, !reduced, contrast != .increased,
+              let old = visibleID, old != rows.last?.id, rows.contains(where:{ $0.id == old }) else {
+          showLatest()
+          return
+        }
+        // Fade only the outgoing thought. Swap both positions together, without
+        // interpolating between text layouts or leaving an empty frame.
+        withAnimation(.easeInOut(duration:0.26)) { fading = true }
+        do { try await Task.sleep(for:.milliseconds(270)) } catch { return }
+        guard fading, !Task.isCancelled else { return }
+        arriving = rows.last?.id
+        visibleID = arriving
+        fading = false
+      }
+  }
+
+  private func showLatest() {
+    visibleID = rows.last?.id
+    arriving = nil
+    fading = false
   }
 }
-
 
 // Runs only for the sample transcript. No microphone or network involved.
 struct DemoTransport: View {

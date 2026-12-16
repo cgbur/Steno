@@ -552,7 +552,7 @@ struct SessionView: View {
     let present = speech.reduce(into:names) { list, item in
       if !list.contains(item.author) { list.append(item.author) }
     }
-    return LiveStage(title:target.title,status:"Live transcript · Demo",people:present,rows:speech,
+    return LiveStage(title:target.title,status:"Live transcript · Demo",people:present,rows:speech,zoom:CGFloat(zoom),
       expanded:expanded,toggle:{
         highlight = nil
         if expanded { readingPractice.remove(target) } else { readingPractice.insert(target) }
@@ -576,7 +576,7 @@ struct SessionView: View {
         }
         StageButton(label:"Leave",icon:"rectangle.portrait.and.arrow.right",destructive:true,perform:endDemo)
       } reading: {
-        timeline(wide:false).environment(\.readingSize,18 + CGFloat(zoom)*1.5)
+        timeline(wide:false).environment(\.readingSize,20 + CGFloat(zoom)*1.5)
       }
   }
 

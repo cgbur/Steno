@@ -69,10 +69,10 @@ extension SessionView {
     generator.requestedTimeToleranceAfter = .zero
     print("Frame rate",try await tracks[0].load(.nominalFrameRate))
     generator.maximumSize = CGSize(width:750,height:500)
-    for second in [1,5,10,14] {
+    for second in [1,1.3,1.45,1.7,2.1,5,7.1,10,14] {
       let (image,_) = try await generator.image(at:CMTime(seconds:Double(second),preferredTimescale:600))
       let data = NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:])!
-      try data.write(to:file.deletingLastPathComponent().appendingPathComponent("sample-\(second).png"))
+      try data.write(to:file.deletingLastPathComponent().appendingPathComponent("sample-\(Int((second*100).rounded())).png"))
     }
     print("Verified silent demo",file.lastPathComponent)
   }

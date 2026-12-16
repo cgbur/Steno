@@ -48,9 +48,9 @@ enum SessionCheck {
     return board.string(forType: .string)!
   }
 
-  static func render(_ name: String, dark: Bool = false, compact: Bool = false) async {
+  static func render(_ name: String, dark: Bool = false, compact: Bool = false, short: Bool = false) async {
     NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-    window.setContentSize(NSSize(width: compact ? 825 : 1180, height: 780))
+    window.setContentSize(NSSize(width: short ? 740 : compact ? 825 : 1180, height: short ? 573 : 780))
     try! await Task.sleep(nanoseconds: 320_000_000)
     let host = window.contentView!
     host.layoutSubtreeIfNeeded()
@@ -492,12 +492,37 @@ extension SessionView {
       select(.library)
       joinDemo(preview:true)
       precondition(practicing && !mic.active && !mic.finishing)
+      precondition(PhraseIndex(count:0).index(at:0,width:200) == nil)
+      let map = PhraseIndex(count:3)
+      precondition(map.index(at:-2,width:300) == 0 && map.index(at:100,width:300) == 1)
+      precondition(map.index(at:300,width:300) == 2 && map.index(at:10,width:0) == nil)
       await SessionCheck.render("stage-idle")
       advanceExample()
       try? await Task.sleep(nanoseconds:2_100_000_000)
       await SessionCheck.render("stage-demo")
+      await SessionCheck.render("stage-short",short:true)
+      advanceExample()
+      try? await Task.sleep(nanoseconds:2_400_000_000)
+      await SessionCheck.render("stage-night",dark:true)
+      await SessionCheck.render("stage-day")
       readingPractice.insert(room)
       await SessionCheck.render("stage-reading")
+      await SessionCheck.render("stage-reading-dark",dark:true)
+      let full = SessionCheck.transcript(in:SessionCheck.window.contentView)!
+      precondition(full.string.contains("Let’s confirm our return train") && full.string.contains("Maya Chen"))
+      full.selectAll(nil)
+      precondition(SessionCheck.checkCopy(full).contains("The tickets are in the app."))
+      perform(.hideLive)
+      precondition(!readingPractice.contains(room) && !mic.active)
+      let longText = String(repeating:"We can meet in front of the station, by the little bookshop. ",count:6)
+      let excerpt = ReadingExcerpt.ending(longText,width:560,size:44,lines:2)
+      precondition(excerpt.hasPrefix("… ") && longText.contains(excerpt.dropFirst(2)) && excerpt.hasSuffix("bookshop."))
+      conversations[room, default:[]].append(Message(entry:Entry(id:999,ms:130000,unixMS:messages.last!.entry.unixMS+14000,
+        pending:false,text:longText,speech:true),author:"Leo"))
+      zoom = 7
+      try? await Task.sleep(nanoseconds:2_800_000_000)
+      await SessionCheck.render("stage-zoom",short:true)
+      zoom = 0
       endDemo()
       try! FileManager.default.removeItem(at: file)
       print("Mounted UI passed: pending speech → join → leave → return → stop → reopen → search → edit → redact")
