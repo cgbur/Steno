@@ -6,6 +6,7 @@ cargo build --locked
 variant=""
 case "${1:-}" in
   "") ;;
+  --pair) variant=Pair ;;
   --studio) variant=Studio ;;
   --preview) variant=Preview ;;
   --review) variant=Review ;;

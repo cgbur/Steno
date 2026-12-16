@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Panel { case settings, commands, switcher, search, invite, agent }
+enum Panel { case settings, commands, switcher, search, invite, agent, pair }
 
 enum Destination: String, CaseIterable {
   case solo = "My transcripts", night = "Night train", maya = "Maya", leo = "Leo"
@@ -10,7 +10,7 @@ enum Destination: String, CaseIterable {
 
 enum Action: Hashable {
   case switcher, invite, showLive, hideLive, startMic, pauseMic, resumeMic
-  case settings, find, demo, solo, stopMic, theme(Appearance)
+  case settings, find, demo, pair, solo, stopMic, theme(Appearance)
 
   var label: String {
     switch self {
@@ -18,6 +18,7 @@ enum Action: Hashable {
     case .settings: "Open Settings"
     case .find: "Find in timeline"
     case .demo: "Browse shared examples"
+    case .pair: "Open Pairing Demo"
     case .solo: "Open My transcripts"
     case .invite: "Start Demo Transcript…"
     case .showLive: "View Live Transcript"
@@ -35,6 +36,7 @@ enum Action: Hashable {
     case .settings: "gearshape"
     case .find: "magnifyingglass"
     case .demo: "person.3"
+    case .pair: "lock.laptopcomputer"
     case .solo: "person"
     case .invite: "person.2"
     case .showLive, .hideLive: "text.document"

@@ -40,6 +40,7 @@ func clock(_ ms: UInt64) -> String {
       do { try HistoryDB.checkKeychain(); exit(0) }
       catch { print("Disposable Keychain check failed: \(error)"); exit(1) }
     }
+    if CommandLine.arguments.contains("--check-pair") { PairBridge.check(); exit(0) }
     if CommandLine.arguments.contains("--check") {
       st_add("Typed ✓", false, 0)
       st_add("Speech fixture", true, 0)
@@ -84,7 +85,7 @@ func clock(_ ms: UInt64) -> String {
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 struct SessionView: View {
-  @ViewState private var room: Room = CommandLine.arguments.contains("--demo") ? .library : .solo
+  @ViewState private var room: Room = (CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--pair-demo")) ? .library : .solo
   @ViewState private var conversations = Dictionary(uniqueKeysWithValues:
     Room.all.map { ($0, Library.seed($0)) })
   @ViewState private var readingPractice = Set<Room>()
@@ -108,6 +109,7 @@ struct SessionView: View {
   @ViewState private var demoMarks: [Room: Set<UInt64>] = [:]
   @StateObject private var book = Notebook()
   @StateObject private var access = AgentAccess()
+  @StateObject private var pairDemo = PairPreviewModel()
   @ViewState private var sharing: Record?
   @ViewState private var highlight: UInt64?
   @ViewState private var jumpToken = UUID()
@@ -136,6 +138,7 @@ struct SessionView: View {
   private var actions: [Action] {
     var available: [Action] = [.settings, .find]
     available += [.switcher, demo ? .solo : .demo]
+    if book.active == nil && !mic.active && !mic.finishing { available.append(.pair) }
     if let primaryAction { available.append(primaryAction) }
     if (mic.active || book.active != nil) && !ending { available.append(.stopMic) }
     return available + Appearance.allCases.map(Action.theme)
@@ -154,6 +157,7 @@ struct SessionView: View {
     case .settings: panel = .settings
     case .find: panel = .search
     case .demo: select(.library)
+    case .pair: if actions.contains(.pair) { panel = .pair }
     case .solo: select(.solo)
     case .theme(let choice): appearance = choice
     case .showLive, .hideLive, .invite, .startMic, .resumeMic, .pauseMic:
@@ -328,6 +332,9 @@ struct SessionView: View {
       }
       Spacer()
       AccessIndicator(access: access)
+      if room == .library && actions.contains(.pair) {
+        Button("Pairing demo…") { perform(.pair) }
+      }
       if room == .library && current == nil {
         Button("Start demo…") { perform(.invite) }
       }
@@ -522,9 +529,11 @@ struct SessionView: View {
   @ViewBuilder var overlay: some View {
     if let panel {
       ZStack {
-        Color.clear.contentShape(Rectangle()).onTapGesture { self.panel = nil }
+        Color.black.opacity(panel == .pair ? 0.18 : 0).contentShape(Rectangle()).onTapGesture { if panel != .pair { self.panel = nil } }
         Group {
-          if panel == .agent, let sharing {
+          if panel == .pair {
+            PairPreview(model: pairDemo) { self.panel = nil }
+          } else if panel == .agent, let sharing {
             AgentConsent(record: sharing, access: access) { self.panel = nil }
           } else if panel == .settings {
             Preferences(mic: mic) { self.panel = nil }
@@ -547,6 +556,7 @@ struct SessionView: View {
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary))
         .shadow(color: .black.opacity(0.18), radius: 22, y: 8)
+        .padding(panel == .pair ? 18 : 0)
       }
     }
   }
@@ -598,7 +608,8 @@ struct SessionView: View {
         #else
         mic.refreshInputs()
         if room == .solo { book.open() }
-        if demo && CommandLine.arguments.contains("--practice") { joinDemo(preview: true) }
+        if CommandLine.arguments.contains("--pair-demo") { perform(.pair) }
+        else if demo && CommandLine.arguments.contains("--practice") { joinDemo(preview: true) }
         #endif
       }
       .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
@@ -611,6 +622,7 @@ struct SessionView: View {
       }
       .onChange(of: book.ready) { _, ready in if !ready { access.revoke() } }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+        pairDemo.shutdown()
         access.revoke()
       }
       .onDisappear {

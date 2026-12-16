@@ -2,7 +2,7 @@
 
 Steno is a private transcript library for macOS. Start your microphone, mark a decision as it happens, and return to the exact words later. Speech recognition and search run on your Mac. Keep using your usual calling app for audio.
 
-**Local developer preview.** Personal transcription, encrypted history, bookmarks, search, editing and copying work locally. Steno hears the selected microphone only. It does no speaker identification. Shared transcripts are scripted examples. There are no live invites, calls or hosted accounts. The bundled [read-only MCP helper](docs/agent.md) can give a local agent temporary access to one finished transcript or its bookmarked phrases. It requires explicit approval.
+**Local developer preview.** Personal transcription, encrypted history, bookmarks, search, editing and copying work locally. Steno hears the selected microphone only. It does no speaker identification. Shared examples use scripted speech. The pairing demo exchanges that text between two encrypted stores on the same Mac. There are no live invites, calls or hosted accounts. The bundled [read-only MCP helper](docs/agent.md) can give a local agent temporary access to one finished transcript or its bookmarked phrases. It requires explicit approval.
 
 ## Run on Apple silicon
 
@@ -34,6 +34,7 @@ An explicitly chosen missing input stops capture. Reconnect it or choose another
 cargo test --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 target/Steno.app/Contents/MacOS/Steno --check
+target/Steno.app/Contents/MacOS/Steno --check-pair
 ./test-audio.sh
 ./test-ui.sh
 ./test-pair.sh
@@ -52,13 +53,27 @@ Redaction removes local text from the live database, previews and search. It can
 
 The standalone development relay and the app’s optional `--check` probe use only fixed status messages. A false probe is normal. The separate encrypted test runs its own short-lived loopback relay. It never reads your private library.
 
+## Try pairing on one Mac
+
+Open **Shared examples → Pairing demo** or use **⇧⌘P → Open Pairing Demo**. Finish any personal recording first. To launch an isolated build directly into this view, run the following from the repository.
+
+```sh
+./build.sh --pair
+open target/StenoPair.app --args --pair-demo
+```
+
+1. Compare the codes on Maya’s and Leo’s sides. Approve both within five minutes. **Start over** generates new identities and codes.
+2. Add a sample phrase from each speaker. Both copies should show the same text. The highlighted timestamps belong to the speaker who can correct or redact that phrase.
+3. **Disconnect** and change a phrase on Maya’s side. Her copy shows **Queued** while Leo’s still shows the previous words. **Reconnect** and check that they agree.
+4. **Done** discards the two temporary copies. This test uses one app process and two independent local databases. It never requests microphone access or contacts another Mac. Use fictional corrections.
+
 ## Two-client local test
 
 Run `./test-pair.sh target/StenoStudio.app` after `./build.sh --studio`. For the default bundle use `./test-pair.sh`. The script passes the two recognized synthetic sentences from the audio check to independent Rust devices. For a faster protocol-only test with fixed strings, run `cargo test --locked -p steno-peer -- --nocapture`.
 
 The two clients run on separate threads with independent keys and temporary SQLCipher files. They authenticate pinned keys with [Noise KK](https://noiseprotocol.org/noise.html) via [snow](https://docs.rs/snow/latest/snow/) and exchange encrypted updates and receipts over actual loopback WebSockets. Tests cover rejected keys and altered ciphertext, lost receipts, duplicate delivery, offline edits, restart, ordering, redaction and batch limits. A plaintext scan of frames and files is a regression check, not a security audit.
 
-The harness supplies the trusted public keys directly. It has no user-facing pairing, account authentication, remote mailbox, group membership or GUI integration. Both devices must be online together. The routed test keeps the same sockets open for concurrent speech, corrections and redactions. It checks revoked access and retries across reconnects. Run `cargo test --locked -p steno-peer --test routed -- --nocapture` for aggregate routing counters. See [interaction decisions and remaining work](docs/interaction.md).
+The local harness supplies the trusted public keys directly. The preview exercises the approval flow. It cannot establish trust between separate Macs. Remote invitations, account authentication, remote mailboxes and group membership remain unimplemented. Both devices must be online together. The routed test keeps the same sockets open for concurrent speech, corrections and redactions. It checks revoked access and retries across reconnects. Run `cargo test --locked -p steno-peer --test routed -- --nocapture` for aggregate routing counters. See [interaction decisions and remaining work](docs/interaction.md).
 
 ## Relay operations
 

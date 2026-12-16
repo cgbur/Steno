@@ -17,7 +17,7 @@ enum SessionCheck {
     window.contentView = NSHostingView(rootView: Root())
     window.center()
     window.orderBack(nil)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 30) { fatalError("UI test timeout") }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 45) { fatalError("UI test timeout") }
     app.run()
     exit(1)
   }
@@ -58,6 +58,55 @@ enum SessionCheck {
 }
 
 extension SessionView {
+  @MainActor func checkPairPreview() async {
+    func settle() async {
+      for _ in 0..<300 {
+        try! await Task.sleep(nanoseconds: 20_000_000)
+        if !pairDemo.busy && pairDemo.state != nil { break }
+      }
+      precondition(pairDemo.state != nil && pairDemo.failure == nil && !pairDemo.busy)
+    }
+    select(.library)
+    precondition(actions.contains(.pair))
+    perform(.pair)
+    await settle()
+    await SessionCheck.render("pair-verify")
+    pairDemo.send("approve", side: 0)
+    await settle()
+    precondition(pairDemo.state!.copies[0].approved && !pairDemo.state!.paired)
+    await SessionCheck.render("pair-half", dark: true, compact: true)
+    pairDemo.send("approve", side: 1)
+    await settle()
+    precondition(pairDemo.state!.online)
+    for side in [0, 1, 0, 1] {
+      pairDemo.send("advance", side: side)
+      await settle()
+    }
+    let pair = pairDemo.state!
+    precondition(pair.messages(for: 0).map(\.display) == pair.messages(for: 1).map(\.display))
+    precondition(pair.messages(for: 0).map(\.entry.ms) == [2000, 9000, 15000, 22000])
+    await SessionCheck.render("pair-shared")
+    precondition(pairDemo.state!.copies.allSatisfy { $0.rows.count == 4 && !$0.pending })
+    pairDemo.send("disconnect")
+    await settle()
+    pairDemo.send("edit", side: 0, phrase: 2, text: "Let’s take the morning ferry.")
+    await settle()
+    pairDemo.send("redact", side: 0, phrase: 4)
+    await settle()
+    precondition(pairDemo.state!.copies[0].pending && !pairDemo.state!.copies[1].pending)
+    precondition(pairDemo.state!.copies[1].rows[2].text != nil)
+    await SessionCheck.render("pair-offline", dark: true, compact: true)
+    pairDemo.send("reconnect")
+    await settle()
+    precondition(pairDemo.state!.copies.allSatisfy { !$0.pending && $0.rows[2].text == nil && $0.rows[0].revision == 2 })
+    await SessionCheck.render("pair-restored", compact: true)
+    panel = nil
+    try! await Task.sleep(nanoseconds: 120_000_000)
+    precondition(pairDemo.state == nil && !mic.active && book.items.isEmpty)
+    select(.solo)
+    print("Paired preview passed isolated approvals, offline divergence, reconnect and cleanup")
+  }
+
   func runFixtures() {
     Task { @MainActor in
       let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -65,6 +114,7 @@ extension SessionView {
       try! HistoryDB.open(file.path, key, true)
       book.activate()
       await SessionCheck.render("empty")
+      await checkPairPreview()
       precondition(book.saveNote("Standalone route map"))
       precondition(primaryAction == .startMic && actions.contains(.startMic))
       precondition(Action.startMic.matches("start session") && Action.invite.matches("start"))
@@ -73,7 +123,7 @@ extension SessionView {
       panel = .commands
       await SessionCheck.render("commands")
       perform(.startMic)
-      precondition(panel == nil && mic.active)
+      precondition(panel == nil && mic.active && !actions.contains(.pair))
       let id = book.active!
       precondition(!book.canMark)
       let start = st_ms()

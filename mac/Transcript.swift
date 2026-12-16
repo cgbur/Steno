@@ -282,6 +282,7 @@ struct TranscriptPage: View {
   let wide: Bool
   let highlight: UInt64?
   var solo = false
+  var emphasizeEdits = false
   let edit: (Message) -> Void
   let redact: (Message) -> Void
   var marks = Set<UInt64>()
@@ -292,7 +293,9 @@ struct TranscriptPage: View {
   @ViewState private var positions: [UInt64: CGFloat] = [:]
 
   private func timestamp(_ row: Passage) -> some View {
-    Menu {
+    let editable = row.messages.contains(where: \.canRedact)
+    let accented = (emphasizeEdits && editable) || row.messages.contains { marks.contains($0.id) }
+    return Menu {
       ForEach(row.messages.filter { !$0.entry.pending }) { phrase in
         Section(phrase.date.formatted(date: .abbreviated, time: .standard)) {
           Text(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
@@ -307,10 +310,10 @@ struct TranscriptPage: View {
       }
     } label: {
       Text(clock(row.first.entry.ms)).font(.caption.monospacedDigit())
-        .foregroundStyle(row.messages.contains { marks.contains($0.id) } ? Color.accentColor : Color.secondary)
+        .foregroundStyle(accented ? Color.accentColor : Color.secondary)
     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-      .disabled(row.messages.allSatisfy { $0.entry.pending })
-      .help("Phrase times, bookmarks, edits and redaction")
+      .disabled(row.messages.allSatisfy { $0.entry.pending } || (emphasizeEdits && !editable))
+      .help(emphasizeEdits ? (editable ? "Edit or redact this phrase" : "Only the speaker can make changes") : "Phrase times, bookmarks, edits and redaction")
   }
 
   var body: some View {

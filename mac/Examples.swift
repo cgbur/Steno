@@ -60,7 +60,7 @@ extension Room {
 }
 
 extension Message {
-  var display: String { Destination(rawValue: author)?.display ?? author }
+  var display: String { displayName ?? Destination(rawValue: author)?.display ?? author }
   var erased: Message {
     Message(entry: Entry(id: id, ms: entry.ms, unixMS: entry.unixMS, pending: false,
                          text: "Message redacted", speech: false), author: author, fixture: .removed)

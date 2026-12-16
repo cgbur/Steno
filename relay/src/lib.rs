@@ -76,7 +76,21 @@ pub fn accept_pair(
         return Err("local relay requires loopback".into());
     }
     let accept = || -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
-        let (stream, _) = listener.accept()?;
+        // A nonblocking listener lets native previews abandon the rendezvous
+        // if either client fails before starting its WebSocket upgrade.
+        let start = std::time::Instant::now();
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && start.elapsed() < TIMEOUT =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
+        stream.set_nonblocking(false)?;
         limit(&stream)?;
         let mut role = None;
         let ws = tungstenite::accept_hdr_with_config(

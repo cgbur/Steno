@@ -328,6 +328,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.2",
+ "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
 ]
@@ -1020,11 +1021,14 @@ version = "0.1.0"
 name = "steno-mac"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "getrandom 0.4.4",
  "libc",
  "rusqlite",
+ "serde",
  "serde_json",
  "steno-core",
+ "steno-peer",
  "steno-relay",
  "subtle",
  "tempfile",
@@ -1039,6 +1043,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "snow",
  "steno-relay",
  "tempfile",

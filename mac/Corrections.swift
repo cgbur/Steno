@@ -17,6 +17,7 @@ extension Message {
 
 struct CorrectionSheet: View {
   let correction: Correction
+  var maxBytes: Int? = nil
   let save: (String) -> Void
   @Environment(\.dismiss) private var dismiss
   @ViewState private var text = ""
@@ -27,11 +28,14 @@ struct CorrectionSheet: View {
       Text(correction.message.entry.speech ? "Edit phrase" : "Edit message").font(.title2.bold())
       TextEditor(text: $text).focused($focused).font(.body).frame(height: 118)
         .padding(8).background(.background, in: RoundedRectangle(cornerRadius: 8))
+      if let maxBytes, text.utf8.count > maxBytes {
+        Text("Shorten this phrase to fit the 1,024-byte limit.").foregroundStyle(.orange)
+      }
       HStack {
         Spacer()
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
         Button("Save") { save(text.trimmingCharacters(in: .whitespacesAndNewlines)); dismiss() }
-          .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.utf8.count > (maxBytes ?? Int.max))
           .keyboardShortcut(.defaultAction)
       }
     }.padding(22).frame(width: 450)

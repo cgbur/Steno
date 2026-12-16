@@ -1,10 +1,11 @@
-//! Loopback-only encrypted pair sync. Neither the GUI nor My Notes is attached.
+//! Loopback-only encrypted pair sync. The paired preview uses temporary stores, separate from personal history.
 use anyhow::{ensure, Result};
 use rusqlite::{ffi, params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use snow::Builder;
 use std::{net::SocketAddr, os::unix::fs::OpenOptionsExt, path::Path};
 use zeroize::Zeroizing;
+pub mod local;
 mod wire;
 pub use wire::{PairSession, Route};
 

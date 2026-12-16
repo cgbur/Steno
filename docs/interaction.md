@@ -34,6 +34,10 @@ Search folds case and accents, accepts fragments and ordered noncontiguous chara
 
 ## Local pair experiment
 
+**Pairing demo** is a separate local exercise for Maya and Leo. The window shows both stores in one process. Each side creates a new identity, computes a comparison string from both ordered public keys, and needs explicit approval. After five minutes the pending comparison expires. A changed key invalidates approval. The fixture holds the original full keys and pins them before connecting. This flow illustrates verification. A remote version still needs independent invitations and a reviewed verification protocol.
+
+A manual step supplies the next scripted utterance at a preset time. Rust routes the encrypted packets through the local text gateway. Disconnect drops both client sessions. Each device can keep its own changes queued until a fresh handshake and delivery. Editing and redacting affect only the speaker’s own records. A marker remains after redaction. Closing or resetting the demo drops the temporary stores and keys. A crash could leave encrypted temporary files behind. Personal history, microphone capture, and agent grants are outside this exercise.
+
 The peer library accepts loopback socket addresses only. Each encrypted store binds to one endpoint and one pinned peer. The harness compares public keys with independently generated device values held in the test process. Database secrets are separate from Noise private keys. The test keeps database secrets in memory for reopening and deletes temporary stores on completion.
 
 The test relay accepts two WebSocket connections on an ephemeral loopback port. Routes assign roles only. Device authentication comes from a fresh `Noise_KK_25519_ChaChaPoly_BLAKE2s` handshake with a versioned endpoint prologue. Peers exchange no application data before the handshake completes. The relay can observe addresses, traffic sizes, timing and roles, interrupt delivery or deny service. The status listener never forwards content.
@@ -46,6 +50,7 @@ Each client queues the latest version of each local entry in SQLCipher. The bina
 - [ ] Plan recovery and migration for local keys and databases. Preview retention effects before offering any purge. Keep manual deletion as the default and never delete automatically today.
 - [ ] Keep personal storage independent of accounts and relay addresses. Design configurable endpoints and replaceable authentication behind a common interface. Scope identity, sessions, device trust and credentials per server. Reject cross-endpoint credential forwarding, including redirects.
 - [x] Exercise encrypted two-client delivery on loopback with independent identity keys, encrypted stores and authenticated updates.
-- [ ] Design human-verifiable device invitations, app pairing, protected network transport, account authentication, mailbox limits and membership key changes. Review the protocol and key lifecycle before enabling real private communication.
+- [x] Show two local copies in the native app and exercise both approvals, corrections, offline redaction and reconnect with disposable identities.
+- [ ] Design human-verifiable device invitations, cross-Mac pairing, protected network transport, account authentication, mailbox limits and membership key changes. Review the protocol and key lifecycle before enabling real private communication.
 - [ ] Test transcript access, late joins, author ordering, reconnect, revocation and redaction propagation across two Macs.
 - [ ] Review redistribution terms, signing, notarization and upgrade permissions before distribution.
