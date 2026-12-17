@@ -185,6 +185,7 @@ final class Microphone: ObservableObject {
 
   private var token = UUID()
   private var capture: Capture?
+  private var activity: CaptureActivity?
   // Capture onset → phrase ID. Use the same onset for pending and final rows.
   private(set) var pending: [UInt64: UInt64] = [:]
   private var decoding: Set<UInt64> = []
@@ -233,7 +234,10 @@ final class Microphone: ObservableObject {
   }
 
   fileprivate func started() {
-    if active { didBegin() }
+    if active {
+      if activity == nil { activity = CaptureActivity() }
+      didBegin()
+    }
     if active && pending.isEmpty { status = Activity.listening.rawValue }
   }
 
@@ -285,6 +289,7 @@ final class Microphone: ObservableObject {
     for ms in Array(pending.keys) { commit("", ms) }
     capture?.owner = nil
     capture = nil
+    activity = nil
     current = nil
     refreshInputs()
     finishing = false

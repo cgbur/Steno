@@ -256,6 +256,7 @@ private final class MeetingTap: @unchecked Sendable {
   }
 
   private var session: MeetingTap?
+  private var activity: CaptureActivity?
   private var closing: Task<Void,Never>?
   deinit { if closing == nil { session?.close {} } }
 
@@ -280,6 +281,7 @@ private final class MeetingTap: @unchecked Sendable {
       }
       guard session === run, closing == nil else { throw CancellationError() }
       if Task.isCancelled { await stop(); throw CancellationError() }
+      activity = CaptureActivity()
     } catch {
       if session === run && closing == nil { session = nil }
       throw error
@@ -292,6 +294,7 @@ private final class MeetingTap: @unchecked Sendable {
     let task = Task { () -> Void in
       await withCheckedContinuation { done in session.close { done.resume() } }
       self.session = nil
+      activity = nil
       closing = nil
     }
     closing = task

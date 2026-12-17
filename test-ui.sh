@@ -8,6 +8,9 @@ mkdir -p target/ui
 # Compile the check extension in the same file as the private view actions.
 cat mac/Steno.swift tests/SessionCheck.swift >target/ui/Steno.swift
 flags=(-D STENO_UI_CHECK)
+if [[ "${1:-}" == --studies ]]; then
+  flags+=(-D STENO_STUDIES tests/StudyCheck.swift tests/AmbientStudy.swift tests/ReadingStudy.swift)
+fi
 if [[ "${STENO_RENDER_SAMPLE:-}" == 1 ]]; then
   flags+=(-D STENO_RENDER_SAMPLE)
   cat tests/StageMovie.swift >>target/ui/Steno.swift

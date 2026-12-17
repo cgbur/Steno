@@ -11,6 +11,40 @@ enum SessionCheck {
     @ViewState var panel: Panel?
     var body: some View { SessionView(panel: $panel).background(Color(nsColor: .windowBackgroundColor)) }
   }
+  // Exercise real macOS assertions with simulated capture, without opening a device.
+  static func heldAssertions() -> Int {
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath:"/usr/bin/pmset")
+    task.arguments = ["-g","assertions"]
+    let output = Pipe()
+    task.standardOutput = output
+    try! task.run()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    task.waitUntilExit()
+    precondition(task.terminationStatus == 0)
+    let ours = "pid \(ProcessInfo.processInfo.processIdentifier)("
+    return String(decoding:data,as:UTF8.self).split(separator:"\n").filter {
+      $0.contains(ours) && $0.contains("PreventUserIdleSystemSleep") && $0.contains("Steno is transcribing audio")
+    }.count
+  }
+
+  static func checkPower() {
+    let first = Microphone()
+    let second = Microphone()
+    precondition(heldAssertions() == 0)
+    first.start()
+    first.start()
+    precondition(heldAssertions() == 1)
+    second.start()
+    precondition(heldAssertions() == 2)
+    first.stop("Simulated input loss")
+    precondition(heldAssertions() == 1)
+    second.stop()
+    second.stop()
+    precondition(heldAssertions() == 0)
+    print("macOS idle sleep assertions passed start, overlapping inputs, failure and stop")
+  }
+
   static func run() {
     #if STENO_AMI
     if ProcessInfo.processInfo.environment["STENO_AMI"] == "1" {
@@ -28,6 +62,7 @@ enum SessionCheck {
       try! PilotCheck().rehearse()
       exit(0)
     }
+    checkPower()
     try! WorkspaceDirectory.check()
     try! PilotVault.check()
     try! DocumentCheck.run()
@@ -41,6 +76,16 @@ enum SessionCheck {
     let app = NSApplication.shared
     app.appearance = NSAppearance(named: .aqua)
     window.titlebarAppearsTransparent = true
+    #if STENO_STUDIES
+    if CommandLine.arguments.contains("--studies") {
+      Task { @MainActor in
+        await StudyCheck.run()
+        exit(0)
+      }
+      app.run()
+      exit(1)
+    }
+    #endif
     if CommandLine.arguments.contains("--outlines") {
       let rows = OutlineStudy.sample
       window.contentView = NSHostingView(rootView:OutlineStudy(rows:rows))
@@ -633,13 +678,16 @@ extension SessionView {
       precondition(handleZoomKey(SessionCheck.shortcut("0")) && zoom == 0)
       precondition(handleCaptureKey(SessionCheck.shortcut()))
       precondition(!mic.active && book.active == id && primaryAction == .resumeMic)
+      precondition(SessionCheck.heldAssertions() == 0)
       precondition(handleCaptureKey(SessionCheck.shortcut()))
       precondition(mic.active && book.active == id)
+      precondition(SessionCheck.heldAssertions() == 1)
       let whole = TranscriptCopy.text(try! HistoryDB.transcript(id))
       precondition(whole.contains("Trail marker") && whole.contains("Last sentence.") && !whole.contains("Window seat"))
       print("Native multi-paragraph selection, selection during append, full copy and capture commands passed")
       stopTranscript()
       precondition(!mic.active && book.active == nil && !book.expanded.contains(id))
+      precondition(SessionCheck.heldAssertions() == 0)
       precondition(book.items.first { $0.id == id }?.markCount == 2)
       await SessionCheck.render("finished")
       precondition(!actions.contains(.threadLink) && access.transcript == nil && access.testClipboard == nil)

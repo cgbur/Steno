@@ -301,6 +301,11 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
     }.font(.system(size:13))
   }
 
+  private func transcriptButton(compact:Bool) -> some View {
+    StageButton(label:expanded ? "Back to live" : "Transcript",icon:expanded ? "arrow.left" : "text.alignleft",
+                iconOnly:compact,selected:expanded,perform:toggle)
+  }
+
   var body: some View {
     GeometryReader { geo in
       let short = geo.size.height < 640
@@ -317,7 +322,10 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
             }
           }
           Spacer(minLength:6)
-          HStack(spacing:0) { trailing() }.fixedSize()
+          HStack(spacing:0) {
+            if headline != nil { transcriptButton(compact:geo.size.width < 560) }
+            trailing()
+          }.fixedSize()
         }.padding(.horizontal,geo.size.width < 650 ? 21 : 33)
           .padding(.top,short ? 14 : 23).padding(.bottom,short ? 5 : 12)
         if expanded {
@@ -331,24 +339,32 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
             }
             .padding(.horizontal,geo.size.width < 650 ? 16 : 36).padding(.bottom,6)
         } else {
-          GeometryReader { sheet in page(sheet.size) }
-            .frame(width:column)
-          VStack(spacing:1) {
-            if headline == nil && (people.count > 1 || people.first != "You") { audience(short) }
-            PassageStrip(rows:rows,preview:$preview,read:reveal)
-              .overlay(alignment:.top) {
-                if headline != nil, let preview, let item = rows.last(where: { $0.id == preview }) {
-                  Text(clock(item.entry.ms)).font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary).offset(y:-17).allowsHitTesting(false)
-                }
+          GeometryReader { sheet in
+            let margin = geo.size.width < 650 ? CGFloat(14) : 26
+            let width = min(column,sheet.size.width - 2*(margin + 44 + 10))
+            ZStack(alignment:.trailing) {
+              page(CGSize(width:max(1,width),height:sheet.size.height))
+                .frame(maxWidth:.infinity)
+              PassageStrip(rows:rows,preview:$preview,read:reveal,vertical:true)
+                .padding(.vertical,short ? 8 : 30)
+                .padding(.trailing,margin)
+            }
+            .overlay(alignment:.bottom) {
+              if headline != nil, let preview, let item = rows.last(where: { $0.id == preview }) {
+                Text(clock(item.entry.ms)).font(.caption.monospacedDigit())
+                  .foregroundStyle(.secondary).allowsHitTesting(false)
               }
-          }.frame(width:column).padding(.bottom,short ? 9 : 22)
+            }
+          }
+          if headline == nil && (people.count > 1 || people.first != "You") { audience(short) }
         }
         HStack(spacing:4) {
-          StageButton(label:expanded ? "Back to live" : "Transcript",icon:expanded ? "arrow.left" : "text.alignleft",iconOnly:geo.size.width < 480,selected:expanded,perform:toggle)
-          Divider().frame(height:18).padding(.horizontal,4)
+          if headline == nil {
+            transcriptButton(compact:geo.size.width < 480)
+            Divider().frame(height:18).padding(.horizontal,4)
+          }
           controls()
-        }.padding(6).modifier(CallBar())
+        }.padding(6).modifier(CallBar()).padding(.top,short ? 6 : 16)
           .padding(.bottom,short ? 16 : 30)
       }.frame(maxWidth:.infinity,maxHeight:.infinity)
         .foregroundStyle(ink).background(ReadingPaper(reading:expanded,speakers:SpeakerWash(rows,names:palette ?? people)).ignoresSafeArea())

@@ -240,20 +240,45 @@ struct SessionView: View {
     }
   }
 
-  private var meetingInput: some View {
-    StageButton(label:localTrack.active ? "App audio on" : "Add app audio",
-                icon:localTrack.active ? "speaker.wave.2.fill" : "speaker") {
+  private var audioMenu: some View {
+    Button {
+      mic.refreshInputs()
       #if !STENO_UI_CHECK
       sources = MeetingAudio.choices()
       #endif
       choosingApp = true
-    }
-    .disabled(ending || pausing || !mic.active)
+    } label: {
+      HStack(spacing:7) {
+        if mic.active {
+          SpeechIndicator(active:true,speaking:mic.status == Activity.speech.rawValue)
+            .frame(width:21,height:21)
+        } else {
+          Image(systemName:"mic.slash").frame(width:21,height:21)
+        }
+        Text("Audio").font(.system(size:13,weight:.medium))
+        Image(systemName:"chevron.down").font(.caption2).foregroundStyle(.secondary)
+      }.padding(.horizontal,12).frame(height:36).contentShape(Capsule())
+    }.buttonStyle(.plain).disabled(ending || pausing || mic.finishing)
+    .help("Microphone and app audio · " + mic.deviceLabel)
+    .accessibilityValue(mic.active ? mic.status : "Paused")
     .popover(isPresented:$choosingApp,arrowEdge:.bottom) {
       VStack(alignment:.leading,spacing:12) {
+        Text("Microphone").font(.headline)
+        if mic.active {
+          Text(mic.deviceLabel).lineLimit(2)
+          Text("Pause to change microphone").foregroundStyle(.secondary).font(.callout)
+        } else {
+          inputPicker.labelsHidden()
+        }
+        Divider()
         if let app = localTrack.source {
           Text("Audio from " + app.name).font(.headline)
           Button("Stop app audio") { choosingApp = false; localTrack.finish {} }
+        } else if !mic.active {
+          if let paused = localTrack.pausedSource {
+            Text("Resume with " + paused.name)
+            Button("Remove app audio") { localTrack.pausedSource = nil; choosingApp = false }
+          } else { Text("Resume to add app audio").foregroundStyle(.secondary) }
         } else {
           Text("Include app audio").font(.headline)
           Text("Ask everyone first. All audio from the selected app is included, even other tabs.")
@@ -797,6 +822,16 @@ struct SessionView: View {
       .help("New Steno (⌘N)")
   }
 
+  private var inputPicker: some View {
+    Picker("Microphone", selection: Binding(get: { mic.selection }, set: mic.select)) {
+      Text("System default").tag("")
+      if !mic.selection.isEmpty && mic.selected == nil {
+        Text(mic.savedName + " (disconnected)").tag(mic.selection).disabled(true)
+      }
+      ForEach(mic.inputs.devices) { input in Text(input.name).tag(input.id) }
+    }.disabled(mic.active || mic.finishing)
+  }
+
   private var micInput: some View {
     Menu {
       if mic.active || mic.finishing {
@@ -804,13 +839,7 @@ struct SessionView: View {
         Text(mic.finishing ? "Finishing…" : "Pause Steno to change input")
         Divider()
       }
-      Picker("Microphone", selection: Binding(get: { mic.selection }, set: mic.select)) {
-        Text("System default").tag("")
-        if !mic.selection.isEmpty && mic.selected == nil {
-          Text(mic.savedName + " (disconnected)").tag(mic.selection).disabled(true)
-        }
-        ForEach(mic.inputs.devices) { input in Text(input.name).tag(input.id) }
-      }.pickerStyle(.inline).disabled(mic.active || mic.finishing)
+      inputPicker.pickerStyle(.inline)
     } label: {
       Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
         .frame(width: 18, height: 28).contentShape(Rectangle())
@@ -1218,12 +1247,11 @@ extension SessionView {
         AccessIndicator(access:access)
         StageButton(label:"Copy thread link",icon:"link",iconOnly:true) { perform(.threadLink) }
       } controls: {
-        SpeechIndicator(active:mic.active,speaking:speaking).frame(width:24,height:28).help(mic.status)
+        audioMenu
+        Divider().frame(height:18).padding(.horizontal,4)
         StageButton(label:mic.active || localTrack.active ? "Pause" : "Resume",icon:mic.active || localTrack.active ? "pause.fill" : "play.fill") {
           if let primaryAction { perform(primaryAction) }
         }.disabled(primaryAction == nil)
-        micInput
-        meetingInput
         StageButton(label:"Stop",icon:"stop.fill",destructive:true,perform:stopTranscript)
           .disabled(ending || mic.finishing)
       } reading: {

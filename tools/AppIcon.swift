@@ -25,16 +25,16 @@ import AppKit
         ctx.saveGState()
         ctx.setShadow(offset:CGSize(width:0,height:-12*factor),blur:22*factor,color:CGColor(gray:0,alpha:0.22))
         ctx.addPath(tile)
-        ctx.setFillColor(rgb(0xb83b06))
+        ctx.setFillColor(rgb(0xffffff))
         ctx.fillPath()
         ctx.restoreGState()
         ctx.addPath(tile)
         ctx.clip()
-        let colors = [rgb(0xff863e),rgb(0xea4a10),rgb(0xb32f08)] as CFArray
+        let colors = [rgb(0xffffff),rgb(0xfefefe),rgb(0xefefef)] as CFArray
         ctx.drawLinearGradient(CGGradient(colorsSpace:space,colors:colors,locations:nil)!,
           start:CGPoint(x:355,y:80),end:CGPoint(x:660,y:945),options:[.drawsBeforeStartLocation,.drawsAfterEndLocation])
         ctx.addPath(tile)
-        ctx.setStrokeColor(CGColor(gray:1,alpha:0.28))
+        ctx.setStrokeColor(CGColor(gray:0,alpha:0.08))
         ctx.setLineWidth(8)
         ctx.strokePath()
         let height: CGFloat = pixels <= 32 ? 560 : 515
@@ -43,12 +43,11 @@ import AppKit
         ctx.saveGState()
         ctx.translateBy(x:512 - bounds.midX * letterScale - dot * 0.45,y:512 + bounds.midY * letterScale)
         ctx.scaleBy(x:letterScale,y:-letterScale)
-        ctx.setShadow(offset:CGSize(width:0,height:-5*factor),blur:12*factor,color:CGColor(gray:0,alpha:0.16))
         ctx.addPath(initial)
-        ctx.setFillColor(rgb(0xfffdf8))
+        ctx.setFillColor(rgb(0x181818))
         ctx.fillPath()
         ctx.restoreGState()
-        ctx.setFillColor(rgb(0x311b17))
+        ctx.setFillColor(rgb(0xee3922))
         ctx.fillEllipse(in:CGRect(x:512 + bounds.width * letterScale * 0.46 - dot * 0.45,
                                   y:512 + height * 0.49 - dot,width:dot,height:dot))
         let suffix = scale == 2 ? "@2x" : ""

@@ -5,8 +5,8 @@
 <key>CFBundleName</key><string>Steno</string>
 <key>CFBundleIconFile</key><string>Steno.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>5</string>
-<key>CFBundleShortVersionString</key><string>0.2.2</string>
+<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>0.2.3</string>
 <key>NSMicrophoneUsageDescription</key><string>Transcribe your microphone on this Mac while you choose to listen.</string>
 <key>NSAudioCaptureUsageDescription</key><string>Transcribe audio from the app you select on this Mac, including all its tabs and windows.</string>
 </dict></plist>
