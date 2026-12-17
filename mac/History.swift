@@ -480,13 +480,23 @@ final class Notebook: ObservableObject {
   func removePreview(_ ids:[UInt64], before cutoff:UInt64) throws {
     guard ready, active == nil, !ids.isEmpty,
           try HistoryDB.call("deletePreview",before:cutoff,threads:ids).threads == ids else { throw HistoryError.invalid }
-    for id in ids {
-      children[id] = nil
-      marks[id] = nil
-      expanded.removeAll { $0 == id }
-      more.remove(id)
-      waitingMarks.remove(id)
-    }
+    discardRemoved(Set(ids))
+  }
+
+  func removeSelected(_ ids:[UInt64]) throws {
+    let chosen = Set(ids)
+    guard ready, active == nil, !ids.isEmpty, ids.count == chosen.count,
+          chosen.isSubset(of:items.filter { $0.kind == "session" }.map(\.id)),
+          try HistoryDB.call("deleteSelected",threads:ids).threads == ids else { throw HistoryError.invalid }
+    discardRemoved(chosen)
+  }
+
+  private func discardRemoved(_ ids:Set<UInt64>) {
+    children = children.filter { !ids.contains($0.key) }
+    marks = marks.filter { !ids.contains($0.key) }
+    expanded.removeAll(where:ids.contains)
+    more.subtract(ids)
+    waitingMarks.subtract(ids)
     target = nil
     reload(refreshAll:true)
   }

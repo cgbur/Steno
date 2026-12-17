@@ -165,6 +165,27 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         agent::revoke();
         return Ok(json!({}));
     }
+    if op == "deleteSelected" {
+        let ids = q["threads"]
+            .as_array()
+            .filter(|ids| !ids.is_empty())
+            .ok_or_else(invalid)?;
+        // Scope the mutation to completed local recordings. A stale, repeated,
+        // or ineligible ID rolls the entire selection back.
+        let tx = db.transaction()?;
+        for value in ids {
+            let selected = value.as_i64().filter(|id| *id > 0).ok_or_else(invalid)?;
+            if tx.execute(
+                "DELETE FROM records WHERE id=? AND kind='session' AND closed=1",
+                [selected],
+            )? != 1
+            {
+                return Err(invalid());
+            }
+        }
+        tx.commit()?;
+        return Ok(json!({"threads":ids}));
+    }
     if matches!(op, "previewCleanup" | "deletePreview") {
         let cutoff = q["before"]
             .as_i64()
@@ -468,6 +489,46 @@ mod tests {
         );
         run(&mut db, &json!({"op":"delete","id":1}))?;
         assert!(run(&mut db, &edit)?["id"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn selected_delete_is_atomic_and_only_removes_closed_transcripts() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir.path().join("selection"), &[21; 32], true)?;
+        for wall in 1..=4 {
+            let id = run(&mut db, &json!({"op":"session","unixMS":wall}))?["id"].clone();
+            run(
+                &mut db,
+                &json!({"op":"phrase","id":id,"text":"lighthouse","unixMS":wall}),
+            )?;
+            if wall < 4 {
+                run(&mut db, &json!({"op":"stop","id":id}))?;
+            }
+        }
+        run(&mut db, &json!({"op":"note","text":"legacy","unixMS":5}))?;
+        for ids in [
+            json!([]),
+            json!([1, 1]),
+            json!([1, 2]),
+            json!([1, 7]),
+            json!([1, 9]),
+            json!([1, 200]),
+        ] {
+            assert!(run(&mut db, &json!({"op":"deleteSelected","threads":ids})).is_err());
+        }
+        run(&mut db, &json!({"op":"deleteSelected","threads":[5,1]}))?;
+        let kept = db
+            .prepare("SELECT id FROM records ORDER BY id")?
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(kept, [3, 4, 7, 8, 9]);
+        let indexed: i64 = db.query_row(
+            "SELECT count(*) FROM terms WHERE terms MATCH 'lighthouse'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(indexed, 2);
         Ok(())
     }
 

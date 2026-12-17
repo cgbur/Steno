@@ -7,7 +7,8 @@ struct OutlineStudy: View {
     return Moment.fixtures().filter { $0.entry.speech }.enumerated().map { i, row in
       let pause = [3,11,16,18,23,31,34,39,44,51,59].contains(i) ? 21_000 : 0
       let brief = i.isMultiple(of:5)
-      let words = brief ? "That works." : i.isMultiple(of:3) ? "If we all leave the station together, we’ll have at least an hour before the path starts getting busy." : row.entry.text
+      let words = i == 2 ? "Should we use the east entrance?" :
+        i == 7 ? "There are 12 more maps at the front desk." : brief ? "That works." : i.isMultiple(of:3) ? "If we all leave the station together, we’ll have at least an hour before the path starts getting busy." : row.entry.text
       t += UInt64(pause + words.utf8.count * 60)
       return Message(entry:Entry(id:row.id,ms:t,unixMS:t,pending:false,text:words,speech:true),author:"You")
     }

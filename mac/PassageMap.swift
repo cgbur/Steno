@@ -1,5 +1,16 @@
 import SwiftUI
 
+// Match only literal cues on visible destinations. No speaker inference or NLP.
+enum PassageCue: String {
+  case question = "Question", number = "Number"
+
+  static func detect(_ text:String) -> PassageCue? {
+    if text.rangeOfCharacter(from:questionMarks) != nil { return .question }
+    return text.rangeOfCharacter(from:.decimalDigits) == nil ? nil : .number
+  }
+  private static let questionMarks = CharacterSet(charactersIn:"?？؟")
+}
+
 // Miniature paragraphs follow the same breaks as the open transcript.
 // Offset gaps are onset-to-onset, not measured durations of silence.
 struct PassageMap {
@@ -41,8 +52,20 @@ struct PassageMap {
         let mean = CGFloat(letters)/CGFloat(span.count)
         return min(1,0.19 + sqrt(mean/145))
       }
-      // Always preserve the first and latest phrase as destinations.
-      let targets = (0..<count).map { phrases[$0*(phrases.count-1)/max(1,count-1)] }
+      // Keep both ends of the recording. In between, sample at most three
+      // candidates per visible line, even on a very long transcript.
+      let targets = (0..<count).map { j -> Message in
+        let lo = j*phrases.count/count
+        let hi = (j+1)*phrases.count/count - 1
+        let index = min(hi,max(lo,j*(phrases.count-1)/max(1,count-1)))
+        guard fromStart, lo < hi else { return phrases[index] }
+        if i == 0 && j == 0 { return phrases[0] }
+        if i == n-1 && j == count-1 { return phrases[hi] }
+        for k in [lo,(lo+hi)/2,hi] {
+          if PassageCue.detect(phrases[k].entry.text) != nil { return phrases[k] }
+        }
+        return phrases[index]
+      }
       let height = fromStart ? 8 + CGFloat(count) * 5.6 : 1
       marks.append((first,offset,lines,targets,height))
       offset += height
@@ -77,7 +100,10 @@ private struct PassageExcerpt: View {
   @Environment(\.colorScheme) private var scheme
   var body: some View {
     VStack(alignment:.leading,spacing:6) {
-      Text(clock(row.entry.ms)).font(.caption.monospacedDigit()).foregroundStyle(StageInk.accent)
+      HStack {
+        Text(clock(row.entry.ms)).monospacedDigit().foregroundStyle(StageInk.accent)
+        if let cue = PassageCue.detect(row.entry.text) { Text(cue.rawValue).foregroundStyle(.secondary) }
+      }.font(.caption)
       Text(verbatim:row.entry.text).font(.system(size:15,design:.serif))
         .lineSpacing(2).lineLimit(3).truncationMode(.tail)
     }
@@ -120,11 +146,19 @@ struct PassageStrip: View {
             let firstY = mid - (CGFloat(block.lines.count-1)*leading + height)/2
             for (j,fraction) in block.lines.enumerated() {
               let measure = centered ? min(1,0.18 + sqrt(CGFloat(block.targets[j].entry.text.utf16.count)/210)) : fraction
-              let w = (vertical ? size.width-8 : block.width) * min(1,max(0.26,measure))
-              let r = CGRect(x:vertical ? 4 : block.left,y:firstY + CGFloat(j)*leading,width:w,height:height)
+              let x:CGFloat = centered ? 16 : 4
+              let w = (vertical ? size.width-x-4 : block.width) * min(1,max(0.26,measure))
+              let r = CGRect(x:vertical ? x : block.left,y:firstY + CGFloat(j)*leading,width:w,height:height)
               let fade = preview == nil ? 0.68 + 0.32 * Double(j+1)/Double(block.lines.count)
                 : block.targets[j].id == preview ? 1 : 0.62
               context.fill(Path(roundedRect:r,cornerRadius:height/2),with:.color(ink.opacity(opacity*fade)))
+              if centered, let cue = PassageCue.detect(block.targets[j].entry.text) {
+                let side = min(6,leading * 0.72)
+                let bounds = CGRect(x:6-side/2,y:r.midY-side/2,width:side,height:side)
+                let symbol = cue == .question ? Path(ellipseIn:bounds) : Path(roundedRect:bounds,cornerRadius:1)
+                let color = cue == .question ? Color.indigo : StageInk.accent
+                context.fill(symbol,with:.color(color.opacity(contrast == .increased ? 1 : 0.82)))
+              }
             }
           }
         }.id(rows.last?.id).transition(.opacity)
@@ -133,7 +167,7 @@ struct PassageStrip: View {
           Capsule().fill(StageInk.accent.opacity(speaking ? 0.84 : map.blocks.isEmpty ? 0.42 : 0))
             .frame(width:speaking ? columnWidth * 0.32 : 8,height:5)
             .frame(maxWidth:.infinity,alignment:map.blocks.isEmpty ? .center : .leading)
-            .padding(.leading,map.blocks.isEmpty ? 0 : 4)
+            .padding(.leading,map.blocks.isEmpty ? 0 : 16)
             .position(x:geo.size.width/2,y:topInset+length+8)
             .animation(reduced ? nil : .easeInOut(duration:0.65),value:speaking)
             .allowsHitTesting(false)

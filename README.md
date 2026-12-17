@@ -23,6 +23,14 @@ The first build needs internet access to fetch locked Rust crates, a pinned [Han
 
 Open the fictional library with `open target/Steno.app --args --demo`. All preview modes use one app. Quit before switching launch modes. Older test bundles used separate keys and histories. Rebuilding leaves those libraries untouched.
 
+### Reading and organizing transcripts
+
+In **My transcripts**, click a title to open it. The highlighted header and outline enclose the whole transcript. Click the header again, use **Collapse transcript** at the end, or press Escape.
+
+Choose **Select** or ⌘-click a finished local transcript. Click to toggle more rows or ⇧-click to extend a range. **Copy** includes titles and dates in library order and respects the timestamp preference. **Delete** asks for confirmation and removes the selected local copies together. Workspace copies are unaffected. Selection is available when recording is stopped and excludes incoming transcripts. **Select loaded** covers only the rows loaded so far.
+
+In the centered recording outline, a dot marks a phrase containing a question mark. A square marks one containing digits. Hover to preview the phrase and click to read it in context. Long recordings condense the outline to representative phrases.
+
 ## Try it
 
 1. Get permission, press **⌘N**, optionally type a title and press **Return**. Escape cancels. A blank title is fine. Change your microphone in **Settings** (⌘,).

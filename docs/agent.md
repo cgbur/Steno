@@ -22,6 +22,12 @@ In Steno, open **Settings → Agent connection → Copy MCP helper path**. You c
 
 Restart the helper after updating Steno. Change the configured path if you move the app. The client should list `steno_thread`, `steno_read` and `steno_search`. Connecting alone gives no access to any transcripts.
 
+## Agents on another computer
+
+The shipped helper runs on the Mac where Steno is open. A client running entirely on a cloud desktop cannot resolve a thread link by signing into the same workspace. A workspace carries only deliberately shared transcripts. Private transcripts stay on the Mac. For now, copy the authorized passage manually if the destination is appropriate for that content.
+
+A proposed remote flow would pair a helper on the other computer once, with the Mac confirming the device key. Each share would still require choosing one transcript and that device. The Mac would encrypt the approved snapshot to the paired device and send it through the relay with a short expiry. Retrieval would require both the link and the paired device. The Mac could sleep after delivery. This would give the agent no library listing or automatic access to later speech. Revocation could block future retrieval but could never erase text already read by the remote computer or agent. This flow is not implemented.
+
 ## Share one thread
 
 1. During personal transcription use **Copy thread link** in the microphone controls or find it in **⇧⌘P**. For a finished personal transcript, click its chain icon. In a workspace, use the chain beside the live sidebar entry or in a finished shared transcript. You can also select a personal result in **⌘K** and press **⌘Return** to review sharing.

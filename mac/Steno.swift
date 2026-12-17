@@ -154,6 +154,7 @@ struct SessionView: View {
   @ViewState private var pickingWorkspace = false
   @ViewState private var composingShared = false
   @ViewState private var cleaning = false
+  @ViewState private var selection = TranscriptSelection()
   private var privateBusy: Bool {
     return book.active != nil || mic.active || mic.finishing || ending || localTrack.active
   }
@@ -810,12 +811,18 @@ struct SessionView: View {
       }
       Spacer()
       AccessIndicator(access: access)
-      if !demo && book.ready && !privateBusy && !book.items.isEmpty {
+      if !demo && book.ready && !privateBusy && !book.selectable.isEmpty {
+        Button(selection.enabled ? "Done" : "Select") {
+          if selection.enabled { selection = TranscriptSelection() } else { selection.enabled = true }
+        }.buttonStyle(.plain).foregroundStyle(selection.enabled ? StageInk.accent : Color.primary)
+          .help(selection.enabled ? "Finish selection (Esc)" : "Select local transcripts (⌘-click or ⇧-click)")
+      }
+      if !selection.enabled && !demo && book.ready && !privateBusy && !book.items.isEmpty {
         Button { cleaning = true } label: { Image(systemName:"ellipsis.circle").font(.title3) }
           .buttonStyle(.plain).help("Manage transcripts")
           .accessibilityLabel("Manage transcripts")
       }
-      if canStartInHeader && speechSetup.ready {
+      if !selection.enabled && canStartInHeader && speechSetup.ready {
         micButton
           .disabled(ending || pilot.entering != nil)
       }
@@ -1017,7 +1024,8 @@ struct SessionView: View {
             .environment(\.readingSize,18 + CGFloat(zoom)*1.5)
         }
       } else if book.ready {
-        NotesView(book: book, people: { item in tagging = item; panel = .people }, share: reviewLink,
+        if selection.enabled { SelectionBar(book:book,selection:$selection) }
+        NotesView(book: book,selection:$selection, people: { item in tagging = item; panel = .people }, share: reviewLink,
                   wide: wide, edit: edit, removePhrase:confirmRemoval,
                   incoming:pilot.incoming,openIncoming:openFromLibrary,
                   activeStatus:ending || mic.finishing ? "Finishing" : localTrack.status ?? (!mic.problem.isEmpty ? "Check Audio" : mic.active ? "Live" : "Paused"),
@@ -1129,6 +1137,7 @@ struct SessionView: View {
   private func goBack() {
     if panel == .newSteno && draft.audioIndex != nil { draft.audioIndex = nil; return }
     if panel != nil { panel = nil; return }
+    if selection.enabled { selection = TranscriptSelection(); return }
     if workspace { sharedBack += 1; return }
     if libraryDocument != nil { libraryDocument = nil; return }
     if demo {
@@ -1149,7 +1158,7 @@ struct SessionView: View {
 
   var body: some View {
     libraryScreen.environmentObject(access).frame(minWidth: 740, minHeight: 540)
-      .modifier(HistoryRetention(book:book,blocked:cleaning || panel != nil || privateBusy || demo || correction != nil))
+      .modifier(HistoryRetention(book:book,blocked:selection.enabled || cleaning || panel != nil || privateBusy || demo || correction != nil))
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
       .overlay { overlay }
       .tint(StageInk.accent)
@@ -1267,6 +1276,9 @@ struct SessionView: View {
       .onChange(of:workspace) {
         if workspace { pilot.mic.refreshInputs() } else { mic.refreshInputs() }
       }
+      .onChange(of:workspace || demo || privateBusy || panel != nil || libraryDocument != nil || !book.ready) { _, away in
+        if away && selection.enabled { selection = TranscriptSelection() }
+      }
       .onChange(of: panel) { _, newValue in
         if workspace && newValue == .search && !book.ready { book.open() }
         if newValue != .agent { sharing = nil }
@@ -1368,7 +1380,7 @@ extension SessionView {
         StageButton(label:"Stop",icon:"stop.fill",destructive:true,perform:stopTranscript)
           .disabled(ending || mic.finishing)
       } reading: {
-        NotesView(book:book,people:{ tagging = $0; panel = .people },share:reviewLink,
+        NotesView(book:book,selection:.constant(TranscriptSelection()),people:{ tagging = $0; panel = .people },share:reviewLink,
                   wide:true, edit:edit,activeOnly:true,removePhrase:confirmRemoval)
           .environment(\.readingSize,20 + CGFloat(zoom)*1.5)
       }

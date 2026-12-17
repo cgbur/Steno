@@ -523,12 +523,79 @@ extension SessionView {
     print("Scoped find passed across 145 phrases, no labels, older page, highlight, close and reopen")
   }
 
+  @MainActor private func checkLibrary() async {
+    let samples: [(Int,Int,Int,String,String)] = [
+      (3,10,1397,"Field recordings","We can get the quietest ten minutes just before the ferry comes in."),
+      (2,14,3760,"Design critique","I keep coming back to that opening spread with the photograph on the left."),
+      (1,9,457,"","Could we try a smaller print run first?"),
+      (1,15,2571,"Studio visit","We’ll meet downstairs and take a look at the proofs together."),
+      (0,9,1074,"Saturday route","Take the riverside trail past the old mill, then follow the bend."),
+      (0,13,93,"","I had an idea for the introduction on my walk home."),
+      (0,16,1526,"Atlas review","Let’s keep the paths visible even when the map is offline.")
+    ]
+    let today = Calendar.current.startOfDay(for:Date())
+    for (days,hour,seconds,title,phrase) in samples {
+      let date = Calendar.current.date(byAdding:.day,value:-days,to:today)!
+      let wall = UInt64((date.timeIntervalSince1970 + Double(hour*3600+seconds%3600))*1000)
+      let session = try! HistoryDB.call("session",text:title,wall:wall).id!
+      _ = try! HistoryDB.call("phrase",id:session,text:phrase,wall:wall)
+      _ = try! HistoryDB.call("stop",id:session,ms:UInt64(seconds)*1000)
+    }
+    book.reload()
+    precondition(canStartInHeader && book.items.first?.title == "Atlas review")
+    await SessionCheck.render("my-transcripts")
+    await SessionCheck.render("my-transcripts-small",dark:true,short:true)
+    let review = book.items.first!
+    book.toggle(review)
+    await SessionCheck.render("my-transcripts-open")
+    await SessionCheck.render("library-reading-dark",dark:true,short:true)
+    let narrow = SessionCheck.transcript(in:SessionCheck.window.contentView)!
+    let narrowRect = narrow.convert(narrow.bounds,to:nil)
+    print("Reading width after resize",narrowRect,narrow.textContainer!.containerSize.width)
+    precondition(narrowRect.maxX < 714 && narrow.textContainer!.containerSize.width <= narrow.bounds.width+1,"Column \(narrowRect) container \(narrow.textContainer!.containerSize.width)")
+    precondition(book.children[review.id]?.first?.text == samples.last?.4)
+    goBack()
+    precondition(!book.expanded.contains(review.id))
+    precondition(PassageCue.detect("How about 10？") == .question)
+    precondition(PassageCue.detect("At 10.") == .number && PassageCue.detect("Tomorrow.") == nil)
+    let batch = Array(book.selectable.prefix(3))
+    selection.toggle(batch[0].id,among:book.selectable,extending:false)
+    selection.toggle(batch[2].id,among:book.selectable,extending:true)
+    precondition(selection.ids == Set(batch.map(\.id)))
+    selection.toggle(batch[1].id,among:book.selectable,extending:false)
+    precondition(selection.ids == [batch[0].id,batch[2].id])
+    await SessionCheck.render("library-selection",compact:true)
+    await SessionCheck.render("library-selection-dark",dark:true,short:true)
+    let copiedBatch = try! TranscriptSelection.text([batch[0],batch[2]],timestamps:false)
+    precondition(copiedBatch.hasPrefix("Atlas review") && copiedBatch.contains(samples[4].4)
+                 && !copiedBatch.contains(samples[5].4) && !copiedBatch.contains("00:00:00"))
+    goBack()
+    precondition(!selection.enabled && selection.ids.isEmpty)
+    selection.toggleAll(book.selectable)
+    precondition(selection.ids.count == book.selectable.count)
+    selection.toggleAll(book.selectable)
+    precondition(selection.ids.isEmpty)
+    goBack()
+    book.toggle(review)
+    try! book.removeSelected([review.id,batch[2].id])
+    precondition(book.children[review.id] == nil && !book.expanded.contains(review.id))
+    precondition(!book.selectable.contains { $0.id == review.id || $0.id == batch[2].id })
+    precondition(book.selectable.contains { $0.id == batch[1].id })
+    print("Library range selection, copy, Escape, batch deletion and outline cues passed")
+  }
+
   func runFixtures() {
     Task { @MainActor in
       let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       let key = Data(repeating: 82, count: 32)
       try! HistoryDB.open(file.path, key, true)
       book.activate()
+      if CommandLine.arguments.contains("--library") {
+        select(.solo)
+        await checkLibrary()
+        try! FileManager.default.removeItem(at:file)
+        exit(0)
+      }
       #if STENO_RENDER_SAMPLE
       if ProcessInfo.processInfo.environment["STENO_RENDER_SAMPLE"] == "1" {
         try! await stageMovie()
@@ -1085,6 +1152,9 @@ extension SessionView {
       precondition(map.blocks.map(\.first.id) == Moment.group(passages).map(\.id))
       precondition(PassageMap([],width:100).nearest(40) == nil && map.nearest(0) == nil)
       for block in map.blocks { precondition(map.nearest(block.center)?.id == block.first.id) }
+      let condensed = PassageMap(OutlineStudy.sample,width:260,fromStart:true).blocks.flatMap(\.targets)
+      precondition(condensed.first?.id == OutlineStudy.sample.first?.id && condensed.last?.id == OutlineStudy.sample.last?.id)
+      precondition(zip(condensed,condensed.dropFirst()).allSatisfy { $0.entry.ms < $1.entry.ms })
       let dense = PassageMap(passages,width:44)
       precondition(dense.blocks.count == 4 && dense.blocks.first?.first.id == passages.first?.id)
       let weights = SpeakerWash(messages,names:["You","Maya","Leo"]).weights
@@ -1123,33 +1193,7 @@ extension SessionView {
       zoom = 0
       endDemo()
       select(.solo)
-      let samples: [(Int,Int,Int,String,String)] = [
-        (3,10,1397,"Field recordings","We can get the quietest ten minutes just before the ferry comes in."),
-        (2,14,3760,"Design critique","I keep coming back to that opening spread with the photograph on the left."),
-        (1,9,457,"","Could we try a smaller print run first?"),
-        (1,15,2571,"Studio visit","We’ll meet downstairs and take a look at the proofs together."),
-        (0,9,1074,"Saturday route","Take the riverside trail past the old mill, then follow the bend."),
-        (0,13,93,"","I had an idea for the introduction on my walk home."),
-        (0,16,1526,"Atlas review","Let’s keep the paths visible even when the map is offline.")
-      ]
-      let today = Calendar.current.startOfDay(for:Date())
-      for (days,hour,seconds,title,phrase) in samples {
-        let date = Calendar.current.date(byAdding:.day,value:-days,to:today)!
-        let wall = UInt64((date.timeIntervalSince1970 + Double(hour*3600+seconds%3600))*1000)
-        let session = try! HistoryDB.call("session",text:title,wall:wall).id!
-        _ = try! HistoryDB.call("phrase",id:session,text:phrase,wall:wall)
-        _ = try! HistoryDB.call("stop",id:session,ms:UInt64(seconds)*1000)
-      }
-      book.reload()
-      precondition(canStartInHeader && book.items.first?.title == "Atlas review")
-      await SessionCheck.render("my-transcripts")
-      await SessionCheck.render("my-transcripts-small",dark:true,short:true)
-      let review = book.items.first!
-      book.toggle(review)
-      await SessionCheck.render("my-transcripts-open")
-      precondition(book.children[review.id]?.first?.text == samples.last?.4)
-      goBack()
-      precondition(!book.expanded.contains(review.id))
+      await checkLibrary()
       print("Escape preserved shared membership and active recording, closed overlays and collapsed history")
       try! FileManager.default.removeItem(at: file)
       print("Mounted UI passed: pending speech → join → leave → return → stop → reopen → search → edit → redact")

@@ -96,6 +96,7 @@ private enum LibraryItem:Identifiable {
 
 struct NotesView: View {
   @ObservedObject var book: Notebook
+  @Binding var selection:TranscriptSelection
   let people: (Record) -> Void
   let share: (Record) -> Void
   let wide: Bool
@@ -147,13 +148,23 @@ struct NotesView: View {
   }
 
   func header(_ item: Record) -> some View {
-    let open = book.expanded.contains(item.id)
+    let open = !selection.enabled && book.expanded.contains(item.id)
+    let checked = selection.ids.contains(item.id)
     let duration = item.ms >= 3_600_000 ? clock(item.ms) : String(clock(item.ms).dropFirst(3))
     let secondary = Color.primary.opacity(scheme == .dark ? 0.71 : 0.67)
     let preview = item.preview?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
     return HStack(spacing:4) {
-      Button { book.toggle(item) } label: {
+      Button {
+        let flags = NSApp.currentEvent?.modifierFlags ?? []
+        if book.active == nil && (selection.enabled || flags.contains(.command) || flags.contains(.shift)) {
+          selection.toggle(item.id,among:book.selectable,extending:flags.contains(.shift))
+        } else { book.toggle(item) }
+      } label: {
         HStack(spacing:0) {
+          if selection.enabled {
+            Image(systemName:checked ? "checkmark.circle.fill" : "circle")
+              .font(.title3).foregroundStyle(checked ? accent : .secondary).padding(.trailing,10)
+          }
           VStack(alignment:.leading,spacing:4) {
             Text(item.date,style:.time).fontWeight(.medium)
             if !wide && item.ms > 0 { Text(duration).font(.caption) }
@@ -176,10 +187,23 @@ struct NotesView: View {
               Text(duration).font(.callout).monospacedDigit().foregroundStyle(secondary)
             }.fixedSize().padding(.leading,12)
           }
-          Image(systemName:open ? "chevron.down" : "chevron.right")
-            .font(.caption.weight(.medium)).foregroundStyle(open ? accent : Color.secondary).frame(width:12).padding(.leading,12)
+          if !selection.enabled {
+            Image(systemName:open ? "chevron.down" : "chevron.right")
+              .font(.caption.weight(.medium)).foregroundStyle(open ? accent : Color.secondary).frame(width:12).padding(.leading,12)
+          }
         }.frame(minHeight:48).padding(.vertical,12).contentShape(Rectangle())
-      }.buttonStyle(.plain).help(open ? "Collapse transcript" : "Read transcript")
+      }.buttonStyle(.plain)
+        .accessibilityAddTraits(checked ? .isSelected : [])
+        .help(selection.enabled ? (checked ? "Deselect" : "Select") : open ? "Collapse transcript" : "Read transcript")
+      if !selection.enabled { rowActions(item) }
+    }.padding(.horizontal,10)
+      .background(checked ? accent.opacity(0.12) : open ? accent.opacity(0.06) : Color.primary.opacity(hovered == item.id ? 0.055 : 0),in:RoundedRectangle(cornerRadius:11))
+      .onHover { inside in
+        if inside { hovered = item.id } else if hovered == item.id { hovered = nil }
+      }
+  }
+
+  @ViewBuilder private func rowActions(_ item:Record) -> some View {
       Button { share(item) } label: {
         Image(systemName: "link").frame(width: 32, height: 36).contentShape(Rectangle())
       }.buttonStyle(.plain).foregroundStyle(.secondary).help("Copy thread link")
@@ -196,17 +220,12 @@ struct NotesView: View {
         menu.option("Rename…") { title = item.text; renaming = item }
         menu.option("Delete transcript…",enabled:book.active != item.id,destructive:true) { deleting = item }
       } label: { Image(systemName: "ellipsis").frame(width:32,height:36).contentShape(Rectangle()) }.foregroundStyle(.secondary).accessibilityLabel("Transcript options").help("Transcript options")
-    }.padding(.horizontal,10)
-      .background(Color.primary.opacity(hovered == item.id ? 0.05 : open ? 0.028 : 0),in:RoundedRectangle(cornerRadius:12))
-      .onHover { inside in
-        if inside { hovered = item.id } else if hovered == item.id { hovered = nil }
-      }
   }
 
   @ViewBuilder func row(_ item: Record) -> some View {
     if item.kind == "session" && item.id != book.active { header(item) }
     if item.kind == "session" {
-      if book.expanded.contains(item.id) {
+      if !selection.enabled && book.expanded.contains(item.id) {
         if book.more.contains(item.id) {
           Button("Load earlier entries") { book.reload(item.id, older: true); following = false }
         }
@@ -254,7 +273,20 @@ struct NotesView: View {
   private func savedRow(_ entry:LibraryItem) -> some View {
     VStack(alignment:.leading,spacing:8) {
       switch entry {
-      case .local(let item): row(item).id(item.id)
+      case .local(let item):
+        if item.kind == "session" && book.expanded.contains(item.id) && !selection.enabled {
+          VStack(alignment:.leading,spacing:12) {
+            row(item)
+            Button { book.collapse(item.id) } label: {
+              Label("Collapse transcript",systemImage:"chevron.up").font(.callout.weight(.medium))
+                .padding(.horizontal,12).frame(height:32).contentShape(Rectangle())
+            }.buttonStyle(TranscriptRowStyle()).foregroundStyle(accent).padding(.leading,4)
+          }
+          .padding(.bottom,8)
+          .background(Color.primary.opacity(scheme == .dark ? 0.038 : 0.016),in:RoundedRectangle(cornerRadius:12))
+          .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(accent.opacity(0.42),lineWidth:1).allowsHitTesting(false))
+          .padding(.vertical,5).id(item.id)
+        } else { row(item).id(item.id) }
       case .shared(let item):
         Button { openIncoming(item.id) } label: {
           HStack(spacing:0) {
@@ -272,6 +304,7 @@ struct NotesView: View {
   }
 
   private var saved:[LibraryItem] {
+    if selection.enabled { return book.selectable.map(LibraryItem.local) }
     let local = book.items.filter { $0.id != book.active }.map(LibraryItem.local)
     let shared = incoming.filter { !$0.live }.map(LibraryItem.shared)
     if shared.isEmpty { return local }
@@ -300,7 +333,7 @@ struct NotesView: View {
               let title = book.items.first(where:{ $0.id == active })?.text ?? ""
               liveRow(title.isEmpty ? "Untitled Steno" : title,status:activeStatus,by:nil,open:openActive)
             }
-            ForEach(incoming.filter { $0.live }) { item in
+            ForEach(incoming.filter { $0.live && !selection.enabled }) { item in
               liveRow(item.title,status:"Live",by:item.recorder) { openIncoming(item.id) }
             }
             let items = saved
@@ -310,6 +343,9 @@ struct NotesView: View {
                   heading(item.date)
                 }
                 savedRow(item)
+                if i+1 < items.count && calendar.isDate(items[i+1].date,inSameDayAs:item.date) {
+                  Divider().opacity(0.62).padding(.horizontal,10)
+                }
               }
             }
             if book.more.contains(0) {

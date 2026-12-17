@@ -382,6 +382,7 @@ final class TranscriptTextView: NSTextView {
 
 struct SelectableTranscript: NSViewRepresentable {
   let document: TranscriptDocument
+  let columnWidth: CGFloat?
   @Binding var positions: [UInt64: CGFloat]
   var selecting: () -> Void
 
@@ -407,7 +408,10 @@ struct SelectableTranscript: NSViewRepresentable {
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, nsView: TranscriptTextView, context: Context) -> CGSize? {
-    guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+    guard let width = columnWidth ?? proposal.width, width.isFinite else { return nil }
+    // Never use the previous NSTextView width as the minimum when narrowing
+    // an expanded transcript. A zero-width layout probe needs no glyphs.
+    guard width > 0 else { return .zero }
     return CGSize(width: width, height: nsView.measuredHeight(width: width))
   }
 }
@@ -453,6 +457,7 @@ struct TranscriptPage: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.liveNames) private var liveNames
   @ViewState private var positions: [UInt64: CGFloat] = [:]
+  @ViewState private var columnWidth: CGFloat?
 
   private func timestamp(_ row: Passage, echoes:Set<UInt64>) -> some View {
     let echo = row.messages.contains { echoes.contains($0.id) }
@@ -487,9 +492,14 @@ struct TranscriptPage: View {
     let document = TranscriptDocument(rows:rows,highlight:highlight,size:readingSize,solo:solo,
                                       liveNames:liveNames,dark:scheme == .dark)
     HStack(alignment: .top, spacing: 18) {
-      SelectableTranscript(document:document,
+      SelectableTranscript(document:document,columnWidth:columnWidth,
                            positions: $positions, selecting: selecting)
-        .frame(maxWidth: .infinity, minHeight: 25)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 25)
+        // TextKit retains the last width it was measured at. SwiftUI may
+        // probe other widths after layout, so use the actual column size.
+        .onGeometryChange(for: CGFloat.self) { floor($0.size.width) } action: { width in
+          if width > 0 { columnWidth = width }
+        }
         .padding(.leading, document.margin ? 0 : 72)
         .overlay(alignment: .topLeading) {
           let tops = rows.map { row in
