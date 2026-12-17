@@ -87,6 +87,7 @@ func clock(_ ms: UInt64) -> String {
       .defaultSize(width: 1180, height: 780)
       .windowStyle(.hiddenTitleBar)
       .commands {
+        TranscriptCommands()
         CommandGroup(after:.newItem) {
           Button("Import Recording…") {
             NotificationCenter.default.post(name:.importRecording,object:nil)
@@ -163,6 +164,7 @@ struct SessionView: View {
   @ViewState private var selection = TranscriptSelection()
   @ViewState private var overview: UInt64?
   @StateObject private var imports = ImportQueue()
+  @StateObject private var output = TranscriptOutput()
 
   private var acceptsImport:Bool {
     book.ready && speechSetup.ready && !privateBusy && !demo && !workspace && panel == nil &&
@@ -493,12 +495,26 @@ struct SessionView: View {
     return book.active == nil ? .startMic : .resumeMic
   }
 
+  private var outputSource:TranscriptSource? {
+    guard !selection.enabled, !demo, !output.busy, correction == nil,
+          !cleaning, !pickingWorkspace, removeRequest == nil else { return nil }
+    if let room = visibleSharedDocument { return .workspace(pilot,room) }
+    guard let id = visibleTranscript, let item = book.items.first(where:{ $0.id == id }) else { return nil }
+    return .local(id,item.title)
+  }
+
+  private var transcriptAction: TranscriptMenuTarget.Value? {
+    guard panel == nil, let source = outputSource else { return nil }
+    return { [output] action in output.run(action,on:source) }
+  }
+
   private var actions: [Action] {
     let shared: [Action] = workspace && canCompose && simulations.isEmpty ? [.newShared] : []
-    if workspace { return shared + [.solo,.switcher,.find,.settings] + Appearance.allCases.map(Action.theme) }
+    let exports: [Action] = outputSource == nil ? [] : [.copyTranscript,.saveText]
+    if workspace { return shared + exports + [.solo,.switcher,.find,.settings] + Appearance.allCases.map(Action.theme) }
     var available: [Action] = [.settings, .find]
     available.append(.switcher)
-    available += shared
+    available += shared + exports
     if BuildFeatures.examples {
       available.append(demo ? .solo : .demo)
       if !privateBusy { available += [.pair,.offline] }
@@ -535,6 +551,7 @@ struct SessionView: View {
   func perform(_ action: Action) {
     panel = nil
     switch action {
+    case .copyTranscript, .saveText: if let source = outputSource { output.run(action,on:source) }
     case .switcher: panel = .switcher
     case .newShared: if canCompose { newSteno() }
     case .settings: panel = .settings
@@ -1203,6 +1220,15 @@ struct SessionView: View {
   var body: some View {
     libraryScreen
       .modifier(RecordingDrop(enabled:acceptsImport,queue:imports,choose:chooseRecording,receive:importFiles))
+      .environmentObject(output)
+      .focusedSceneValue(\.transcriptAction, transcriptAction)
+      .overlay(alignment:.top) {
+        if !output.feedback.isEmpty {
+          Text(output.feedback).font(.callout.weight(.medium))
+            .padding(.horizontal,14).padding(.vertical,8).background(.regularMaterial,in:Capsule())
+            .padding(.top,10).allowsHitTesting(false)
+        }
+      }
       .environmentObject(access).frame(minWidth: 740, minHeight: 540)
       .modifier(HistoryRetention(book:book,blocked:selection.enabled || cleaning || panel != nil || privateBusy || demo || correction != nil))
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
@@ -1420,6 +1446,7 @@ extension SessionView {
         StageButton(label:"Library",icon:"chevron.left",iconOnly:true) { browsingPrivate = true }
       } trailing: {
         AccessIndicator(access:access)
+        TranscriptButtons(source:.local(id,title)).disabled(rows.isEmpty)
         StageButton(label:"Copy thread link",icon:"link",iconOnly:true) { perform(.threadLink) }
       } controls: {
         audioMenu

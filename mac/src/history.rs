@@ -293,6 +293,16 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         }
         return Ok(json!({"labels":labels}));
     }
+    // Export one consistent revision even if a second decoder completes a
+    // phrase out of order while the user is copying a long live transcript.
+    if op == "snapshot" && id > 0 {
+        let mut stmt = db.prepare(
+            "SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,NULL
+             FROM records WHERE parent=? ORDER BY elapsed,wall,id",
+        )?;
+        let rows = stmt.query_map([id], record)?.collect::<Result<Vec<_>>>()?;
+        return Ok(json!({"rows":rows}));
+    }
     if op == "marks" && id > 0 {
         let mut stmt = db.prepare(
             "SELECT id,parent,kind,body,wall,elapsed,removed,NULL FROM records
@@ -529,6 +539,33 @@ mod tests {
         );
         run(&mut db, &json!({"op":"delete","id":1}))?;
         assert!(run(&mut db, &edit)?["id"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn live_and_saved_snapshots_include_only_the_selected_transcript() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir.path().join("snapshot"), &[13; 32], true)?;
+        for title in ["First", "Other"] {
+            run(&mut db, &json!({"op":"session","text":title,"unixMS":1000}))?;
+        }
+        for (id, ms, text) in [(1, 50, "later"), (2, 40, "other"), (1, 30, "earlier")] {
+            run(
+                &mut db,
+                &json!({"op":"phrase","id":id,"text":text,"ms":ms,"unixMS":1000+ms}),
+            )?;
+        }
+        let request = json!({"op":"snapshot","id":1});
+        let live = run(&mut db, &request)?;
+        assert_eq!(live["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(live["rows"][0]["text"], "earlier");
+        assert_eq!(live["rows"][1]["text"], "later");
+        run(&mut db, &json!({"op":"stop","id":1,"ms":100}))?;
+        assert_eq!(run(&mut db, &request)?, live);
+        run(&mut db, &json!({"op":"redact","id":3}))?;
+        let saved = run(&mut db, &request)?;
+        assert!(!saved.to_string().contains("later"));
+        assert_eq!(saved["rows"][1]["removed"], true);
         Ok(())
     }
 

@@ -48,7 +48,7 @@ struct Preferences: View {
       }
       Divider()
       VStack(alignment:.leading,spacing:9) {
-        Text("Copy transcript").font(.headline)
+        Text("Copy and save").font(.headline)
         Toggle("Include timestamps",isOn:$timestamps)
           .toggleStyle(.checkbox)
           .help("Add the elapsed time at the start of each paragraph.")

@@ -103,7 +103,8 @@ enum HistoryDB {
 
   // Copy the whole transcript without expanding history or changing the scroll position.
   static func transcript(_ id: UInt64) throws -> [Message] {
-    try records(id).map(\.message)
+    guard id > 0, let rows = try call("snapshot",id:id).rows else { throw HistoryError.invalid }
+    return rows.map(\.message)
   }
 
   static func records(_ id: UInt64) throws -> [Record] {

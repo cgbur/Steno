@@ -394,7 +394,7 @@ private struct RehearsalSide: View {
       Divider()
       PilotView(config:PilotConfig.current!,pilot:pilot,zoom:0,compose:$compose,name:"Local rehearsal",
                 selection:$selection,browsing:$browsing) {}
-        .environmentObject(access)
+        .environmentObject(access).environmentObject(TranscriptOutput())
     }.frame(maxWidth:.infinity,maxHeight:.infinity)
   }
 }

@@ -425,6 +425,26 @@ extension SessionView {
       precondition(book.meetingPhrase(text + ".", start + 80, source:"Microphone") == nil)
     }
     await SessionCheck.render("eight-live",dark:true,short:true)
+    guard let live = outputSource else { throw HistoryError.invalid }
+    precondition(live.filename == "Print review.txt" && transcriptAction != nil)
+    precondition(actions.contains(.copyTranscript) && actions.contains(.saveText))
+    precondition(Action.copyTranscript.matches("copy current") && Action.saveText.matches("download txt"))
+    let snapshot = try await live.text(timestamps:false)
+    precondition(snapshot.hasPrefix("Proof 0 ") && snapshot.contains("Proof 120 ") && !snapshot.contains("[00:"))
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    try await TranscriptOutput.write(snapshot,to:.clipboard(pasteboard))
+    precondition(pasteboard.string(forType:.string) == snapshot && book.active == id)
+    do {
+      try await TranscriptOutput.write("",to:.clipboard(pasteboard))
+      preconditionFailure("Empty output must not clear the clipboard")
+    } catch TranscriptOutput.Failure.empty {}
+    precondition(pasteboard.string(forType:.string) == snapshot)
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+    defer { try? FileManager.default.removeItem(at:file) }
+    try await TranscriptOutput.write(snapshot,to:.file(file))
+    let data = try String(contentsOf:file,encoding:.utf8)
+    precondition(data == snapshot && book.active == id)
     stopTranscript()
     precondition(book.active == nil && book.children[id] == nil)
     let finished = book.items.first { $0.id == id }!
@@ -443,6 +463,16 @@ extension SessionView {
     precondition(cpu < wall * 0.6)
     let rows = try HistoryDB.transcript(id)
     let plain = TranscriptCopy.text(rows,timestamps:true)
+    guard let saved = outputSource else { throw HistoryError.invalid }
+    let complete = try await saved.text(timestamps:false)
+    let stamped = try await saved.text(timestamps:true)
+    precondition(complete == snapshot && stamped == plain && plain.hasPrefix("[00:"))
+    try await TranscriptOutput.write(stamped,to:.file(file))
+    let replacement = try String(contentsOf:file,encoding:.utf8)
+    precondition(replacement == stamped && book.children[id]?.count == 50)
+    try await TranscriptOutput.write(complete,to:.clipboard(pasteboard))
+    precondition(pasteboard.string(forType:.string) == snapshot)
+    print("Live and saved copy, empty clipboard protection, timestamp preference and full .txt snapshot passed")
     precondition(rows.count == 121 && rows.allSatisfy { $0.display.isEmpty && $0.canRedact })
     precondition(!plain.contains("Microphone") && !plain.contains("Meeting audio") && plain.contains("Proof 120"))
     book.collapse(id)
@@ -637,7 +667,9 @@ extension SessionView {
         precondition(book.items.first?.text == "Riverside planning")
         overview = row.id
         await SessionCheck.render("import-overview",dark:true,short:true)
-        precondition(visibleTranscript == row.id)
+        precondition(visibleTranscript == row.id && outputSource?.filename == "Riverside planning.txt")
+        let savedText = try await outputSource!.text(timestamps:false)
+        precondition(savedText == body[0].text)
         reveal(body[0])
         await SessionCheck.render("import-result")
         precondition(overview == nil && book.expanded.contains(row.id))
@@ -787,6 +819,8 @@ extension SessionView {
       openFromLibrary(incomingDocs.room.id)
       await SessionCheck.render("unified-reader",compact:true)
       precondition(visibleSharedDocument == incomingDocs.room.id && mic.active && book.active == mine && !pilot.mic.active)
+      let currentShared = try! await outputSource!.text(timestamps:false)
+      precondition(currentShared.contains("wayfinding") && book.active == mine && mic.active)
       SessionCheck.searchQuery = "wayfinding"
       panel = .search
       await SessionCheck.render("unified-find",compact:true)

@@ -114,7 +114,7 @@ struct NotesView: View {
   @ViewState private var renaming: Record?
   @ViewState private var deleting: Record?
   @ViewState private var title = ""
-  @ViewState private var copyError = false
+  @EnvironmentObject private var output:TranscriptOutput
   @ViewState private var following = true
   @ViewState private var awayFromEnd = false
   @ViewState private var selected: UInt64?
@@ -220,9 +220,10 @@ struct NotesView: View {
       ActionButton { menu in
         if let overview { menu.option("Overview") { overview(item) } }
         menu.option("Copy thread link…") { share(item) }
-        menu.option("Copy Transcript") {
-          do { TranscriptCopy.copy(try HistoryDB.transcript(item.id)) }
-          catch { copyError = true }
+        for action in [Action.copyTranscript,.saveText] {
+          menu.option(action.label,enabled:!output.busy) {
+            output.run(action,on:.local(item.id,item.title))
+          }
         }
         menu.addItem(.separator())
         if item.people?.isEmpty == false {
@@ -426,7 +427,6 @@ struct NotesView: View {
         }
       }
     }
-    .alert("Couldn’t read this transcript", isPresented: $copyError) { Button("OK") {} }
     .alert("Rename transcript", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
       TextField("Title", text: $title)
       Button("Save") { if let item = renaming { book.rename(item.id, title) } }

@@ -9,6 +9,7 @@ enum Destination: String, CaseIterable {
 }
 
 enum Action: Hashable {
+  case copyTranscript, saveText
   case newShared, switcher, invite, showLive, hideLive, startMic, pauseMic, resumeMic
   case settings, find, demo, offline, pair, threadLink, solo, stopMic, theme(Appearance)
 
@@ -21,6 +22,8 @@ enum Action: Hashable {
     case .demo: "Browse shared examples"
     case .offline: "Try Offline Delivery"
     case .pair: "Open Pairing Demo"
+    case .copyTranscript: "Copy Transcript"
+    case .saveText: "Save Transcript as Text…"
     case .threadLink: "Copy thread link…"
     case .solo: "Open My transcripts"
     case .invite: "Start with People…"
@@ -42,6 +45,8 @@ enum Action: Hashable {
     case .demo: "person.3"
     case .offline: "tray.and.arrow.down"
     case .pair: "lock.laptopcomputer"
+    case .copyTranscript: "doc.on.doc"
+    case .saveText: "square.and.arrow.down"
     case .threadLink: "link"
     case .solo: "person"
     case .invite: "person.2"
@@ -64,6 +69,8 @@ enum Action: Hashable {
     case .pauseMic, .stopMic: keywords = "session record microphone dictation"
     case .theme: keywords = "theme color mode"
     case .find: keywords = "search passages"
+    case .copyTranscript: keywords = "current clipboard text"
+    case .saveText: keywords = "current export download txt file"
     case .threadLink: keywords = "agent meeting live mcp share"
     case .offline: keywords = "mailbox demo group reader offline sync"
     case .settings: keywords = "preferences"
@@ -117,6 +124,8 @@ struct CommandPalette: View {
               if [.invite, .showLive, .hideLive, .startMic, .pauseMic, .resumeMic].contains(action) {
                 Text("⇧⌘R").foregroundStyle(.secondary)
               }
+              if action == .copyTranscript { Text("⇧⌘C").foregroundStyle(.secondary) }
+              if action == .saveText { Text("⇧⌘S").foregroundStyle(.secondary) }
               if action == .switcher { Text("⌘K").foregroundStyle(.secondary) }
               if action == .settings { Text("⌘,").foregroundStyle(.secondary) }
               if action == .theme(appearance) { Image(systemName: "checkmark") }

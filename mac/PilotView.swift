@@ -453,6 +453,7 @@ struct SharedDocumentPage: View {
         Button("Back",systemImage:"chevron.left",action:goBack).buttonStyle(.plain)
         Spacer()
         if live { Label("Live",systemImage:"circle.fill").foregroundStyle(StageInk.accent) }
+        TranscriptButtons(source:.workspace(pilot,history))
         SharedLinkButton(pilot:pilot,roster:roster,room:history,live:live)
       }
       if let title = pilot.vault?.store.lines.values.first(where:{ $0.room == history })?.title, !title.isEmpty {
@@ -583,7 +584,7 @@ private struct PilotLive: View {
             }
           }.padding()
         }
-      StageButton(label:"Copy transcript",icon:"doc.on.doc",iconOnly:true) { TranscriptCopy.copy(speech) }.disabled(speech.isEmpty)
+      TranscriptButtons(source:.workspace(pilot,room.id)).disabled(speech.isEmpty)
     } controls: {
       if !mic.active, let unverified {
         StageButton(label:"Verify reader…",icon:"checkmark.shield") { verify(unverified) }

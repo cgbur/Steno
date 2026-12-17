@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 // Reading a saved outline must never start audio or imply a live room.
 struct SavedOverview: View {
@@ -16,21 +15,6 @@ struct SavedOverview: View {
   @ViewState private var failed = false
   @ViewState private var sharing = false
   @ViewState private var submitted = false
-  @ViewState private var exportFailed = false
-
-  private func export() {
-    let panel = NSSavePanel()
-    panel.allowedContentTypes = [.plainText]
-    panel.nameFieldStringValue = item.title.replacingOccurrences(of:"/",with:"-") + ".txt"
-    panel.prompt = "Export"
-    guard panel.runModal() == .OK, let destination = panel.url else { return }
-    do {
-      let messages = try HistoryDB.transcript(item.id)
-      let text = TranscriptCopy.text(messages,timestamps:UserDefaults.standard.bool(forKey:TranscriptCopy.timestampsKey))
-      guard !text.isEmpty else { throw HistoryError.invalid }
-      try text.write(to:destination,atomically:true,encoding:.utf8)
-    } catch { exportFailed = true }
-  }
 
   var body:some View {
     VStack(spacing:0) {
@@ -44,11 +28,17 @@ struct SavedOverview: View {
             Text(clock(item.ms))
           }.font(.callout).foregroundStyle(.secondary).lineLimit(1)
         }
-        Spacer()
-        StageButton(label:"Transcript",icon:"text.alignleft",perform:{ read(item) })
-        StageButton(label:"Copy thread link",icon:"link",iconOnly:true,perform:link)
-        StageButton(label:"Export text",icon:"square.and.arrow.up",iconOnly:true,perform:export)
-          .disabled(loaded != book.revision || rows.isEmpty)
+        .layoutPriority(1)
+        Spacer(minLength:0)
+        HStack(spacing:0) {
+          ViewThatFits(in:.horizontal) {
+            StageButton(label:"Transcript",icon:"text.alignleft",perform:{ read(item) })
+            StageButton(label:"Transcript",icon:"text.alignleft",iconOnly:true,perform:{ read(item) })
+          }
+          TranscriptButtons(source:.local(item.id,item.title))
+            .disabled(loaded != book.revision || rows.isEmpty)
+          StageButton(label:"Copy thread link",icon:"link",iconOnly:true,perform:link)
+        }
         if pilot.roster?.documents == 1 {
           StageButton(label:"Share",icon:"person.badge.plus",iconOnly:true) { sharing = true }
             .disabled(loaded != book.revision || rows.isEmpty || pilot.entering != nil ||
@@ -90,7 +80,6 @@ struct SavedOverview: View {
       }
     }
     .background(ReadingPaper(reading:true))
-    .alert("Couldn’t export this transcript",isPresented:$exportFailed) { Button("OK") {} }
     .task(id:book.revision) {
       let revision = book.revision, id = item.id
       preview = nil

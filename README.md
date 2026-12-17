@@ -29,7 +29,9 @@ Open **My transcripts**. Drop one or more local audio or video files onto the wi
 
 Files run one at a time. Each completed transcript appears in the encrypted library and search immediately. Cancel skips the rest of the queue and leaves completed transcripts in place. Steno keeps the text and elapsed times. It does not keep a copy of the original media. Choose **… → Rename** to change the filename-based title.
 
-Choose **Overview** on a saved recording or import. Hover to preview, click a line to read the passage or use **Transcript** to open the text. **⌘F** searches that recording. **Export text** writes a plain-text file using your timestamp preference. An exported copy is outside Steno’s encryption and cannot receive later edits.
+Choose **Overview** on a saved recording or import. Hover to preview, click a line to read the passage or use **Transcript** to open the text. **⌘F** searches that recording. **⇧⌘C** copies the complete transcript and **⇧⌘S** saves a UTF-8 text file. Both commands work during capture, in Overview and on an expanded transcript, including earlier pages. You can also choose them from a saved transcript’s **…** menu. The commands use the most recently opened transcript when several are expanded.
+
+Live copy and save include finished phrases so far and leave capture running. **Settings → Copy and save** controls paragraph timestamps. A text file or clipboard copy is outside Steno’s encryption and cannot receive later edits or redactions.
 
 In the connected Pilot, choose **Share** in Overview and confirm the verified readers. This starts a new shared copy, sends the saved speech using the existing workspace delivery channel and closes the channel after delivery. Readers can briefly see a live entry during transfer. No microphone opens. The Local release offers text export and agent links.
 
