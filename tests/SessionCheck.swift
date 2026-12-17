@@ -566,9 +566,15 @@ extension SessionView {
     precondition(!book.expanded.contains(review.id))
     let phrase = "📍 Let’s meet outside. Can we leave at 9:30 am?"
     let marks = PassageHighlight.spans(phrase)
-    precondition(marks.map(\.kind) == [.plan,.question,.detail])
-    precondition(marks.map { (phrase as NSString).substring(with:$0.range) } == ["Let’s meet","Can we leave","9:30 am"])
-    precondition(PassageHighlight.spans("How about 10？").map(\.kind) == [.question,.detail])
+    precondition(marks.map(\.kind) == [.plan,.question])
+    precondition(marks.map { (phrase as NSString).substring(with:$0.range) } == ["Let’s meet","Can we leave at 9:30 am?"])
+    precondition(PassageHighlight.spans("How about 10？").map(\.kind) == [.question])
+    let split = ["A statement. Will Dr. Lee", "meet us at 9:30 a.m.? I’ll ask.", "Why? هل نبدأ؟ ¿Listos?"]
+    let ranges = PassageHighlight.spans(in:split)
+    let parts = zip(split,ranges).map { text,spans in spans.map { (text as NSString).substring(with:$0.range) } }
+    precondition(parts == [["Will Dr. Lee"],["meet us at 9:30 a.m.?","I’ll ask"],["Why?","هل نبدأ؟","¿Listos?"]])
+    let many = "1 2 3 4. Is 2.5 enough?"
+    precondition(PassageHighlight.spans(many).last?.kind == .question)
     precondition(PassageHighlight.spans("Tomorrow.").isEmpty)
     precondition(PassageHighlight.spans("That’s 25 minutes").first?.range.length == 10)
     precondition(PassageHighlight.spans("1 2 3 4 5 6 7").count == 3)

@@ -9,18 +9,59 @@ struct PassageHighlight {
 
   func color(dark: Bool) -> Color { StageInk.color(kind.rawValue,dark:dark) }
 
-  private static let candidates = CharacterSet.decimalDigits.union(CharacterSet(charactersIn:"?？؟'’"))
+  private static let candidates = CharacterSet.decimalDigits.union(CharacterSet(charactersIn:"'’"))
   private static let tokens = try! NSRegularExpression(
     pattern: #"[$£€]?\p{Nd}+(?:[.,:/–-]\p{Nd}+)*%?|[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*|[.!?。！？؟]"#)
   private static let units: Set<String> = ["am","pm","seconds","minutes","hours","days","weeks","months","years",
                                           "second","minute","hour","day","week","month","year","km","miles","percent"]
   private static let plans: Set<String> = ["i'll","we'll","let's","i’ll","we’ll","let’s"]
 
-  static func spans(_ text: String) -> [Self] {
-    guard text.rangeOfCharacter(from:candidates) != nil else { return [] }
+  private static let questionMarks = CharacterSet(charactersIn:"?？؟")
+  // Treat a decimal point, an initialism before a question mark and a
+  // common title before a name as part of the sentence.
+  private static let boundaries = try! NSRegularExpression(
+    pattern: #"(?i:\b(?:dr|mr|mrs|ms|prof)\.(?=\s+\p{L}))|(?:\p{L}\.){2,}(?=[?？؟]|\s+\p{Ll})|\d+\.\d+|([.!?。！？؟]+)"#)
+
+  static func spans(_ text:String) -> [Self] { spans(in:[text])[0] }
+
+  // A voice pause can split one sentence into several strokes. Locate the
+  // question once in its paragraph and project it back onto each stroke.
+  static func spans(in lines:[String]) -> [[Self]] {
+    guard lines.contains(where:{ $0.rangeOfCharacter(from:questionMarks) != nil }) else {
+      return lines.map { details($0,questions:[]) }
+    }
+    let paragraph = lines.joined(separator:" ")
+    let source = paragraph as NSString
+    var questions: [NSRange] = []
+    var start = 0
+    boundaries.enumerateMatches(in:paragraph,range:NSRange(location:0,length:source.length)) { match,_,_ in
+      guard let end = match?.range(at:1), end.location != NSNotFound else { return }
+      defer { start = NSMaxRange(end) }
+      guard source.substring(with:end).rangeOfCharacter(from:questionMarks) != nil else { return }
+      let prefix = NSRange(location:start,length:end.location-start)
+      let first = source.rangeOfCharacter(from:.alphanumerics,options:[],range:prefix)
+      guard first.location != NSNotFound else { return }
+      let opening = source.rangeOfCharacter(from:CharacterSet(charactersIn:"¿$£€"),
+        options:[],range:NSRange(location:start,length:first.location-start))
+      questions.append(NSUnionRange(opening.location == NSNotFound ? first : opening,end))
+    }
+    var offset = 0
+    return lines.map { line in
+      let bounds = NSRange(location:offset,length:line.utf16.count)
+      defer { offset = NSMaxRange(bounds)+1 }
+      let local = questions.compactMap { range -> Self? in
+        let overlap = NSIntersectionRange(range,bounds)
+        guard overlap.length > 0 else { return nil }
+        return Self(kind:.question,range:NSRange(location:overlap.location-offset,length:overlap.length))
+      }
+      return details(line,questions:local)
+    }
+  }
+
+  private static func details(_ text:String,questions:[Self]) -> [Self] {
+    guard questions.count < 3, text.rangeOfCharacter(from:candidates) != nil else { return questions }
     let source = text as NSString
-    var result: [Self] = []
-    var opening: [NSRange] = []
+    var result = questions
     var pendingPlan: NSRange?
     var pendingNumber: NSRange?
     func add(_ kind: Kind, _ range: NSRange) {
@@ -30,8 +71,7 @@ struct PassageHighlight {
     tokens.enumerateMatches(in:text,range:NSRange(location:0,length:source.length)) { match,_,stop in
       guard let range = match?.range else { return }
       let word = source.substring(with:range).lowercased()
-      let question = word == "?" || word == "？" || word == "؟"
-      let end = question || word == "." || word == "!" || word == "。" || word == "！"
+      let end = word.rangeOfCharacter(from:questionMarks) != nil || word == "." || word == "!" || word == "。" || word == "！"
       let numeric = word.rangeOfCharacter(from:.decimalDigits) != nil
       if let number = pendingNumber {
         add(.detail,units.contains(word) ? NSUnionRange(number,range) : number)
@@ -41,20 +81,8 @@ struct PassageHighlight {
         if !end && !numeric { add(.plan,NSUnionRange(plan,range)) }
         pendingPlan = nil
       }
-      if end {
-        if question, let first = opening.first {
-          // Keep a following time or quantity in its own color.
-          let words = opening.prefix { candidate in
-            !result.contains { NSIntersectionRange($0.range,candidate).length > 0 }
-          }
-          if let last = words.last { add(.question,NSUnionRange(first,last)) }
-        }
-        opening.removeAll(keepingCapacity:true)
-      } else {
-        if opening.count < 3 { opening.append(range) }
-        if numeric { pendingNumber = range }
-        else if plans.contains(word) { pendingPlan = range }
-      }
+      if numeric { pendingNumber = range }
+      else if plans.contains(word) { pendingPlan = range }
       if result.count == 3 { stop.pointee = true }
     }
     if let number = pendingNumber { add(.detail,number) }
@@ -106,12 +134,20 @@ struct PassageMap {
     // Only sample visible lines and their candidate phrases. Cache within
     // this layout pass, never across edits or redactions.
     var cache: [UInt64:[PassageHighlight]] = [:]
+    var paragraphByID: [UInt64:Int] = [:]
+    if fromStart {
+      for (i,passage) in passages.enumerated() {
+        for row in passage.speech { paragraphByID[row.id] = i }
+      }
+    }
     func highlights(_ row:Message) -> [PassageHighlight] {
       guard fromStart else { return [] }
       if let hit = cache[row.id] { return hit }
-      let spans = PassageHighlight.spans(row.entry.text)
-      cache[row.id] = spans
-      return spans
+      guard let index = paragraphByID[row.id] else { return [] }
+      let lines = passages[index].speech
+      let marks = PassageHighlight.spans(in:lines.map { $0.entry.text })
+      for (line,spans) in zip(lines,marks) { cache[line.id] = spans }
+      return cache[row.id] ?? []
     }
     var offset: CGFloat = 0
     for i in 0..<n {
