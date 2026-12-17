@@ -16,6 +16,9 @@ struct PilotConfig: Decodable {
   let installed: Credentials
   struct Credentials: Decodable { let client_id, client_secret: String }
   var endpoint: URL { URL(string: "wss://\(api).execute-api.us-west-2.amazonaws.com/pilot")! }
+  #if STENO_UI_CHECK
+  static let current: PilotConfig? = PilotConfig(api:"simulation",installed:Credentials(client_id:"",client_secret:""))
+  #else
   static let current: PilotConfig? = {
     let local = URL.applicationSupportDirectory.appendingPathComponent("Steno Pilot/Pilot.json")
     guard let url = Bundle.main.url(forResource: "Pilot", withExtension: "json")
@@ -26,6 +29,7 @@ struct PilotConfig: Decodable {
       config.installed.client_id.hasSuffix(".apps.googleusercontent.com") else { return nil }
     return config
   }()
+  #endif
 }
 
 private func form(_ fields: [String:String]) -> String {

@@ -16,13 +16,13 @@ extension Destination {
 
 struct Avatar: View {
   let name: String
+  @Environment(\.colorScheme) private var scheme
   var size: CGFloat = 32
   var body: some View {
     let person = Destination(rawValue: name)
-    let palette: [Color] = [.blue, .purple, .orange, .indigo, .pink, .teal]
-    let index = name.utf8.reduce(0) { ($0 * 31 + Int($1)) % palette.count }
-    let color: Color = name == "You" ? .accentColor : name.hasPrefix("Leo") ? .purple :
-      name.hasPrefix("Nora") ? .orange : name.hasPrefix("Maya") ? .indigo : palette[index]
+    let index = name.utf8.reduce(0) { ($0 * 31 + Int($1)) % 8 }
+    let tone = name == "You" ? 0 : name.hasPrefix("Leo") ? 2 : name.hasPrefix("Maya") ? 1 : index
+    let color = StageInk.color(tone, dark:scheme == .dark)
     let initials = (person?.display ?? name).split(separator: " ").compactMap(\.first)
     Text(String(initials.prefix(2))).font(.system(size: size * 0.35, weight: .semibold))
       .foregroundStyle(color).frame(width: size, height: size)
@@ -79,7 +79,19 @@ extension Room {
     let speaker = destination.speaker
     let offset = UInt64(max(0, (joinedAt ?? date).timeIntervalSince(date)) * 1000)
     let wall = UInt64(date.timeIntervalSince1970 * 1000) + offset
-    return [
+    var history: [Message] = []
+    if destination == .group, offset > 60000 {
+      let earlier: [(UInt64,String,String)] = [
+        (0,"Maya","We’ll need two cars if we’re all going up to the trailhead. Where should we leave the second one?"),
+        (1,"Leo","There’s a little lot behind the bakery. I can pick you up there on the way out."),
+        (2,"Maya","That works. I’d love to get on the trail while the light is still coming through the trees.")
+      ]
+      history = earlier.map { index, name, text in
+        let ago = (3-index)*20000
+        return Message(entry:Entry(id:10+index,ms:offset-ago,unixMS:wall-ago,pending:false,text:text,speech:true),author:name)
+      }
+    }
+    return history + [
       Message(entry: Entry(id: 1, ms: offset, unixMS: wall,
         pending: false, text: "Joined the transcript", speech: false), author: speaker, fixture: .join),
       Message(entry: Entry(id: 2, ms: offset, unixMS: wall,
@@ -103,7 +115,7 @@ struct Invite: View {
     VStack(alignment: .leading, spacing: 16) {
       Label("Shared transcript · Demo", systemImage: "person.2").font(.title2.bold())
       Text("Try a transcript with Maya and Leo?").font(.headline)
-      Text("Open Readers to see what a late reader can read. This demo uses scripted speech. It sends no invites and leaves your microphone unchanged.")
+      Text("Nora can read along later. This example uses scripted speech and leaves your microphone off.")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       HStack {
         Spacer()
@@ -118,13 +130,14 @@ struct ExampleShelf: View {
   let archives: [Room]
   let library: [Room: [Message]]
   let audiences: [Room:DemoAudience]
+  var group = Set<String>()
   let open: (Room) -> Void
   let review: (([String]) -> Void)?
   var person: String? = nil
   @ViewState private var selected = Set<String>()
 
   private func speakers(_ target: Room) -> [String] {
-    let names = (audiences[target]?.recipients ?? []).map(\.first) +
+    let names = (audiences[target]?.readers ?? []).map(\.first) +
       Hit.authors([target], library).filter { $0 != "You" }
     return names.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
   }
@@ -135,14 +148,14 @@ struct ExampleShelf: View {
     }
   }
   var body: some View {
-    let results = archives.filter { selected.isSubset(of: speakers($0)) && (person == nil || speakers($0).contains(person!)) }
+    let results = archives.filter { (group.isEmpty || Set(speakers($0)) == group) && selected.isSubset(of: speakers($0)) && (person == nil || speakers($0).contains(person!)) }
     let summary = people.filter(selected.contains).joined(separator: " + ")
     VStack(alignment: .leading, spacing: 12) {
-      if person == nil, let review { StartAgain(groups: StartAgain.ranked(archives.map(speakers)), review: review) }
+      if group.isEmpty, person == nil, let review { StartAgain(groups: StartAgain.ranked(archives.map(speakers)), review: review) }
       HStack {
         Text(person == nil ? "Past transcripts" : "Together").font(.title3.weight(.semibold))
         Spacer()
-        if person == nil { Menu {
+        if group.isEmpty && person == nil { Menu {
           ForEach(people, id: \.self) { name in
             Button { if !selected.insert(name).inserted { selected.remove(name) } } label: {
               if selected.contains(name) { Label(name, systemImage: "checkmark") }

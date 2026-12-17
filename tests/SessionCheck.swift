@@ -105,39 +105,40 @@ extension SessionView {
     endDemo()
     precondition(!mic.active && demoMic.isEmpty && live[.group] == invitation)
     conversations[invitation] = nil
+    reviewGroup(["Maya","Leo"])
+    precondition(group == [.maya,.leo] && panel == nil)
+    await SessionCheck.render("group-home",compact:true)
     openPeople(Set(DemoAudience.Reader.suggestions("mc lr")))
+    startShared()
+    precondition(room == invitation && simulations == [invitation] && demoMic.isEmpty)
+    endDemo()
+    openPeople([.maya,.kit])
     await SessionCheck.render("directory", compact: true)
-    precondition(selectedReaders == [.maya, .leo] && !mic.active)
     startShared()
     let target = room
     precondition(practicing && !mic.active && messages.count == 1)
-    precondition(audiences[target]!.visible(messages, to: .maya).count == 1)
-    precondition(audiences[target]!.visible(messages, to: .kit).isEmpty)
+    precondition(readers(for:target) == [.maya,.kit])
     select(.library)
-    SessionCheck.searchQuery = "kit"
-    panel = .switcher
-    await SessionCheck.render("manage-lookup", compact: true)
-    precondition(SessionCheck.foundTitles.first == "Review access for Kit…")
-    SessionCheck.searchQuery = ""
-    openPeople([.kit])
-    precondition(room == target && panel == .audience && audiences[room]?.selected == .kit)
-    let first = messages
-    audiences[target]?.add(.kit, access: .future, messages: first)
-    advanceExample()
-    precondition(subtitle.contains("Kit"))
-    await SessionCheck.render("custom-readers", dark: true, compact: true)
-    audiences[target]?.remove(.kit)
-    precondition(!subtitle.contains("Kit") && audiences[target]!.recipients.contains(.kit))
-    advanceExample()
-    precondition(audiences[target]!.visible(messages, to: .kit).map(\.id) == [messages[1].id])
-    precondition(audiences[target]!.visible(messages, to: .leo).count == 3)
+    openPeople([.kit,.maya])
+    startShared()
+    precondition(room == target && messages.count == 1 && panel == nil)
+    select(.library)
+    openPeople([.leo])
+    startShared()
+    precondition(switchAction != nil && simulations == [target])
+    switchAction = nil
     panel = nil
+    select(target)
+    advanceExample()
+    precondition(readers(for:target) == [.maya,.kit] && !subtitle.contains("Leo"))
+    await SessionCheck.render("custom-readers", dark:true, short:true)
     readingPractice.insert(target)
     await SessionCheck.render("custom-transcript", compact: true)
     endDemo()
     precondition(archives.contains(target) && live[.night] == nil && !mic.active && book.items.isEmpty)
     select(.solo)
-    print("Directory passed local isolation, empty search, group review, late addition, removal and archive")
+    conversations[invitation] = nil
+    print("Directory passed local isolation, exact group reuse, switch cancellation and archive")
   }
 
   @MainActor func checkOfflineDelivery() async {
@@ -260,6 +261,26 @@ extension SessionView {
       await checkOfflineDelivery()
       precondition(StartAgain.ranked([["Leo"], ["Maya", "Leo"], ["Leo", "Maya"], []]) == [["Leo","Maya"], ["Leo"]])
       await checkDirectory()
+      let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try! FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+      try! PilotCheck.stage(pilot,folder:folder)
+      workspace = true
+      await SessionCheck.render("workspace-live")
+      await SessionCheck.render("workspace-small",dark:true,short:true)
+      precondition(!pilot.mic.active && primaryAction == nil)
+      browsingWorkspace = true
+      await SessionCheck.render("workspace-browse",compact:true)
+      workspaceSelection = ReaderGroup(["1","2"],excluding:"0")
+      await SessionCheck.render("workspace-group",short:true)
+      select(.solo)
+      precondition(primaryAction == nil && pilot.roster?.joined != nil)
+      workspace = true
+      browsingWorkspace = false
+      await SessionCheck.render("workspace-return",dark:true)
+      precondition(!pilot.mic.active)
+      pilot.stop()
+      workspace = false
+      try! FileManager.default.removeItem(at:folder)
       precondition(book.saveNote("Standalone route map"))
       precondition(primaryAction == .startMic && actions.contains(.startMic))
       precondition(Action.startMic.matches("start session") && Action.invite.matches("start"))
@@ -283,7 +304,7 @@ extension SessionView {
       let incoming = live[.group]!
       precondition(conversations[incoming] == nil)
       joinDemo(incoming)
-      precondition(practicing && messages.allSatisfy { $0.entry.ms >= 179000 })
+      precondition(practicing && messages.first!.entry.ms < 179000 && messages.last!.entry.ms >= 179000)
       precondition(demoMic.isEmpty && mic.active && book.active == id)
       await SessionCheck.render("joined-ink")
       await SessionCheck.render("joined-ink-dark", dark: true, compact: true)
@@ -343,25 +364,11 @@ extension SessionView {
       let initial = Room.opening.count
       let total = initial + Room.continuation.count
       precondition(messages.count == initial && practicing && !readingPractice.contains(room))
-      precondition(audiences[shared]!.visible(messages, to: .nora).count == initial)
-      precondition(audiences[shared]!.visible(messages, to: .kit).isEmpty)
-      panel = .audience
-      await SessionCheck.render("audience", compact: true)
-      audiences[shared]?.selected = .kit
-      await SessionCheck.render("audience-before", dark: true, compact: true)
-      audiences[shared]?.add(.kit, access: .future, messages: messages)
-      await SessionCheck.render("audience-wait", compact: true)
+      precondition(readers(for:shared) == [.maya,.leo,.nora])
+      await SessionCheck.render("practice-compact",dark:true,short:true)
       advanceExample()
       precondition(messages.count == initial + 1 && messages.last?.author == "Leo")
-      precondition(audiences[shared]!.visible(messages, to: .kit).map(\.id) == [100])
-      await SessionCheck.render("audience-late", dark: true, compact: true)
-      audiences[shared]?.remove(.kit)
       advanceExample()
-      precondition(audiences[shared]!.visible(messages, to: .kit).map(\.id) == [100])
-      precondition(audiences[shared]!.visible(messages, to: .nora).count == initial + 2)
-      await SessionCheck.render("audience-removed", compact: true)
-      audiences[shared]?.add(.kit, access: .historyWithApproval, messages: messages)
-      precondition(audiences[shared]!.visible(messages, to: .kit).count == initial + 2)
       for _ in Room.continuation.dropFirst(2) { advanceExample() }
       precondition(nextExample == nil && messages.count == total)
       for (a, b) in zip(messages, messages.dropFirst()) {
@@ -385,10 +392,7 @@ extension SessionView {
       endDemo()
       precondition(current == nil && archives.contains(shared))
       select(shared)
-      panel = .audience
-      await SessionCheck.render("audience-archive", compact: true)
-      precondition(!practicing && audiences[shared]!.visible(messages, to: .kit).count == total)
-      panel = nil
+      precondition(!practicing && readers(for:shared) == [.maya,.leo,.nora] && messages.count == total)
       select(.solo)
       precondition(mic.active && book.active == id)
       for row in Moment.fixtures().prefix(13) where row.entry.speech {

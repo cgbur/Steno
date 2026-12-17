@@ -37,6 +37,41 @@ import CryptoKit
       try roundTrip(outbox.removeFirst())
     }
   }
+  static func stage(_ pilot:Pilot,folder:URL) throws {
+    var stores = try (0...2).map { index in
+      try PilotVault(api:"fixture",file:folder.appendingPathComponent("test-\(index)"),key:SymmetricKey(size:.bits256))
+    }
+    let people = ["Alex Morgan","Maya Chen","Leo Rivera"].enumerated().map {
+      PilotMember(id:String($0.offset),name:$0.element,key:stores[$0.offset].publicKey)
+    }
+    let ids = people.map(\.id)
+    let room = PilotRoom(room:"hills",readers:ids,joined:ids)
+    let roster = PilotRoster(version:1,me:"0",owner:true,members:people,rooms:[room])
+    for i in stores.indices {
+      try stores[i].identify(PilotRoster(version:1,me:ids[i],owner:i==0,members:people,rooms:[room]))
+      for j in stores.indices where j != i { try stores[i].trust(people[j]) }
+    }
+    for (i,phrase) in Room.opening.enumerated() {
+      let who = phrase.1 == "Leo" ? 2 : phrase.1 == "Maya" ? 1 : 0
+      let line = PilotLine(nonce:String(i),room:room.id,sender:ids[who],text:phrase.2,
+                           date:Date(timeIntervalSince1970:1700000000+Double(phrase.0)),readers:ids)
+      let sealed = try stores[who].send(line,to: PilotRoster(version:1,me:ids[who],owner:who==0,members:people,rooms:[room]))
+      if who != 0 {
+        let packet = PilotPacket(id:line.id,room:room.id,sender:line.sender,recipient:"0",sealed:sealed["0"]!)
+        try stores[0].receive(packet,from:people[who])
+      }
+    }
+    let groups = ReaderGroup.recent(Array(stores[0].store.lines.values),roster:roster)
+    precondition(groups.count == 1 && groups[0].id == ["1","2"])
+    precondition(groups[0] == ReaderGroup(["2","0","1"],excluding:"0"))
+    precondition(groups[0] != ReaderGroup(["0","1"],excluding:"0"))
+    pilot.useFixture(stores[0])
+    pilot.transport = { _ in preconditionFailure("The display must not publish") }
+    var frame = try JSONSerialization.jsonObject(with:JSONEncoder().encode(roster)) as! [String:Any]
+    frame["type"] = "workspace"
+    try pilot.receiveFixture(JSONSerialization.data(withJSONObject:frame))
+  }
+
   func run() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -67,10 +102,11 @@ import CryptoKit
     precondition(sender.vault!.code(b) == reader.vault!.code(a))
     sender.verify(b)
     try flush()
-    sender.begin(with:[peer])
+    sender.begin(with:[peer],withMic:true)
     try flush()
     let room = sender.roster!.joined!.id
-    precondition(!sender.takeMicRequest(for:sender.roster!.joined!) && !sender.mic.active)
+    precondition(sender.takeMicRequest(for:sender.roster!.joined!) && !sender.mic.active)
+    precondition(!sender.takeMicRequest(for:sender.roster!.joined!))
     precondition(reader.roster!.joined == nil && reader.roster?.rooms.first?.joined == [me])
     reader.enter(reader.roster!.rooms[0],withMic:false)
     reader.enter(reader.roster!.rooms[0],withMic:true)

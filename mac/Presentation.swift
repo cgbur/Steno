@@ -21,6 +21,8 @@ enum Appearance: String, CaseIterable {
 struct Preferences: View {
   @ObservedObject var mic: Microphone
   let demo: Bool
+  let workspace: Bool
+  let connected: Bool
   let switchLibrary: () -> Void
   @AppStorage("appearance") var appearance = Appearance.auto
   let dismiss: () -> Void
@@ -39,13 +41,14 @@ struct Preferences: View {
       Divider()
       VStack(alignment: .leading, spacing: 6) {
         HStack {
-          Label(demo ? "Demo directory" : "Private library", systemImage: demo ? "person.2" : "lock")
+          Label(workspace ? "Workspace" : demo ? "Demo directory" : "Private library", systemImage: demo || workspace ? "person.2" : "lock")
             .fontWeight(.medium)
           Spacer()
-          Button(demo ? "My transcripts" : "Try demo directory", action: switchLibrary)
+          Button(workspace || demo || connected ? "My transcripts" : "Try demo directory", action: switchLibrary)
         }
-        Text(demo ? "Fictional people and temporary transcripts. No server connected." :
-             "No server connected. Remote sign-in is unavailable in this preview.")
+        Text(connected ? "Workspace connected. Private transcripts stay on this Mac." :
+             demo ? "Fictional people and temporary transcripts." :
+             PilotConfig.current != nil ? "Choose Workspace to sign in with Google." : "Personal transcription works without signing in.")
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
       Divider()

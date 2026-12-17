@@ -100,7 +100,12 @@ enum Library {
 struct Sidebar: View {
   let room: Room
   @ObservedObject var mic: Microphone
-  let openWorkspace: () -> Void
+  @ObservedObject var pilot: Pilot
+  @ObservedObject var sharedMic: Microphone
+  let workspace: Bool
+  let workspaceSelection: ReaderGroup?
+  let browsingWorkspace: Bool
+  let openWorkspace: (ReaderGroup?,Bool) -> Void
   let directory: [DemoAudience.Reader]
   let joined: [Room]
   let personal: [Record]
@@ -125,13 +130,25 @@ struct Sidebar: View {
     }.buttonStyle(.plain)
   }
 
+  func workspaceRow(_ group:ReaderGroup,roster:PilotRoster) -> some View {
+    let names = group.names(roster)
+    return Button { openWorkspace(group,true) } label: {
+      HStack(spacing:9) {
+        FaceStack(names:names,size:25)
+        Text(names.count > 1 ? names.map { String($0.prefix { $0 != " " }) }.joined(separator:", ") : names[0]).lineLimit(1)
+        Spacer(minLength:0)
+      }.padding(.horizontal,8).frame(height:34).contentShape(Rectangle())
+        .background(group == workspaceSelection && (browsingWorkspace || roster.joined == nil) ? StageInk.color(0,dark:scheme == .dark).opacity(0.12) : .clear,in:RoundedRectangle(cornerRadius:9))
+    }.buttonStyle(.plain).help(names.joined(separator:", "))
+  }
+
   func heading(_ text: String) -> some View {
     Text(text).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
       .padding(.leading, 10).padding(.top, 10).padding(.bottom, 2)
   }
 
   func item(_ target: Room) -> some View {
-    let selected = target == room && person == nil
+    let selected = !workspace && target == room && person == nil
     return Button { select(target) } label: {
       HStack(spacing: 10) {
         Image(systemName: target == .solo ? "note.text" : target == .library ? "square.stack" : "waveform")
@@ -162,7 +179,7 @@ struct Sidebar: View {
         Button { panel = .settings } label: { Image(systemName: "gearshape") }
           .buttonStyle(.plain).help("Settings (⌘,)").accessibilityLabel("Settings")
       }.padding(10)
-      shortcut("Search", "⌘F", "magnifyingglass", .search)
+      if !workspace { shortcut("Search", "⌘F", "magnifyingglass", .search) }
       shortcut("Quick open", "⌘K", "text.document", .switcher)
       shortcut("Commands", "⇧⌘P", "command", .commands)
       Divider().padding(.vertical, 8)
@@ -174,7 +191,7 @@ struct Sidebar: View {
             .accessibilityLabel("Stop private transcript")
         }
       }
-      if room == .solo {
+      if room == .solo && !workspace {
         Button { browse(nil) } label: {
           Label("People",systemImage:"person.2").frame(maxWidth:.infinity,alignment:.leading)
             .padding(.horizontal,9).frame(height:32).contentShape(Rectangle())
@@ -182,7 +199,17 @@ struct Sidebar: View {
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 4) {
-          if room != .solo {
+          if workspace, let roster = pilot.roster {
+            heading("People")
+            ForEach(roster.members.filter { $0.id != roster.me }) { member in
+              workspaceRow(ReaderGroup([member.id],excluding:roster.me), roster:roster)
+            }
+            let recent = ReaderGroup.recent(Array(pilot.vault?.store.lines.values ?? [:].values),roster:roster)
+            if !recent.isEmpty {
+              heading("Groups")
+              ForEach(recent) { group in workspaceRow(group,roster:roster) }
+            }
+          } else if !workspace && room != .solo {
             heading("People · Demo")
             ForEach(directory, id: \.self) { reader in
               Button { browse(reader) } label: {
@@ -194,8 +221,8 @@ struct Sidebar: View {
                 .background(person == reader ? StageInk.color(0,dark:scheme == .dark).opacity(0.12) : .clear,in:RoundedRectangle(cornerRadius:9))
               }.buttonStyle(.plain).help("Transcripts with " + reader.first)
             }
-          } else if !personal.isEmpty { heading("Recent transcripts") }
-          ForEach(personal.prefix(room == .solo ? 8 : 0)) { record in
+          } else if !workspace && !personal.isEmpty { heading("Recent transcripts") }
+          ForEach(personal.prefix(!workspace && room == .solo ? 8 : 0)) { record in
             Button { reveal(record) } label: {
               VStack(alignment: .leading, spacing: 3) {
                 Text(record.text.isEmpty ? record.preview ?? record.title : record.title).lineLimit(1)
@@ -212,12 +239,26 @@ struct Sidebar: View {
         heading("Joined · Demo")
         ForEach(joined, id: \.self) { item($0) }
       }
-      if PilotConfig.current != nil {
-        Button(action: openWorkspace) {
-          Label("Workspace", systemImage: "person.2.wave.2").padding(.horizontal, 9).frame(height: 32)
+      if PilotConfig.current != nil && joined.isEmpty {
+        if let live = pilot.roster?.joined, let roster = pilot.roster {
+          HStack {
+            Button { openWorkspace(ReaderGroup(live.readers,excluding:roster.me),false) } label: {
+              Label(sharedMic.active ? "Live · Mic on" : "Live · Mic off",systemImage:"waveform")
+                .fontWeight(.semibold).frame(maxWidth:.infinity,alignment:.leading)
+            }.buttonStyle(.plain)
+            if sharedMic.active {
+              StageButton(label:"Mute",icon:"mic.slash",iconOnly:true,perform:{sharedMic.stop()})
+            }
+          }.padding(.horizontal,9).frame(height:40)
+            .background(StageInk.color(0,dark:scheme == .dark).opacity(0.12),in:RoundedRectangle(cornerRadius:9))
+        }
+        Button { openWorkspace(nil,true) } label: {
+          Label("Workspace", systemImage: "person.2.wave.2").padding(.horizontal, 9)
+            .frame(maxWidth:.infinity,minHeight:32,alignment:.leading).contentShape(Rectangle())
+            .background(workspace && workspaceSelection == nil && (browsingWorkspace || pilot.roster?.joined == nil) ? StageInk.color(0,dark:scheme == .dark).opacity(0.13) : .clear,in:RoundedRectangle(cornerRadius:9))
         }.buttonStyle(.plain).disabled(hasTranscript || mic.active || mic.finishing)
       }
-      item(.library)
+      if pilot.roster?.joined == nil && pilot.entering == nil { item(.library) }
     }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 216).background(Color(nsColor: .windowBackgroundColor))
   }
 }

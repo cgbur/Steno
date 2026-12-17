@@ -4,8 +4,8 @@ import SwiftUI
 enum StageInk {
   static func color(_ index: Int, dark: Bool) -> Color {
     let colors = dark
-      ? [0x88c6be,0xbdb2f0,0xe6a589,0x99bcdf,0xc8c18e,0xdba4bf,0xadd29b,0x9cccd7]
-      : [0x246b65,0x665395,0x9a482d,0x39618e,0x786325,0x914062,0x436937,0x236b81]
+      ? [0x70decf,0xc7adff,0xffad87,0x99bcdf,0xc8c18e,0xdba4bf,0xadd29b,0x9cccd7]
+      : [0x096a63,0x6741ae,0xad4023,0x39618e,0x786325,0x914062,0x436937,0x236b81]
     let rgb = colors[index % colors.count]
     return Color(red:Double(rgb >> 16)/255, green:Double((rgb >> 8) & 255)/255, blue:Double(rgb & 255)/255)
   }
@@ -15,6 +15,7 @@ struct StageButton: View {
   let label: String
   let icon: String
   var destructive = false
+  var primary = false
   var iconOnly = false
   var selected = false
   let perform: () -> Void
@@ -22,8 +23,9 @@ struct StageButton: View {
   @Environment(\.isEnabled) private var enabled
   @Environment(\.colorScheme) private var scheme
   var body: some View {
-    let accent = destructive ? (scheme == .dark ? Color(red:1,green:0.62,blue:0.57)
-      : Color(red:0.69,green:0.19,blue:0.14)) : Color.primary
+    let tone = StageInk.color(0,dark:scheme == .dark)
+    let accent = primary ? (scheme == .dark ? Color.black : Color.white) : destructive ? (scheme == .dark ? Color(red:1,green:0.62,blue:0.57)
+      : Color(red:0.69,green:0.19,blue:0.14)) : (scheme == .dark ? Color(white:0.95) : Color(white:0.14))
     Button(action:perform) {
       HStack(spacing:7) {
         Image(systemName:icon).frame(width:16)
@@ -31,7 +33,7 @@ struct StageButton: View {
       }.font(.system(size:13,weight:.medium))
         .padding(.horizontal,iconOnly ? 10 : 13).frame(height:36)
         .foregroundStyle(accent)
-        .background(accent.opacity(hover && enabled ? 0.14 : selected || destructive ? 0.085 : 0),in:Capsule())
+        .background(primary ? tone.opacity(hover ? 0.86 : 1) : accent.opacity(hover && enabled ? 0.14 : selected || destructive ? 0.095 : 0),in:Capsule())
         .opacity(enabled ? 1 : 0.5).contentShape(Capsule())
     }.buttonStyle(.plain).onHover { hover = $0 }.help(label).accessibilityLabel(label)
   }
@@ -160,11 +162,63 @@ private struct SettlingText: View {
   }
 }
 
+// Anchor color at the edges. The center stays quiet as turns change.
+struct ReadingPaper: View {
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.accessibilityReduceTransparency) private var opaque
+  var reading = false
+  private var dark:Bool { scheme == .dark }
+
+  private func wash(_ color:Color, _ x:Double, _ y:Double, _ radius:CGFloat) -> some View {
+    RadialGradient(colors:[color,color.opacity(0.5),color.opacity(0)],
+                   center:UnitPoint(x:x,y:y),startRadius:0,endRadius:radius)
+  }
+
+  var body: some View {
+    GeometryReader { geo in
+      let radius = min(geo.size.width,geo.size.height)
+      ZStack {
+        dark ? Color(red:0.081,green:0.084,blue:0.117) : Color(red:0.997,green:0.985,blue:0.961)
+        if contrast != .increased && !opaque {
+          ZStack {
+            wash(Color(red:0.34,green:0.78,blue:0.78),0.02,1.04,radius*0.55)
+            wash(Color(red:0.51,green:0.42,blue:1),0.60,1.17,radius*0.60)
+            wash(Color(red:1,green:0.49,blue:0.37),1.06,0.97,radius*0.50)
+            wash(Color(red:0.57,green:0.50,blue:0.99),0.93,-0.16,radius*0.50)
+          }.opacity(reading ? 0.14 : dark ? 0.39 : 0.42)
+        }
+      }
+    }.allowsHitTesting(false).accessibilityHidden(true)
+  }
+}
+
+private struct CallBar: ViewModifier {
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.accessibilityReduceTransparency) private var opaque
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  @ViewBuilder func body(content:Content) -> some View {
+    if #available(macOS 26.0, *), !opaque, contrast != .increased {
+      content.background {
+        // Keep the foreground independent of the system glass's adaptive tint.
+        Capsule(style:.circular).fill(scheme == .dark ? Color(white:0.17).opacity(0.63) : Color.white.opacity(0.65))
+          .glassEffect(.regular, in: Capsule(style:.circular))
+          .shadow(color:.black.opacity(0.065),radius:12,y:5)
+      }
+    } else {
+      content.background(Color(nsColor:.controlBackgroundColor),in:Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(contrast == .increased ? 0.55 : 0.15)))
+    }
+  }
+}
+
 struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
   let title:String
   let status:String
   let people:[String]
   let rows:[Message]
+  var palette: [String]? = nil
   var speaking:String?
   var zoom:CGFloat = 0
   let expanded:Bool
@@ -183,16 +237,20 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
   @Environment(\.colorScheme) private var scheme
 
   private var dark:Bool { scheme == .dark }
-  private var paper:Color { dark ? Color(red:0.097,green:0.099,blue:0.105) : Color(red:0.989,green:0.983,blue:0.963) }
   private var ink:Color { dark ? Color(red:0.95,green:0.932,blue:0.89) : Color(red:0.145,green:0.139,blue:0.124) }
   private func color(_ name:String) -> Color {
-    guard let i = people.firstIndex(of:name) else {return ink}
+    guard let i = (palette ?? people).firstIndex(of:name) else {return ink}
     return StageInk.color(i,dark:dark)
   }
 
   private func byline(_ item:Message, earlier:Bool) -> some View {
     HStack(spacing:10) {
-      Capsule().fill(color(item.author)).frame(width:earlier ? 15 : 24,height:2)
+      if earlier {
+        Capsule().fill(color(item.author)).frame(width:15,height:2)
+      } else {
+        Circle().fill(color(item.author).gradient).frame(width:9,height:9)
+          .overlay(Circle().stroke(color(item.author).opacity(0.14),lineWidth:4).padding(-3)).padding(.horizontal,4)
+      }
       Text(item.display).lineLimit(1).fontWeight(.semibold)
       if !earlier, let i = rows.lastIndex(where:{ $0.id == item.id }),
          PossibleEcho.matches(item,after:rows[..<i]) {
@@ -206,8 +264,8 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
   }
 
   private func page(_ size:CGSize) -> some View {
-    let compact = size.height < 385
-    let fontSize = min(compact ? 30 : 44, size.width * 0.057) + zoom * 2
+    let compact = size.height < 370
+    let fontSize = max(21, min(compact ? 30 : 49, size.width * 0.059) + zoom * 2)
     let current = (preview ?? visibleID).flatMap { id in rows.lastIndex { $0.id == id } } ?? rows.indices.last
     let baseline = size.height * (compact ? 0.38 : 0.41)
     let motion = !reduced && contrast != .increased && preview == nil && arriving == rows.last?.id
@@ -264,23 +322,23 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
   var body: some View {
     GeometryReader { geo in
       let short = geo.size.height < 640
-      let column = min(760,geo.size.width * 0.77)
+      let column = min(824,geo.size.width * (geo.size.width < 760 ? 0.86 : 0.79))
       VStack(spacing:0) {
-        HStack(spacing:6) {
+        HStack(spacing:10) {
           leading()
-          Spacer(minLength:8)
-          trailing()
-        }.overlay {
-          VStack(spacing:4) {
-            Text(title).font(.system(size:17,weight:.semibold)).lineLimit(1)
-            HStack(spacing:6) {
+          VStack(alignment:.leading,spacing:5) {
+            Text(title).font(.system(size:19,weight:.medium,design:.serif)).lineLimit(1).help(title)
+            HStack(spacing:7) {
               Circle().fill(StageInk.color(0,dark:dark)).frame(width:6,height:6)
-              Text(status).font(.system(size:12)).foregroundStyle(ink.opacity(0.7)).lineLimit(1).help(status)
+              Text(status).font(.system(size:12)).foregroundStyle(ink.opacity(0.72)).lineLimit(1).help(status)
             }
-          }.frame(maxWidth:geo.size.width * 0.35)
-        }.padding(.horizontal,22).padding(.top,short ? 12 : 20).padding(.bottom,short ? 5 : 12)
+          }
+          Spacer(minLength:6)
+          HStack(spacing:0) { trailing() }.fixedSize()
+        }.padding(.horizontal,geo.size.width < 650 ? 21 : 33)
+          .padding(.top,short ? 14 : 23).padding(.bottom,short ? 5 : 12)
         if expanded {
-          reading().environment(\.liveNames,people).frame(maxWidth:840)
+          reading().environment(\.liveNames,palette ?? people).frame(maxWidth:840)
             .mask {
               VStack(spacing:0) {
                 LinearGradient(colors:[.clear,.white],startPoint:.top,endPoint:.bottom).frame(height:22)
@@ -288,29 +346,25 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
                 LinearGradient(colors:[.white,.clear],startPoint:.top,endPoint:.bottom).frame(height:18)
               }
             }
-            .padding(.horizontal,36).padding(.bottom,6)
+            .padding(.horizontal,geo.size.width < 650 ? 16 : 36).padding(.bottom,6)
         } else {
           GeometryReader { sheet in page(sheet.size) }
             .frame(width:column)
           VStack(spacing:1) {
-            audience(short)
+            if people.count > 1 || people.first != "You" { audience(short) }
             if !rows.isEmpty {
               ConversationStrip(rows:rows,tint:color,preview:$preview,read:reveal)
-            }
+            } else { Color.clear.frame(height:24) }
           }.frame(width:column).padding(.bottom,short ? 9 : 22)
         }
         HStack(spacing:4) {
-          StageButton(label:expanded ? "Back to live" : "Transcript",icon:expanded ? "arrow.left" : "text.alignleft",selected:expanded,perform:toggle)
+          StageButton(label:expanded ? "Back to live" : "Transcript",icon:expanded ? "arrow.left" : "text.alignleft",iconOnly:geo.size.width < 480,selected:expanded,perform:toggle)
           Divider().frame(height:18).padding(.horizontal,4)
           controls()
-        }.padding(6)
-          .background {
-            Capsule().fill(Color.white.opacity(dark ? 0.055 : 0.9))
-              .shadow(color:.black.opacity(dark ? 0.12 : 0.055),radius:10,y:3)
-          }.overlay(RoundedRectangle(cornerRadius:24,style:.circular).strokeBorder(ink.opacity(0.09)))
+        }.padding(6).modifier(CallBar())
           .padding(.bottom,short ? 16 : 30)
       }.frame(maxWidth:.infinity,maxHeight:.infinity)
-        .foregroundStyle(ink).background(paper.ignoresSafeArea())
+        .foregroundStyle(ink).background(ReadingPaper(reading:expanded).ignoresSafeArea())
     }.onChange(of:expanded) {
       preview = nil
       showLatest()
@@ -349,7 +403,7 @@ struct DemoTransport: View {
   @ViewState private var started = false
 
   var body: some View {
-    StageButton(label:playing ? "Pause demo" : "Play demo",icon:playing ? "pause.fill" : "play.fill") {
+    StageButton(label:playing ? "Pause demo" : "Play demo",icon:playing ? "pause.fill" : "play.fill",iconOnly:true) {
       playing.toggle()
     }
       .onAppear {

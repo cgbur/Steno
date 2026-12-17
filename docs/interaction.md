@@ -8,31 +8,21 @@ Steno works alongside an existing call. Start a transcript, find a passage, then
 
 **Available today.** Private transcription needs no account. People shows local labels. Selecting one opens content search with the matching name. The demo directory is separate. In Shared examples, ⌘K finds a prior thread or prepares a new one with the matching readers. Review the exact names before starting. The exercise uses scripted speech and fictional accounts. It sends no invitations and never starts the microphone.
 
-**Proposed connected flow.** Use one optional connection at a time. No extra workspace or room setup.
+**Connected pilot.** [One deployment serves one workspace](../infra/README.md). Use the sidebar to switch between your private library and the configured workspace. Sign in and verify devices before sharing. The picker searches the authenticated roster locally.
 
-1. Choose **People → Connect**. Enter the server URL once, review the server identity and sign in using its configured provider. Keep private capture available even when sign-in fails. Changing servers clears directory suggestions and requires fresh authentication. Private transcripts and names stay local.
-2. The directory returns only people the signed-in account may discover. An invitation-only server shows accepted contacts. A managed server can offer an authorized roster. Never expose a public account lookup. Match names locally within that set. Bind selections to the connection and stable account and verified device identities. A matching name alone grants nothing.
-3. ⌘K shows matching history and **Start with…**. Review readers once. Anyone included at the start can receive the transcript even while offline. Joining a live view and turning on a microphone are independent choices. A single mic can supply the whole conversation.
-4. **Readers** shows the actual audience. Adding someone defaults to future phrases. Earlier content requires separate contributor approval. Removing someone stops future delivery. Do not imply that their earlier copies disappeared.
-5. If authorization or device identity changes, block new sharing until access is verified again. Private labels, directory discovery, reader access and agent grants each have separate scopes.
+Choose a person or a previous group to see transcripts for that exact set of accounts. The pencil selects a different set. A transcript keeps the same readers from start to finish. People who are offline can collect encrypted phrases while the mail is retained. Device changes still require verification. Personal labels and agent grants are separate.
 
-The [encrypted mailbox](mailbox.md) currently has a fixed roster. Remote sign-in, a live directory and cryptographic membership changes still need implementation.
+The live card shows presence. **View** opens the conversation with the microphone off. **Record** asks for confirmation before sharing. Muting stops your input. Browsing preserves participation and the sidebar shows microphone status. **Leave** ends participation and the last departure closes the transcript. Each person can join one at a time.
 
 ## Personal history
 
-Start appends a transcript after the microphone starts successfully. Mute drains the current phrase and stops Steno’s input. Unmute continues the same entry. Stop closes it. The compact artwork responds to speech, respects Reduce Motion and gains detail as phrases accumulate. A check indicates saved speech. Hover for the last phrase. Existing standalone notes and typed entries remain accessible.
+Start appends a transcript after the microphone starts successfully. Mute drains the current phrase and stops Steno’s input. Unmute continues the same entry. Stop closes it. The latest phrase settles into the reading pane. Hover a mark to preview earlier speech. Click to read the passage in context. Existing standalone notes and typed entries remain accessible.
 
 Click the time to inspect, correct or redact a phrase. Consecutive phrases share a selectable native text view. Manual scrolling pauses follow. Copy Transcript reads all pages in capture order, including earlier typed notes. Removed entries, unfinished speech and join notices are omitted. The clipboard receives plaintext on request.
 
 ## Shared examples
 
-The library includes a fictional live transcript and completed examples. Select one or more faces to show past transcripts with everyone selected. Start with people opens a reader review. The live card shows presence alone. View starts scripted playback with the demo mic off. The mic button adds a sample contribution. Mute demo keeps incoming phrases running. Next phrase advances the finite script manually. Browsing away preserves participation. Leave exits. The hikers example keeps two simulated participants until the demo menu ends their participation. Locally started practice transcripts close on leave. Only examples you took part in appear in history. This illustrates the flow without network membership or cryptographic access enforcement. Any existing private capture continues separately.
-
-### Reader access in the practice transcript
-
-The Readers panel models a reader separately from a speaker. A reader included from the start can see speech without contributing any audio. Each reader has a set of delivered phrase IDs. Adding a reader from now on includes the next finalized phrase. Removing a reader stops delivery and preserves the phrases already received. Restoring future access leaves gaps intact. Sharing the entire thread requires a separate simulated approval from all contributors and fills those gaps. The panel projects the latest visible speech from the original rows, so a redaction also applies to a former reader’s preview. Leaving the practice transcript makes the previews read-only.
-
-This is a local UI simulation. The relay, personal people labels and MCP link permissions never consult this model. A real group implementation would need authenticated membership changes, key rotation and explicit consent for any transfer of earlier history.
+The live example advances with scripted speech. **Try demo mic** contributes a sample phrase. **Mute** keeps incoming phrases running. The hikers remain after you leave until the demo menu ends their participation. Practice transcripts close when you leave. No example sends an invitation or activates a microphone. A private capture already in progress continues independently.
 
 ## Speech
 

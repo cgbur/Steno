@@ -2,9 +2,9 @@
 
 Steno is a private transcript library for macOS. Transcribe a conversation, find the words you need and give your agent a link to that thread. Speech recognition and search run on your Mac. Keep using your usual calling app for audio.
 
-**Local developer preview.** Personal transcription, encrypted history, search, editing and copying work locally. Steno hears the selected microphone only. It does no speaker identification. Shared delivery uses the [local relay and encrypted mailbox](docs/mailbox.md) in developer exercises. Remote invitations are unavailable. Shared examples and the pairing demo use scripted speech. There are no audio calls or hosted accounts. Use **Copy thread link** to ask your agent about a conversation while it’s happening or revisit a saved decision later. The [read-only MCP helper](docs/agent.md) requires explicit approval for one thread at a time.
+**Local developer preview.** Personal transcription, encrypted history, search, editing and copying work locally. Steno hears the selected microphone only. It does no speaker identification. Shared examples and the pairing demo use scripted speech. Shared delivery requires a configured workspace or the [local encrypted mailbox](docs/mailbox.md) exercise. Use **Copy thread link** to ask your agent about a conversation while it’s happening or revisit a saved decision later. The [read-only MCP helper](docs/agent.md) requires explicit approval for one thread at a time.
 
-The [workspace pilot](infra/README.md) is a separate opt-in test path. The default build includes no hosted credentials. For a local Apple silicon disk image, run `./tools/package-mac.sh`. The script verifies the mounted app, helper and checksum. Distribution with Developer ID and notarization uses `--distribute` and requires a configured signing identity and notary profile.
+The [workspace pilot](infra/README.md) is a separate opt-in test path. The default build includes no hosted credentials. To make an invite-only DMG for an existing workspace, follow [Package a workspace pilot](infra/README.md#package-a-workspace-pilot). For a local Apple silicon disk image, run `./tools/package-mac.sh`. The script verifies the mounted app, helper and checksum. Distribution with Developer ID and notarization uses `--distribute` and requires a configured signing identity and notary profile.
 
 ## Run on Apple silicon
 
@@ -26,9 +26,10 @@ Open the fictional library with `open target/Steno.app --args --demo`. All previ
 3. **Mute** and **Unmute** control only Steno and keep one transcript. **Stop** drains the last phrase and closes it. Stop before quitting. Use the ellipsis menu to rename, copy or delete a finished transcript. Notes saved by older builds remain readable in their original library.
 4. **⌘K** finds transcripts by title, opening words or names. **⌘F** searches passages. Choose **Filters → With** to revisit a conversation with one person. Tab switches between them. **⇧⌘P** opens commands. Use **⌘+**, **⌘−** and **⌘0** for reading size.
 5. [Connect your agent](docs/agent.md) once. Choose **Copy thread link** while transcribing, or click the chain beside a finished transcript. Review the selection and paste the link with any question. Live links exclude later phrases and expire when the transcript ends. All links expire within 15 minutes. Revoke with **Agent access**. Your agent may send text to the cloud.
-6. Open **Shared examples** to try the fictional flow. Click a name to see your history together. **Start with…** opens a transcript for that person. The pencil opens **New transcript** for multiple readers. Switching to a different live example asks you to leave the current one. Use **Start again** to review a frequent group, or filter past transcripts by participant. On **Trailhead plans**, choose **View** to follow the conversation with the mic off, or click the mic to contribute a sample phrase. **Try demo mic** and **Mute demo** switch modes without leaving. The scene advances automatically every few seconds. **Pause demo** stops playback. Use **Next phrase** to step manually. The latest phrase comes into focus as the previous one recedes. Each mark beneath the participants represents one phrase in speaking order. Hover to preview it or click to open it in context. Choose **Transcript** for continuous, selectable text and **Back to live** to return. Reduce Motion skips the reveal. Browse elsewhere and **Return** without leaving. **Leave** ends your participation. The examples never turn on your microphone or send data. A private recording already in progress continues independently.
+6. Open **Shared examples** to explore the flow with fictional people. Select **View** on a live transcript to read along or **Try demo mic** to add a sample phrase. Neither uses the microphone. Playback controls sit at the top right. Click a colored mark to read that passage in context, or choose **Transcript** to select and copy text. **Back to live** returns to the latest phrase. Reduce Motion skips the reveal.
+7. Pick a person or group to see past transcripts. Choose **Record** to start another. Use the pencil for a different group. Each transcript has a fixed audience. Everyone selected can receive the text, including people who never turn on a mic. Browsing elsewhere preserves participation. Return from the sidebar or choose **Leave** to exit.
 
-For a hands-free preview, quit Steno, run `open target/Steno.app --args --demo --practice` and choose **Play demo**. **Offline maps review** is a fictional product discussion with longer turns and quick replies. It leaves your microphone off. In **Transcript**, click a time beneath a speaker to inspect the original phrases. Each keeps its own timestamp and editing permissions.
+For a hands-free preview, quit Steno, run `open target/Steno.app --args --demo --practice` and choose **Play demo**. The scripted **Offline maps review** leaves the microphone off.
 
 ### Replay a recorded meeting locally
 
@@ -40,7 +41,7 @@ The [EN2002b recordings](https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorp
 
 In **My transcripts**, **People** lists names you have assigned on this Mac. A name opens your local search results. **Try demo directory** switches to fictional people and leaves the private library alone. This option also appears in Settings.
 
-In **Shared examples**, press **⌘K**, type `mc lr` and select **Start with Maya and Leo…**. Check the names, then choose **Start demo transcript** (⌘Return). Select **Readers** to compare what each person can read, add a reader from this point or remove one. Use **Next phrase** to see the effect. During a live demo, select a name in the sidebar or use ⌘K to review that person’s access. Opening the transcript and contributing audio are separate choices. This preview uses a script and never contacts anyone. [Connection and access design](docs/interaction.md#connections-and-people) covers the planned server flow.
+In **Shared examples**, press **⌘K**, type `mc lr` and select **Start with Maya and Leo…**. Review the names, then press **⌘Return**. An existing live transcript for those exact people opens in place. Changing the group starts a separate transcript. See [Connections and people](docs/interaction.md#connections-and-people).
 
 ### Try offline delivery
 
@@ -52,17 +53,11 @@ open target/Steno.app --args --mailbox-demo
 
 Nora is an approved reader with her Mac offline. Try **Correct time** and **Redact code**, then **Take both speakers offline → Open Nora’s copy**. The app closes both writers and reopens the local [encrypted mailbox](docs/mailbox.md) to deliver her copy. Use **Copy thread link** to let a connected agent read it. The demo uses three temporary device stores and scripted speech. **Done** revokes its link and discards the example.
 
-### Try sharing with a late reader
-
-In **Shared examples → Try sharing → Practice transcript**, open **Readers**. Nora can read the transcript from the beginning without speaking. Select Kit, choose **Add reader → From now on**, then click **Next phrase**. Switch between readers to compare their copies. Remove Kit and advance again. Kit keeps earlier phrases and misses new ones. **Add reader → Entire thread** simulates each contributor approving the earlier history.
-
-Choose **Done → Leave** and reopen **Offline maps review → Readers** to review both copies. This exercise runs in memory and disappears on quit. Changes to group membership are simulated only.
-
 ### Find a conversation by people
 
 Choose **Label people** during capture or **… → People in Transcript** on a saved entry. Add names with Return or separate them with commas, then Save. These are private labels inside the encrypted database. Adding a name never sends an invitation, identifies a speaker or grants access. Steno excludes labels from transcript copies and MCP responses.
 
-Try **⌘K** in **Shared examples** and type `mc lr` or `my lo` to find conversations with both Maya Chen and Leo Rivera. You can also select multiple faces in the example library. Personal and example results stay separate. In **My transcripts**, select a result and press **Return** to open it or **⌘Return** to review a thread link before copying.
+Try **⌘K** in **Shared examples** and type `mc lr` or `my lo` to find conversations with both Maya Chen and Leo Rivera. Use **Filter** in the example library to find larger conversations that included both people. Personal and example results stay separate. In **My transcripts**, select a result and press **Return** to open it or **⌘Return** to review a thread link before copying.
 
 An explicitly chosen missing input stops capture. Reconnect it or choose another input and retry. System default resolves on each start. Check System Settings → Privacy & Security → Microphone if needed. Rebuilding an ad hoc signed app can trigger permission prompts.
 
@@ -110,7 +105,7 @@ After building, run `./test-pair.sh`. The script passes the two recognized synth
 
 The Rust pairing harness runs two clients on separate threads with independent keys and temporary SQLCipher files. They authenticate pinned keys with [Noise KK](https://noiseprotocol.org/noise.html) via [snow](https://docs.rs/snow/latest/snow/) and exchange encrypted updates and receipts over actual loopback WebSockets. Tests cover rejected keys and altered ciphertext, lost receipts, duplicate delivery, offline edits, restart, ordering, redaction and batch limits. A plaintext scan of frames and files is a regression check, not a security audit.
 
-The local harness supplies the trusted public keys directly. The live pairing harness requires both clients online together. The separate mailbox pilot supports offline delivery to a fixed group locally. Internet invitations, accounts and hosted mailboxes remain unimplemented. The routed test keeps the same sockets open for concurrent speech, corrections and redactions. It checks revoked access and retries across reconnects. Run `cargo test --locked -p steno-peer --test routed -- --nocapture` for aggregate routing counters. See [interaction decisions and remaining work](docs/interaction.md).
+The local harness supplies the trusted public keys directly. The live pairing harness requires both clients online together. The separate mailbox pilot supports offline delivery to a fixed group locally. The separate [workspace pilot](infra/README.md) tests Google sign-in, invitations and hosted delivery. The routed test keeps the same sockets open for concurrent speech, corrections and redactions. It checks revoked access and retries across reconnects. Run `cargo test --locked -p steno-peer --test routed -- --nocapture` for aggregate routing counters. See [interaction decisions and remaining work](docs/interaction.md).
 
 ## Relay operations
 

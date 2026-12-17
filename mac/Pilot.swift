@@ -187,19 +187,19 @@ import SwiftUI
       issue = "The relay declined a request. Reconnect to check access."
     }
   }
-  func begin(with readers:Set<String>) {
+  func begin(with readers:Set<String>, withMic:Bool = false) {
     guard let roster, roster.joined == nil, entering == nil, !readers.isEmpty,
           !readers.contains(roster.me), readers.allSatisfy({ id in
             roster.member(id).map { vault?.verified($0) == true } == true
           }) else { return }
     let audience = readers.union([roster.me])
     if let existing = roster.rooms.first(where:{ Set($0.readers) == audience }) {
-      enter(existing,withMic:false)
+      enter(existing,withMic:withMic)
       return
     }
     let room = PilotRoom(room:freshCode(), readers:audience.sorted(), joined:[])
     entering = room
-    wantsMic = false
+    wantsMic = withMic
     send(["action":"start","room":room.id,"readers":room.readers])
   }
 

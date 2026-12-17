@@ -45,8 +45,10 @@ struct OpenThread: View {
       }
     }.buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.65 : 1)
       .padding(.horizontal,22).padding(.vertical,19)
-      .background(LinearGradient(colors:[teal.opacity(0.10),teal.opacity(0.04)],
-                                 startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:20))
+      .background {
+        RoundedRectangle(cornerRadius:20).fill(LinearGradient(colors:[teal.opacity(0.16),Color.indigo.opacity(0.09),Color.orange.opacity(0.08)],
+                                 startPoint:.topLeading,endPoint:.bottomTrailing))
+      }
   }
 }
 
@@ -82,7 +84,7 @@ struct StartAgain: View {
   var body: some View {
     if !groups.isEmpty {
       VStack(alignment: .leading, spacing: 12) {
-        Text("Start again").font(.title3.weight(.semibold))
+        Text("People & groups").font(.title3.weight(.semibold))
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 152), spacing: 10)], spacing: 10) {
           ForEach(groups, id: \.self) { people in
             Button { review(people) } label: {
@@ -95,7 +97,7 @@ struct StartAgain: View {
                 Text(people.joined(separator: ", ")).font(.body.weight(.medium)).lineLimit(1)
               }.padding(13).background(.primary.opacity(0.042), in: RoundedRectangle(cornerRadius: 14))
                 .contentShape(Rectangle())
-            }.buttonStyle(.plain).help("Review readers · " + people.joined(separator: ", "))
+            }.buttonStyle(.plain).help("Transcripts with " + people.joined(separator: ", "))
           }
         }
       }.padding(.vertical, 9)

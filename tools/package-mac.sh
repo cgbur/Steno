@@ -5,13 +5,20 @@ cd "$(dirname "$0")/.."
 [[ $(uname -m) == arm64 ]] || { echo "Build on Apple silicon" >&2; exit 1; }
 kind=Local
 identity=-
+pilot=false
+if [[ "$#" -gt 0 && "$1" == "--pilot" ]]; then
+  pilot=true
+  kind=Pilot
+  shift
+fi
 if [[ "$#" == 1 && "$1" == "--distribute" ]]; then
   kind=Notarized
+  if $pilot; then kind=Pilot-Notarized; fi
   identity=${STENO_SIGNING_IDENTITY:?Set a Developer ID Application identity}
   [[ "$identity" == "Developer ID Application: "* ]] || exit 1
   : "${STENO_NOTARY_PROFILE:?Use a named notarytool Keychain profile}"
 elif [[ "$#" != 0 ]]; then
-  echo "Usage: tools/package-mac.sh [--distribute]" >&2
+  echo "Usage: tools/package-mac.sh [--pilot] [--distribute]" >&2
   exit 1
 fi
 export MACOSX_DEPLOYMENT_TARGET=15.0
@@ -40,7 +47,14 @@ app="$work/volume/Steno.app"
 contents="$app/Contents"
 mkdir -p "$contents"/{MacOS,Helpers,Resources}
 cp mac/Info.plist "$contents"
-plutil -replace CFBundleIdentifier -string local.steno.pilot "$contents/Info.plist"
+if $pilot; then
+  # Keep the same device identity as the Desktop build. Copy only installed-app
+  # configuration. Never import a credential directory or an owner invite.
+  config="$HOME/Library/Application Support/Steno Pilot/Pilot.json"
+  python3 tools/pilot_config.py "$config" "$contents/Resources/Pilot.json"
+else
+  plutil -replace CFBundleIdentifier -string local.steno.pilot "$contents/Info.plist"
+fi
 plutil -insert LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$contents/Info.plist"
 cp "models/$model" "models/$vad" "$contents/Resources/"
 python3 tools/notices.py >"$contents/Resources/ThirdPartyNotices.txt"
@@ -75,6 +89,12 @@ hdiutil verify -quiet "$disk"
 hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/check" "$disk"
 mounted="$work/check"
 codesign --verify --deep --strict "$mounted/Steno.app"
+if $pilot; then
+  cmp "$contents/Resources/Pilot.json" "$mounted/Steno.app/Contents/Resources/Pilot.json"
+  STENO_PILOT_FILE=/dev/null "$mounted/Steno.app/Contents/MacOS/Steno" --check-pilot
+else
+  test ! -e "$mounted/Steno.app/Contents/Resources/Pilot.json"
+fi
 "$mounted/Steno.app/Contents/MacOS/Steno" --check
 "$mounted/Steno.app/Contents/MacOS/Steno" --check-pair
 STENO_MCP_TEST_BIN="$mounted/Steno.app/Contents/Helpers/steno-mcp" cargo test --locked -p steno-mac --test agent

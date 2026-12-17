@@ -22,7 +22,7 @@ This is a delivery queue. A complete event log would replay superseded content t
 
 ## Trust and limits
 
-The local host binds each request channel to a preselected device. Clients can submit, fetch and acknowledge. Provisioning and revocation are host operations. A new reader or a changed roster requires a new thread in this pilot. Revoking a device drops its waiting packets and stops submissions under the old roster. The separate Audience screen simulates additional policies for late access and sharing earlier history.
+The local host binds each request channel to a preselected device. Clients can submit, fetch and acknowledge. Provisioning and revocation are host operations. A new reader or a changed roster requires a new thread in this pilot. Revoking a device drops its waiting packets and stops submissions under the old roster.
 
 Each sealed copy uses a fresh [Noise K one-way handshake](https://noiseprotocol.org/noise.html#one-way-handshake-patterns) through snow. The authenticated context includes the thread, ordered roster, permissions, author, recipient, phrase number, revision and expiry. This prototype lacks forward secrecy against later compromise of the recipient’s static key. It is unaudited. Use fictional data. A malicious service could drop, delay or selectively withhold updates. Clients cannot prove that a missing redaction or newer revision exists.
 

@@ -108,8 +108,6 @@ struct Hit: Identifiable {
 struct SearchPane: View {
   @Binding var panel: Panel?
   let room: Room
-  let managedChoices: [DemoAudience.Reader]
-  private var managing: Bool { !managedChoices.isEmpty }
   let select: (Room) -> Void
   let library: [Room: [Message]]
   let audiences: [Room:DemoAudience]
@@ -160,14 +158,14 @@ struct SearchPane: View {
       return a == b ? $0.title < $1.title : a > b
     }
     for target in demoOrder where room != .solo {
-      var names = (audiences[target]?.recipients ?? []).map(\.rawValue)
+      var names = (audiences[target]?.readers ?? []).map(\.rawValue)
       for name in Hit.authors([target], library) where name != "You" {
         let full = DemoAudience.Reader.allCases.first { $0.first == name }?.rawValue ?? name
         if !names.contains(full) { names.append(full) }
       }
       options.append(ResultItem(room: target, local: nil, title: target.title, detail: target.label + " · Demo", names: names))
     }
-    let people = ResultItem(room: room, local: nil, title: room == .solo ? "People" : managing ? "Manage readers…" : "Start with people…",
+    let people = ResultItem(room: room, local: nil, title: room == .solo ? "People" : "Start with people…",
                             detail: room == .solo ? "On this Mac" : "Demo directory", readers: [])
     guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [people] + options }
     let terms = query.split(whereSeparator: { $0.isWhitespace })
@@ -191,10 +189,7 @@ struct SearchPane: View {
     var results = matches.filter { !precise || $0.1 < 1000 }.map { $0.0 }
     if room != .solo {
       let readers = DemoAudience.Reader.suggestions(query)
-      if managing, readers.count == 1, let reader = readers.first, managedChoices.contains(reader) {
-        results.insert(ResultItem(room: room, local: nil, title: "Review access for " + reader.first + "…",
-                                  detail: "Readers · Demo", names: [reader.rawValue], readers: [reader]), at: 0)
-      } else if !managing && !readers.isEmpty {
+      if !readers.isEmpty {
         results.insert(ResultItem(room: room, local: nil, title: "Start with " + readers.map(\.first).formatted(.list(type: .and)) + "…",
                                   detail: "Review · Demo", names: readers.map(\.rawValue), readers: Set(readers)), at: 0)
       }
