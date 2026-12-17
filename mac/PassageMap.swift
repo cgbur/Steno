@@ -1,14 +1,84 @@
 import SwiftUI
 
-// Match only literal cues on visible destinations. No speaker inference or NLP.
-enum PassageCue: String {
-  case question = "Question", number = "Number"
+// A compact syntax for the outline. Ranges use UTF-16 throughout so a
+// stroke and its text preview always refer to the same part of a phrase.
+struct PassageHighlight {
+  enum Kind: Int { case question = 5, detail = 4, plan = 0 }
+  let kind: Kind
+  let range: NSRange
 
-  static func detect(_ text:String) -> PassageCue? {
-    if text.rangeOfCharacter(from:questionMarks) != nil { return .question }
-    return text.rangeOfCharacter(from:.decimalDigits) == nil ? nil : .number
+  func color(dark: Bool) -> Color { StageInk.color(kind.rawValue,dark:dark) }
+
+  private static let candidates = CharacterSet.decimalDigits.union(CharacterSet(charactersIn:"?？؟'’"))
+  private static let tokens = try! NSRegularExpression(
+    pattern: #"[$£€]?\p{Nd}+(?:[.,:/–-]\p{Nd}+)*%?|[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*|[.!?。！？؟]"#)
+  private static let units: Set<String> = ["am","pm","seconds","minutes","hours","days","weeks","months","years",
+                                          "second","minute","hour","day","week","month","year","km","miles","percent"]
+  private static let plans: Set<String> = ["i'll","we'll","let's","i’ll","we’ll","let’s"]
+
+  static func spans(_ text: String) -> [Self] {
+    guard text.rangeOfCharacter(from:candidates) != nil else { return [] }
+    let source = text as NSString
+    var result: [Self] = []
+    var opening: [NSRange] = []
+    var pendingPlan: NSRange?
+    var pendingNumber: NSRange?
+    func add(_ kind: Kind, _ range: NSRange) {
+      guard result.count < 3, !result.contains(where:{ NSIntersectionRange($0.range,range).length > 0 }) else { return }
+      result.append(Self(kind:kind,range:range))
+    }
+    tokens.enumerateMatches(in:text,range:NSRange(location:0,length:source.length)) { match,_,stop in
+      guard let range = match?.range else { return }
+      let word = source.substring(with:range).lowercased()
+      let question = word == "?" || word == "？" || word == "؟"
+      let end = question || word == "." || word == "!" || word == "。" || word == "！"
+      let numeric = word.rangeOfCharacter(from:.decimalDigits) != nil
+      if let number = pendingNumber {
+        add(.detail,units.contains(word) ? NSUnionRange(number,range) : number)
+        pendingNumber = nil
+      }
+      if let plan = pendingPlan {
+        if !end && !numeric { add(.plan,NSUnionRange(plan,range)) }
+        pendingPlan = nil
+      }
+      if end {
+        if question, let first = opening.first {
+          // Keep a following time or quantity in its own color.
+          let words = opening.prefix { candidate in
+            !result.contains { NSIntersectionRange($0.range,candidate).length > 0 }
+          }
+          if let last = words.last { add(.question,NSUnionRange(first,last)) }
+        }
+        opening.removeAll(keepingCapacity:true)
+      } else {
+        if opening.count < 3 { opening.append(range) }
+        if numeric { pendingNumber = range }
+        else if plans.contains(word) { pendingPlan = range }
+      }
+      if result.count == 3 { stop.pointee = true }
+    }
+    if let number = pendingNumber { add(.detail,number) }
+    return result.sorted { $0.range.location < $1.range.location }
   }
-  private static let questionMarks = CharacterSet(charactersIn:"?？؟")
+
+  // Preserve a readable minimum length for a single digit. Clamp to the
+  // stroke and keep adjacent colors separate.
+  static func draw(_ spans:[Self], length:Int, in rect:CGRect, dark:Bool, opacity:Double,
+                   context:inout GraphicsContext) {
+    guard !spans.isEmpty, length > 0 else { return }
+    var cursor = rect.minX
+    let scale = rect.width / CGFloat(length)
+    for span in spans {
+      let width = max(2 * rect.height,CGFloat(span.range.length) * scale)
+      let center = rect.minX + (CGFloat(span.range.location) + CGFloat(span.range.length)/2) * scale
+      let left = max(cursor,min(rect.maxX-width,center-width/2))
+      let right = min(rect.maxX,left+width)
+      guard right-left >= rect.height else { continue }
+      let segment = CGRect(x:left,y:rect.minY,width:right-left,height:rect.height)
+      context.fill(Path(roundedRect:segment,cornerRadius:rect.height/2),with:.color(span.color(dark:dark).opacity(opacity)))
+      cursor = right+1
+    }
+  }
 }
 
 // Miniature paragraphs follow the same breaks as the open transcript.
@@ -20,6 +90,7 @@ struct PassageMap {
     let width: CGFloat
     let lines: [CGFloat]
     let targets: [Message]
+    let highlights: [[PassageHighlight]]
     var center: CGFloat { left + width/2 }
   }
   let blocks: [Block]
@@ -32,6 +103,16 @@ struct PassageMap {
     let limit = max(1, Int(width / (fromStart ? 17 : 9)))
     let n = min(limit,passages.count)
     var marks = [(Message,CGFloat,[CGFloat],[Message],CGFloat)]()
+    // Only sample visible lines and their candidate phrases. Cache within
+    // this layout pass, never across edits or redactions.
+    var cache: [UInt64:[PassageHighlight]] = [:]
+    func highlights(_ row:Message) -> [PassageHighlight] {
+      guard fromStart else { return [] }
+      if let hit = cache[row.id] { return hit }
+      let spans = PassageHighlight.spans(row.entry.text)
+      cache[row.id] = spans
+      return spans
+    }
     var offset: CGFloat = 0
     for i in 0..<n {
       let start = i * passages.count / n
@@ -62,7 +143,7 @@ struct PassageMap {
         if i == 0 && j == 0 { return phrases[0] }
         if i == n-1 && j == count-1 { return phrases[hi] }
         for k in [lo,(lo+hi)/2,hi] {
-          if PassageCue.detect(phrases[k].entry.text) != nil { return phrases[k] }
+          if !highlights(phrases[k]).isEmpty { return phrases[k] }
         }
         return phrases[index]
       }
@@ -75,7 +156,7 @@ struct PassageMap {
     blocks = marks.map { first,origin,lines,targets,height in
       let inset: CGFloat = fromStart ? 3.5 : 0.12
       return Block(first:first,left:left+step*(origin+inset),width:step*(height-2*inset),
-                   lines:lines,targets:targets)
+                   lines:lines,targets:targets,highlights:targets.map(highlights))
     }
   }
 
@@ -98,13 +179,23 @@ struct PassageMap {
 private struct PassageExcerpt: View {
   let row: Message
   @Environment(\.colorScheme) private var scheme
+  let highlights:[PassageHighlight]
+
+  private var excerpt: AttributedString {
+    var value = AttributedString(row.entry.text)
+    for span in highlights {
+      if let range = Range(span.range,in:row.entry.text), let slice = Range(range,in:value) {
+        value[slice].foregroundColor = span.color(dark:scheme == .dark)
+        value[slice].inlinePresentationIntent = .stronglyEmphasized
+      }
+    }
+    return value
+  }
+
   var body: some View {
     VStack(alignment:.leading,spacing:6) {
-      HStack {
-        Text(clock(row.entry.ms)).monospacedDigit().foregroundStyle(StageInk.accent)
-        if let cue = PassageCue.detect(row.entry.text) { Text(cue.rawValue).foregroundStyle(.secondary) }
-      }.font(.caption)
-      Text(verbatim:row.entry.text).font(.system(size:15,design:.serif))
+      Text(clock(row.entry.ms)).monospacedDigit().foregroundStyle(.secondary).font(.caption)
+      Text(excerpt).font(.system(size:15,design:.serif))
         .lineSpacing(2).lineLimit(3).truncationMode(.tail)
     }
     .frame(maxWidth:.infinity,alignment:.leading)
@@ -124,6 +215,7 @@ struct PassageStrip: View {
   var columnWidth: CGFloat = 42
   var speaking = false
   @Environment(\.accessibilityReduceMotion) private var reduced
+  @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
@@ -138,26 +230,23 @@ struct PassageStrip: View {
           for block in map.blocks {
             let selected = preview.map { id in block.targets.contains { $0.id == id } }
               ?? (block.first.id == map.blocks.last?.first.id)
-            let ink = selected ? StageInk.accent : Color.primary
-            let opacity = selected ? 0.95 : contrast == .increased ? 0.68 : 0.34
+            let ink = selected && !centered ? StageInk.accent : Color.primary
+            let opacity = selected ? (centered ? 0.63 : 0.95) : contrast == .increased ? 0.68 : 0.34
             let leading: CGFloat = vertical ? scale * block.width / CGFloat(block.lines.count) : 5.25
             let height: CGFloat = vertical ? min(centered ? 4.8 : 2.4,leading * 0.51) : 2.8
             let mid = vertical ? topInset + scale*block.center : size.height/2
             let firstY = mid - (CGFloat(block.lines.count-1)*leading + height)/2
             for (j,fraction) in block.lines.enumerated() {
               let measure = centered ? min(1,0.18 + sqrt(CGFloat(block.targets[j].entry.text.utf16.count)/210)) : fraction
-              let x:CGFloat = centered ? 16 : 4
-              let w = (vertical ? size.width-x-4 : block.width) * min(1,max(0.26,measure))
-              let r = CGRect(x:vertical ? x : block.left,y:firstY + CGFloat(j)*leading,width:w,height:height)
+              let w = (vertical ? size.width-8 : block.width) * min(1,max(0.26,measure))
+              let r = CGRect(x:vertical ? 4 : block.left,y:firstY + CGFloat(j)*leading,width:w,height:height)
               let fade = preview == nil ? 0.68 + 0.32 * Double(j+1)/Double(block.lines.count)
                 : block.targets[j].id == preview ? 1 : 0.62
               context.fill(Path(roundedRect:r,cornerRadius:height/2),with:.color(ink.opacity(opacity*fade)))
-              if centered, let cue = PassageCue.detect(block.targets[j].entry.text) {
-                let side = min(6,leading * 0.72)
-                let bounds = CGRect(x:6-side/2,y:r.midY-side/2,width:side,height:side)
-                let symbol = cue == .question ? Path(ellipseIn:bounds) : Path(roundedRect:bounds,cornerRadius:1)
-                let color = cue == .question ? Color.indigo : StageInk.accent
-                context.fill(symbol,with:.color(color.opacity(contrast == .increased ? 1 : 0.82)))
+              if centered {
+                PassageHighlight.draw(block.highlights[j],length:block.targets[j].entry.text.utf16.count,
+                                      in:r,dark:scheme == .dark,opacity:contrast == .increased || selected ? 1 : 0.82*fade,
+                                      context:&context)
               }
             }
           }
@@ -167,7 +256,7 @@ struct PassageStrip: View {
           Capsule().fill(StageInk.accent.opacity(speaking ? 0.84 : map.blocks.isEmpty ? 0.42 : 0))
             .frame(width:speaking ? columnWidth * 0.32 : 8,height:5)
             .frame(maxWidth:.infinity,alignment:map.blocks.isEmpty ? .center : .leading)
-            .padding(.leading,map.blocks.isEmpty ? 0 : 16)
+            .padding(.leading,map.blocks.isEmpty ? 0 : 4)
             .position(x:geo.size.width/2,y:topInset+length+8)
             .animation(reduced ? nil : .easeInOut(duration:0.65),value:speaking)
             .allowsHitTesting(false)
@@ -180,9 +269,9 @@ struct PassageStrip: View {
       .overlay(alignment:.topTrailing) {
         if let preview, let excerptWidth,
            let block = map.blocks.first(where:{ $0.targets.contains { $0.id == preview } }),
-           let item = block.targets.first(where:{ $0.id == preview }) {
+           let line = block.targets.firstIndex(where:{ $0.id == preview }) {
           let top = min(max(0,geo.size.height-108),max(0,topInset + scale*block.center-54))
-          PassageExcerpt(row:item)
+          PassageExcerpt(row:block.targets[line],highlights:block.highlights[line])
             .frame(width:excerptWidth,height:108)
             .offset(x:centered ? excerptWidth+12 : -geo.size.width-11,y:top)
             .allowsHitTesting(false)

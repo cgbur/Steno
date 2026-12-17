@@ -96,6 +96,14 @@ enum SessionCheck {
       Task { @MainActor in
         await render("outlines",compact:true)
         await render("outlines-dark",dark:true,compact:true)
+        let sample = Array(rows.prefix(26))
+        let line = sample[23]
+        let strip = PassageStrip(rows:sample,preview:.constant(line.id),read:{ _ in },
+                                 vertical:true,excerptWidth:280,columnWidth:216)
+        window.contentView = NSHostingView(rootView:strip.frame(maxWidth:.infinity,maxHeight:.infinity)
+          .padding(.vertical,80).background(Color(nsColor:.windowBackgroundColor)))
+        await render("outline-detail")
+        await render("outline-detail-dark",dark:true)
         exit(0)
       }
       app.run()
@@ -556,8 +564,14 @@ extension SessionView {
     precondition(book.children[review.id]?.first?.text == samples.last?.4)
     goBack()
     precondition(!book.expanded.contains(review.id))
-    precondition(PassageCue.detect("How about 10？") == .question)
-    precondition(PassageCue.detect("At 10.") == .number && PassageCue.detect("Tomorrow.") == nil)
+    let phrase = "📍 Let’s meet outside. Can we leave at 9:30 am?"
+    let marks = PassageHighlight.spans(phrase)
+    precondition(marks.map(\.kind) == [.plan,.question,.detail])
+    precondition(marks.map { (phrase as NSString).substring(with:$0.range) } == ["Let’s meet","Can we leave","9:30 am"])
+    precondition(PassageHighlight.spans("How about 10？").map(\.kind) == [.question,.detail])
+    precondition(PassageHighlight.spans("Tomorrow.").isEmpty)
+    precondition(PassageHighlight.spans("That’s 25 minutes").first?.range.length == 10)
+    precondition(PassageHighlight.spans("1 2 3 4 5 6 7").count == 3)
     let batch = Array(book.selectable.prefix(3))
     selection.toggle(batch[0].id,among:book.selectable,extending:false)
     selection.toggle(batch[2].id,among:book.selectable,extending:true)
