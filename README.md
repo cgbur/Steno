@@ -26,14 +26,18 @@ Open the fictional library with `open target/Steno.app --args --demo`. All previ
 ## Try it
 
 1. Get permission, press **⌘N**, optionally type a title and press **Return**. Escape cancels. A blank title is fine. Change your microphone in **Settings** (⌘,).
-2. For a remote meeting, choose **Microphone only** to switch to mic plus a playing app or choose **Add app audio** while live. This includes other tabs of the chosen app. Headphones reduce echo. **Pause** and **Resume** control both inputs. **Stop** finishes the transcript. Stop before quitting.
-3. Choose **Transcript** to read or copy multiple lines. Click a timestamp to edit or redact a local phrase. **Library** keeps capture running. The ellipsis menu on a finished transcript lets you rename, copy or delete it. Older notes remain readable.
+2. Use **⌥↓** to choose a playing app with the arrow keys. **Return** applies the choice. Check the displayed source, then press **Return** to record. **⌘Return** starts mic only without forgetting a saved app. Steno remembers your explicit choice by default. Settings also offers microphone only and an optional suggestion for one recognized meeting app. All tabs of the chosen app can be heard. Headphones reduce echo. **Pause** and **Resume** control both inputs. **Stop** finishes the transcript.
+3. Choose **Transcript** to read or copy multiple lines. Click a timestamp to edit or redact a local phrase. **Library** keeps capture running. The ellipsis menu on a finished transcript lets you rename, copy or delete it. Older notes remain readable. **Copy transcript** groups speech into paragraphs. Turn on timestamps or source labels independently in **Settings**. Selecting text and using ⌘C still copies just the selection.
 4. **⌘K** finds transcripts by title, opening words or names. **⌘F** searches passages. In **Shared examples**, choose **Filters → From** to narrow results to one speaker. Tab switches between them. **⇧⌘P** opens commands. Use **⌘+**, **⌘−** and **⌘0** for reading size.
 5. [Connect your agent](docs/agent.md) once. Choose **Copy thread link** while transcribing, or click the chain beside a finished transcript. Review the selection and paste the link with any question. Live links exclude later phrases and expire when the transcript ends. All links expire within 15 minutes. Revoke with **Agent access**. Your agent may send text to the cloud.
 6. Open **Shared examples** to explore the flow with fictional people. Select **View** on a live transcript to read along or **Try demo mic** to add a sample phrase. Neither uses the microphone. Playback controls sit at the top right. Click a colored mark to read that passage in context, or choose **Transcript** to select and copy text. **Back to live** returns to the latest phrase. Reduce Motion skips the reveal.
 7. Developer examples still simulate a group with several microphones. The connected pilot uses the one-recorder flow below.
 
 For a hands-free preview, quit Steno, run `open target/Steno.app --args --demo --practice` and choose **Play demo**. The scripted **Offline maps review** leaves the microphone off.
+
+### Laptop speakers
+
+For new local captures, the first matching phrase is retained when the mic and selected app report the same three or more words within 1.1 seconds. Matching ignores case and punctuation. Same-input repeats, short responses and differences in wording stay intact. The check runs after decoding and before storage or sharing. Existing transcripts are unchanged. Headphones still help, especially with overlapping voices. The multi-mic replay below has a separate display hint.
 
 ### Replay a recorded meeting locally
 

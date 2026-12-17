@@ -21,6 +21,8 @@ enum Appearance: String, CaseIterable {
 struct Preferences: View {
   @ObservedObject var mic: Microphone
   @AppStorage("appearance") var appearance = Appearance.auto
+  @AppStorage(TranscriptCopy.timestampsKey) private var timestamps = false
+  @AppStorage(TranscriptCopy.sourceKey) private var audioSource = false
   var manageHistory: (() -> Void)? = nil
   let dismiss: () -> Void
   @ViewState private var copied = false
@@ -29,45 +31,59 @@ struct Preferences: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
-      Label("Settings", systemImage: "gearshape").font(.title2.bold())
+    VStack(alignment:.leading,spacing:14) {
+      Text("Settings").font(.system(size:24,weight:.semibold,design:.serif))
+      HStack {
+        Text("Appearance")
+        Spacer()
+        Picker("Appearance",selection:$appearance) {
+          ForEach(Appearance.allCases,id:\.self) { choice in
+            Text(choice.rawValue).tag(choice)
+          }
+        }.labelsHidden().pickerStyle(.segmented).frame(width:258)
+      }
       Divider()
-      InputPicker(mic: mic)
-      Text("Encrypted on this Mac · No audio saved")
-        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      VStack(alignment:.leading,spacing:10) {
+        InputPicker(mic:mic)
+        AudioPreferencePicker()
+      }
       Divider()
+      VStack(alignment:.leading,spacing:9) {
+        Text("Copy transcript").font(.headline)
+        HStack(spacing:24) {
+          Toggle("Include timestamps",isOn:$timestamps)
+            .help("Add the elapsed time at the start of each paragraph.")
+          Toggle("Include audio source",isOn:$audioSource)
+            .help("Label microphone and meeting audio in the copied text.")
+        }.toggleStyle(.checkbox)
+      }
       if let manageHistory {
+        Divider()
         HStack {
-          Text("Keep on this Mac").fontWeight(.medium)
+          Text("Keep on this Mac")
           Spacer()
           Text(PersonalRetention.current().label).foregroundStyle(.secondary)
           Button("Manage…",action:manageHistory)
         }
-        Divider()
       }
-      if FileManager.default.isExecutableFile(atPath: helper) {
+      if FileManager.default.isExecutableFile(atPath:helper) {
         HStack {
-          Text("Agent connection").fontWeight(.medium)
+          Text("Agent connection")
           Spacer()
           Button(copied ? "Path copied" : "Copy MCP helper path") {
             NSPasteboard.general.clearContents()
-            copied = NSPasteboard.general.setString(helper, forType: .string)
+            copied = NSPasteboard.general.setString(helper,forType:.string)
           }.help(helper)
         }
-        Text("Paste the helper path into your MCP client.")
-          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        Divider()
       }
-      Picker("Appearance", selection: $appearance) {
-        ForEach(Appearance.allCases, id: \.self) { choice in
-          Text(choice.rawValue).tag(choice)
-        }
-      }.pickerStyle(.segmented)
+      Divider()
       HStack {
+        Label("Encrypted on this Mac · No audio saved",systemImage:"lock")
+          .font(.callout).foregroundStyle(.secondary)
         Spacer()
         Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
       }
-    }.padding(24).frame(width: 460)
+    }.padding(24).frame(width:470)
   }
 }
 

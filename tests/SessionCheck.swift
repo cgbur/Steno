@@ -1,6 +1,8 @@
 
 @MainActor
 enum SessionCheck {
+  static let audioSuite = "steno.audio.test." + UUID().uuidString
+  static let audioDefaults = UserDefaults(suiteName:audioSuite)!
   static var searchQuery = ""
   static var person: String?
   static var foundTitles: [String] = []
@@ -143,6 +145,75 @@ enum SessionCheck {
 }
 
 extension SessionView {
+  @MainActor func checkAudioShortcuts() async {
+    let defaults = SessionCheck.audioDefaults
+    defer {
+      defaults.removePersistentDomain(forName:SessionCheck.audioSuite)
+      sources = []
+    }
+    func fixture(_ id:pid_t, _ name:String, _ bundle:String, path:String? = nil) -> MeetingSource {
+      MeetingSource(id:id,name:name,bundle:URL(fileURLWithPath:path ?? "/Applications/\(name).app"),
+                    launched:Date(timeIntervalSince1970:Double(-id)),bundleID:bundle)
+    }
+    let call = fixture(-1,"Zoom","us.zoom.xos")
+    let other = fixture(-2,"Browser","test.browser")
+    let similar = fixture(-3,"Zoom","other.zoom")
+    let moved = fixture(-4,"Zoom","us.zoom.xos",path:"/tmp/Zoom.app")
+    let restarted = fixture(-5,"Zoom","us.zoom.xos")
+    let second = fixture(-6,"FaceTime","com.apple.FaceTime")
+    precondition(AudioPreference.current(in:defaults) == .remember)
+    AudioPreference.save(call,in:defaults)
+    precondition(AudioPreference.remember.match([similar,moved],in:defaults) == nil)
+    precondition(AudioPreference.remember.match([call,restarted],in:defaults) == nil)
+    precondition(AudioPreference.remember.match([restarted,other],in:defaults) == restarted)
+    precondition(AudioPreference.microphone.match([call],in:defaults) == nil)
+    precondition(AudioPreference.smart.match([call,second],in:defaults) == nil)
+    precondition(AudioPreference.smart.match([other],in:defaults) == nil)
+
+    sources = [other,call]
+    defaults.set(AudioPreference.smart.rawValue,forKey:AudioPreference.key)
+    newSteno()
+    precondition(draft.suggestion == call && draft.source == nil)
+    precondition(draftKey(125,modifiers:.option) && draft.audioIndex == 2)
+    precondition(draftKey(126) && draft.audioIndex == 1)
+    precondition(draftKey(53) && panel == .newSteno && draft.source == nil)
+    precondition(draftKey(125,modifiers:.option) && draftKey(36))
+    precondition(draft.audioIndex == nil && draft.source == call && !mic.active)
+    precondition(draftKey(36,repeated:true) && !mic.active)
+    sources = [other,restarted]
+    startDraft()
+    precondition(!mic.active && !draft.audioProblem.isEmpty && draft.audioIndex == 0)
+    goBack()
+    precondition(panel == .newSteno && draft.audioIndex == nil)
+    goBack()
+    precondition(panel == nil && !mic.active)
+    defaults.removeObject(forKey:AudioPreference.key)
+    newSteno()
+    precondition(draft.source == restarted && draftKey(36,modifiers:.command))
+    let micOnly = book.active!
+    precondition(mic.active && !localTrack.active)
+    stopTranscript()
+    book.remove(micOnly)
+    newSteno()
+    precondition(draft.source == restarted && draftKey(125,modifiers:.option))
+    await SessionCheck.render("new-audio",compact:true)
+    precondition(draftKey(126) && draftKey(36) && draft.source == other && !mic.active)
+    startDraft()
+    let id = book.active!
+    precondition(localTrack.source == other && mic.active)
+    precondition(AudioPreference.remember.match(sources,in:defaults) == other)
+    changeAudio(restarted)
+    for _ in 0..<100 where changingAudio { try? await Task.sleep(for:.milliseconds(5)) }
+    precondition(localTrack.source == restarted && mic.active && book.active == id)
+    precondition(AudioPreference.remember.match(sources,in:defaults) == restarted)
+    changeAudio(nil)
+    for _ in 0..<100 where changingAudio { try? await Task.sleep(for:.milliseconds(5)) }
+    precondition(!localTrack.active && mic.active && AudioPreference.remember.match(sources,in:defaults) == nil)
+    stopTranscript()
+    book.remove(id)
+    print("Audio choices passed remembered identity, optional suggestions, keyboard, stale source and live switch")
+  }
+
   @MainActor func checkDirectory() async {
     openPeople([.maya])
     precondition(panel == nil && selectedReaders.isEmpty)
@@ -495,6 +566,7 @@ extension SessionView {
       await SessionCheck.render("pages-dark",dark:true,compact:true)
       stopTranscript()
       book.remove(studyID)
+      await checkAudioShortcuts()
       print("Host quick start, live correction and remote redaction into encrypted local history passed")
       try! FileManager.default.removeItem(at:folder)
       precondition(book.saveNote("Standalone route map"))

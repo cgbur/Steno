@@ -164,6 +164,34 @@ enum HistoryDB {
   }
 }
 
+// Pair one mic result with one app result before storage, search and sharing.
+// Onset is from the common capture clock. Decoder completion may be out of order.
+// Keep only recent fingerprints so edits and redactions don't leave raw text here.
+struct MeetingEchoFilter {
+  private struct Sample {
+    let source: String
+    let onset: UInt64
+    let digest: String
+  }
+  private var unmatched: [Sample] = []
+
+  mutating func duplicate(_ body: String, at onset: UInt64, source: String) -> Bool {
+    guard source == "Meeting audio" || source == "Microphone" else { return false }
+    let tokens = body.lowercased().split { !$0.isLetter && !$0.isNumber }
+    guard tokens.count >= 3 else { return false }
+    let key = fingerprint(tokens.joined(separator:" "))
+    if let pair = unmatched.lastIndex(where: {
+      $0.source != source && $0.digest == key && max(onset,$0.onset) - min(onset,$0.onset) <= 1100
+    }) {
+      unmatched.remove(at:pair)
+      return true
+    }
+    if unmatched.count >= 32 { unmatched.removeFirst() }
+    unmatched.append(Sample(source:source,onset:onset,digest:key))
+    return false
+  }
+}
+
 // Only the personal destination instantiates this store. Demo rows never enter it.
 final class Notebook: ObservableObject {
   @Published private(set) var ready = false
@@ -282,6 +310,8 @@ final class Notebook: ObservableObject {
     return true
   }
 
+  private var echoes = MeetingEchoFilter()
+
   // Called on the main thread when capture actually starts. A failed
   // permission request must never create an empty transcript.
   func begin(title: String = "") {
@@ -292,6 +322,7 @@ final class Notebook: ObservableObject {
       active = id
       reload()
     }
+    echoes = MeetingEchoFilter()
     captureWall = UInt64(Date().timeIntervalSince1970 * 1000)
     origin = st_ms()
   }
@@ -299,6 +330,7 @@ final class Notebook: ObservableObject {
   func pauseClock() {
     accumulated = elapsed
     origin = nil
+    echoes = MeetingEchoFilter()
   }
 
   func finish() {
@@ -334,6 +366,10 @@ final class Notebook: ObservableObject {
     guard ready, let parent = active, let origin else { return nil }
     let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !body.isEmpty else { return nil }
+    if echoes.duplicate(body, at:onset, source:source) {
+      waitingMarks.remove(onset)
+      return nil
+    }
     let offset = onset - min(onset, origin)
     let ms = accumulated + offset
     let wall = captureWall + offset
@@ -542,8 +578,8 @@ final class Notebook: ObservableObject {
     precondition(book.children[long]!.last!.removed && book.items.first?.preview == "Segment 1")
     book.finish()
     let full = TranscriptCopy.text(try HistoryDB.transcript(long))
-    precondition(full.split(separator: "\n").count == 64 && !full.contains("Segment 0"))
-    precondition(full.contains("Segment 1") && full.contains("Segment 64"))
+    let expected = (1...64).map { "Segment \($0)" }.joined(separator:" ")
+    precondition(full.split(separator:"\n").joined(separator:" ") == expected)
     book.reveal(first)
     precondition(book.children[long]?.count == 65)
     print("Pending/paused transcript notes, edits, redaction, stop, reopen, jump and independent note passed")
@@ -565,5 +601,32 @@ final class Notebook: ObservableObject {
     precondition(spoken.map(\.entry.text) == ["Earlier", "Later"])
     precondition(spoken.first?.sourceID == "local-meeting:Meeting audio")
     print("Meeting title, source labels and decoder order survived encrypted reopen")
+
+    book.begin(title:"Speaker test")
+    let dual = book.active!
+    let base = st_ms()
+    let app = "Meeting audio", input = "Microphone"
+    let phrase = "The footbridge is just past the mill."
+    func add(_ text:String, _ offset:UInt64, _ source:String) -> Bool {
+      book.meetingPhrase(text,base+offset,source:source) != nil
+    }
+    precondition(add(phrase,7000,app))
+    precondition(add("What about Friday?",11000,input))
+    precondition(!add("the footbridge is just past the mill",7200,input))
+    precondition(!add("WHAT about Friday.",10800,app))
+    precondition(add(phrase,7600,input)) // one match per capture
+    precondition(add(phrase,7601,input)) // same-source repeat
+    precondition(add(phrase,15100,app)) // outside the echo window
+    precondition(add("Yes",19000,input) && add("Yes",19020,app))
+    precondition(add("Take the red path",20100,input) && add("Take the blue path",20110,app))
+    book.pauseClock()
+    book.begin()
+    precondition(add("Take the red path",20200,app))
+    book.finish()
+    try HistoryDB.open(path.path,key,false)
+    let saved = try HistoryDB.transcript(dual)
+    precondition(saved.count == 10 && saved.filter { $0.entry.text == phrase }.count == 4)
+    print("Cross-input echoes paired once, preserving distinct speech, pauses and encrypted reopen")
+
   }
 }

@@ -5,8 +5,16 @@ import CoreAudio
 struct MeetingSource: Identifiable, Hashable {
   let id: pid_t
   let name: String
-  fileprivate let bundle: URL
-  fileprivate let launched: Date?
+  let bundle: URL
+  let launched: Date?
+  let bundleID: String?
+
+  // The running instance is still matched by the full MeetingSource at tap
+  // creation. This only identifies the same installation across relaunches.
+  var installation: String? {
+    guard let bundleID, !bundleID.isEmpty, bundle.isFileURL else { return nil }
+    return fingerprint(bundleID + "\0" + bundle.path)
+  }
 }
 
 private enum MeetingHAL {
@@ -42,7 +50,7 @@ private enum MeetingHAL {
       guard app.activationPolicy == .regular, !app.isTerminated, app.processIdentifier != getpid(),
             let bundle = app.bundleURL, let name = app.localizedName else { return nil }
       return MeetingSource(id: app.processIdentifier, name: name,
-                           bundle: bundle.resolvingSymlinksInPath(), launched: app.launchDate)
+                           bundle: bundle.resolvingSymlinksInPath(), launched: app.launchDate, bundleID: app.bundleIdentifier)
     }
     var result: [MeetingSource: [AudioObjectID]] = [:]
     for object in processes() {
@@ -262,6 +270,10 @@ private final class MeetingTap: @unchecked Sendable {
 
   func start(_ source: MeetingSource, onPhrase: @escaping (String, UInt64) -> Void,
              onFailure: @escaping (String) -> Void) async throws {
+    #if STENO_UI_CHECK
+    // UI tests exercise the real lifecycle with synthetic process IDs only.
+    guard source.id < 0 else { throw AudioFailure("Expected a simulated app.") }
+    #else
     guard session == nil, closing == nil else { throw AudioFailure("Meeting audio is already in use.") }
     guard let objects = MeetingHAL.available()[source], !objects.isEmpty else {
       throw AudioFailure("Start audio in \(source.name), then reselect the app.")
@@ -286,6 +298,7 @@ private final class MeetingTap: @unchecked Sendable {
       if session === run && closing == nil { session = nil }
       throw error
     }
+    #endif
   }
 
   func stop() async {

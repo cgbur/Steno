@@ -157,6 +157,7 @@ struct Moment: Identifiable {
 
   static func check() {
     PossibleEcho.check()
+    TranscriptCopy.check()
     let rows = fixtures()
     let groups = group(rows)
     precondition(rows[0].corrected("Change")?.entry.ms == rows[0].entry.ms)
@@ -170,22 +171,81 @@ struct Moment: Identifiable {
   }
 }
 
-// Copy from records, never from the display (which can contain pending marks).
+// Only explicit Copy Transcript actions use these preferences. A native
+// selection copies exactly the text the reader highlighted.
 enum TranscriptCopy {
-  static func text(_ messages: [Message]) -> String {
-    messages.filter { !$0.entry.pending && $0.fixture != .removed && $0.fixture != .join }
-      .sorted { ($0.entry.unixMS, $0.id) < ($1.entry.unixMS, $1.id) }
-      .map { row in
-        let author = row.display + (row.entry.speech ? "" : " (note)")
-        return "[\(clock(row.entry.ms))] \(author)  \(row.entry.text)"
-      }.joined(separator: "\n")
+  static let timestampsKey = "copyTranscript.includeTimestamps"
+  static let sourceKey = "copyTranscript.includeAudioSource"
+
+  private static func source(_ message: Message) -> String {
+    guard message.entry.speech else { return "Note" }
+    if message.author == "Multiple mics" { return "Multiple mics" }
+    if message.author == "Meeting audio" || message.sourceID?.hasSuffix(":Meeting audio") == true {
+      return "Meeting audio"
+    }
+    // Old single-input records have no source. Never emit a sender's
+    // display name or a private device identifier as the audio source.
+    return "Microphone"
+  }
+
+  static func text(_ messages: [Message], timestamps: Bool = false, audioSource: Bool = false) -> String {
+    func earlier(_ lhs: Message, _ rhs: Message) -> Bool {
+      (lhs.entry.unixMS, lhs.id) < (rhs.entry.unixMS, rhs.id)
+    }
+    let ordered = messages.filter { !$0.entry.pending }.sorted(by:earlier)
+    var paragraphs: [String] = []
+    for block in Moment.group(ordered) {
+      // Preserve reading breaks, including at a redaction. The screen can
+      // place notes beside speech, whereas the clipboard needs a single order.
+      var previous: Message?
+      for row in (block.speech + block.notes).sorted(by:earlier) {
+        let words = row.entry.text.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !words.isEmpty else { continue }
+        if let prior = previous, prior.entry.speech, row.entry.speech,
+           prior.author == row.author, prior.sourceID == row.sourceID {
+          paragraphs[paragraphs.count-1] += " " + words
+        } else {
+          var prefix = ""
+          if timestamps { prefix += "[\(clock(row.entry.ms))] " }
+          if audioSource { prefix += "[\(source(row))] " }
+          paragraphs.append(prefix + words)
+        }
+        previous = row
+      }
+    }
+    return paragraphs.joined(separator:"\n\n")
   }
 
   static func copy(_ messages: [Message]) {
-    let value = text(messages)
+    let prefs = UserDefaults.standard
+    let value = text(messages,timestamps:prefs.bool(forKey:timestampsKey),audioSource:prefs.bool(forKey:sourceKey))
     guard !value.isEmpty else { NSSound.beep(); return }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(value, forType: .string)
+  }
+
+  static func check() {
+    func line(_ seconds:UInt64, _ body:String, _ input:String? = nil,
+              speech:Bool = true, pending:Bool = false) -> Message {
+      let entry = Entry(id:seconds,ms:seconds*1000,unixMS:seconds*1000,pending:pending,text:body,speech:speech)
+      return Message(entry:entry,author:input ?? "You",sourceID:input.map { "local-meeting:" + $0 })
+    }
+    let one = line(1,"  First.")
+    let two = line(4,"Next. ")
+    let other = line(6,"Yes.","Meeting audio")
+    let sample = [other,two,one]
+    precondition(text(sample) == "First. Next.\n\nYes.")
+    precondition(text(sample,timestamps:true) == "[00:00:01] First. Next.\n\n[00:00:06] Yes.")
+    precondition(text(sample,audioSource:true) == "[Microphone] First. Next.\n\n[Meeting audio] Yes.")
+    precondition(text(sample,timestamps:true,audioSource:true) ==
+      "[00:00:01] [Microphone] First. Next.\n\n[00:00:06] [Meeting audio] Yes.")
+    let note = line(2,"Remember this.",speech:false)
+    precondition(text([two,note,one]) == "First.\n\nRemember this.\n\nNext.")
+    precondition(text([two,one,line(26,"After a pause.")]) == "First. Next.\n\nAfter a pause.")
+    precondition(text([one,note.erased,two]) == "First.\n\nNext.")
+    var notice = note
+    notice.fixture = .join
+    precondition(text([one.erased,notice,line(3,"Unfinished",pending:true)]).isEmpty)
   }
 }
 

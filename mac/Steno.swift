@@ -152,8 +152,24 @@ struct SessionView: View {
   @ViewState private var pickingWorkspace = false
   @ViewState private var composingShared = false
   @ViewState private var cleaning = false
-  private var privateBusy: Bool { book.active != nil || mic.active || mic.finishing || ending || localTrack.active }
+  private var privateBusy: Bool {
+    return book.active != nil || mic.active || mic.finishing || ending || localTrack.active
+  }
   @ViewState private var choosingApp = false
+  @ViewState private var changingAudio = false
+  private static var audioDefaults: UserDefaults {
+    #if STENO_UI_CHECK
+    SessionCheck.audioDefaults
+    #else
+    .standard
+    #endif
+  }
+
+  private func refreshSources() {
+    #if !STENO_UI_CHECK
+    sources = MeetingAudio.choices()
+    #endif
+  }
   @ViewState private var liveTitle = ""
   @ViewState private var draft = StenoDraft()
   @ViewState private var pausing = false
@@ -166,33 +182,66 @@ struct SessionView: View {
     select(.solo)
     guard speechSetup.ready else { return }
     guard book.ready else { startProblem = "Wait for your library to open, then start again."; return }
+    refreshSources()
     draft = StenoDraft(tags:ids)
+    draft.configure(sources,defaults:Self.audioDefaults)
     panel = .newSteno
-    #if !STENO_UI_CHECK
-    sources = MeetingAudio.choices()
-    #endif
   }
 
-  private func draftKey(_ code:UInt16) -> Bool {
-    guard panel == .newSteno, draft.query != nil, [48,125,126].contains(code) else { return false }
+  private func toggleDraftAudio() {
+    if draft.audioIndex != nil { draft.audioIndex = nil; return }
+    refreshSources()
+    draft.openAudio(sources)
+  }
+
+  private func draftKey(_ code:UInt16, modifiers:NSEvent.ModifierFlags = [], repeated:Bool = false) -> Bool {
+    guard panel == .newSteno else { return false }
+    let submit = code == 36 || code == 76
+    if modifiers == .option && code == 125 {
+      if !repeated && draft.audioIndex == nil { toggleDraftAudio() }
+      return true
+    }
+    if submit && repeated { return true }
+    if submit && modifiers == .command {
+      if draft.query == nil { draft.audioIndex = nil; startDraft(micOnly:true) }
+      return true
+    }
+    guard modifiers.isEmpty else { return false }
+    if draft.audioIndex != nil {
+      switch code {
+      case 125,126: draft.moveAudio(code == 125 ? 1 : -1,apps:sources)
+      case 36,76: draft.acceptAudio(sources)
+      case 53: if !repeated { draft.audioIndex = nil }
+      default: return false
+      }
+      return true
+    }
+    guard draft.query != nil, [36,76,48,125,126].contains(code) else { return false }
     let options = draft.matches(readers)
     guard !options.isEmpty else { return true }
-    if code == 48 { draft.add(options[min(draft.selected,options.count-1)]) }
+    if code == 48 || submit { draft.add(options[min(draft.selected,options.count-1)]) }
     else { draft.selected = (draft.selected + (code == 125 ? 1 : -1) + options.count) % options.count }
     return true
   }
 
-  private func startDraft() {
+  private func startDraft(micOnly:Bool = false) {
     guard panel == .newSteno, !privateBusy, speechSetup.ready, book.ready,
           pilot.roster?.joined == nil, pilot.entering == nil else { return }
+    if draft.audioIndex != nil { draft.acceptAudio(sources); return }
     if draft.query != nil { _ = draftKey(48); return }
     guard draft.tags.isSubset(of:Set(readers.map(\.id))) else { return }
+    if !micOnly, draft.source != nil {
+      refreshSources()
+      guard draft.validateAudio(sources) else { return }
+    }
+    let selected = micOnly ? nil : draft.source
+    let remember = draft.explicitAudio && !micOnly
     let tags = draft.tags, title = draft.title
     let identity = pilot.vault?.publicKey
     panel = nil
     initialTags = tags
     liveTitle = title
-    localTrack.pausedSource = draft.source
+    localTrack.pausedSource = selected
     draft = StenoDraft()
     localTrack.clearIssue()
     book.connect(mic)
@@ -203,6 +252,7 @@ struct SessionView: View {
       let first = book.active == nil
       book.begin(title:title)
       guard let id = book.active else { return }
+      if first && remember { AudioPreference.save(selected,in:Self.audioDefaults) }
       if first, !tags.isEmpty, let identity, pilot?.vault?.publicKey == identity {
         pilot?.beginHosted(tags,title:title,local:id)
       }
@@ -240,12 +290,34 @@ struct SessionView: View {
     }
   }
 
+  private func changeAudio(_ next:MeetingSource?) {
+    guard let id = book.active, !ending, !pausing, !changingAudio, !mic.finishing else { return }
+    choosingApp = false
+    if !mic.active && !localTrack.active {
+      localTrack.pausedSource = next
+      AudioPreference.save(next,in:Self.audioDefaults)
+      return
+    }
+    guard next != localTrack.source else { return }
+    changingAudio = true
+    // Drain the old tap into its original transcript. Stop may race the drain,
+    // so never start its replacement on a later recording.
+    localTrack.finish {
+      changingAudio = false
+      guard book.active == id, !ending, !pausing else { return }
+      localTrack.pausedSource = nil
+      localTrack.clearIssue()
+      AudioPreference.save(next,in:Self.audioDefaults)
+      if let next, mic.active, !mic.finishing {
+        Self.includeAudio(next,in:localTrack,book:book,pilot:pilot,id:id)
+      }
+    }
+  }
+
   private var audioMenu: some View {
     Button {
       mic.refreshInputs()
-      #if !STENO_UI_CHECK
-      sources = MeetingAudio.choices()
-      #endif
+      refreshSources()
       choosingApp = true
     } label: {
       HStack(spacing:7) {
@@ -258,7 +330,7 @@ struct SessionView: View {
         Text("Audio").font(.system(size:13,weight:.medium))
         Image(systemName:"chevron.down").font(.caption2).foregroundStyle(.secondary)
       }.padding(.horizontal,12).frame(height:36).contentShape(Capsule())
-    }.buttonStyle(.plain).disabled(ending || pausing || mic.finishing)
+    }.buttonStyle(.plain).disabled(ending || pausing || changingAudio || mic.finishing)
     .help("Microphone and app audio · " + mic.deviceLabel)
     .accessibilityValue(mic.active ? mic.status : "Paused")
     .popover(isPresented:$choosingApp,arrowEdge:.bottom) {
@@ -271,32 +343,30 @@ struct SessionView: View {
           inputPicker.labelsHidden()
         }
         Divider()
-        if let app = localTrack.source {
-          Text("Audio from " + app.name).font(.headline)
-          Button("Stop app audio") { choosingApp = false; localTrack.finish {} }
-        } else if !mic.active {
-          if let paused = localTrack.pausedSource {
-            Text("Resume with " + paused.name)
-            Button("Remove app audio") { localTrack.pausedSource = nil; choosingApp = false }
-          } else { Text("Resume to add app audio").foregroundStyle(.secondary) }
+        if let app = localTrack.source ?? localTrack.pausedSource {
+          Text((mic.active ? "Audio from " : "Resume with ") + app.name).font(.headline)
+          Button(mic.active ? "Stop app audio" : "Remove app audio") { changeAudio(nil) }
         } else {
           Text("Include app audio").font(.headline)
-          Text("Ask everyone first. All audio from the selected app is included, even other tabs.")
-            .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-          if sources.isEmpty { Text("Play meeting audio, then reopen this menu.") }
-          ScrollView {
-            VStack(alignment:.leading) {
-              ForEach(sources) { source in
-                Button {
-                  choosingApp = false
-                  if let id = book.active, mic.active, !ending, !pausing { Self.includeAudio(source,in:localTrack,book:book,pilot:pilot,id:id) }
-                } label: {
-                  Label(source.name,systemImage:"speaker.wave.2").frame(maxWidth:.infinity,alignment:.leading)
-                    .padding(.vertical,5).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+        }
+        if mic.active || !localTrack.active {
+          let otherApps = sources.filter { $0 != localTrack.source && $0 != localTrack.pausedSource }
+          if !otherApps.isEmpty {
+            Text("Ask everyone first. All audio from the selected app is included, even other tabs.")
+              .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            ScrollView {
+              VStack(alignment:.leading) {
+                ForEach(otherApps) { source in
+                  Button { changeAudio(source) } label: {
+                    Label(source.name,systemImage:"speaker.wave.2").frame(maxWidth:.infinity,alignment:.leading)
+                      .padding(.vertical,5).contentShape(Rectangle())
+                  }.buttonStyle(.plain)
+                }
               }
-            }
-          }.frame(height:min(200,CGFloat(sources.count)*36))
+            }.frame(height:min(200,CGFloat(otherApps.count)*36))
+          } else if sources.isEmpty {
+            Text("Play meeting audio, then reopen this menu.").foregroundStyle(.secondary)
+          }
         }
       }.padding(18).frame(width:290)
     }
@@ -376,7 +446,7 @@ struct SessionView: View {
       if practicing && readingPractice.contains(room) { return .hideLive }
       return simulations.contains(current) ? .showLive : nil
     }
-    guard book.ready, speechSetup.ready, !ending, !pausing, !mic.finishing else { return nil }
+    guard book.ready, speechSetup.ready, !ending, !pausing, !changingAudio, !mic.finishing else { return nil }
     if mic.active || localTrack.active { return .pauseMic }
     return book.active == nil ? .startMic : .resumeMic
   }
@@ -702,7 +772,7 @@ struct SessionView: View {
   }
 
   private var canStartInHeader: Bool {
-    speechSetup.ready && !demo && book.ready && book.active == nil && pilot.roster?.joined == nil &&
+    speechSetup.ready && !demo && book.ready && !privateBusy && pilot.roster?.joined == nil &&
       !mic.active && !mic.finishing && mic.problem.isEmpty && !mic.denied
   }
 
@@ -982,7 +1052,8 @@ struct SessionView: View {
         Color.black.opacity(panel == .pair || panel == .offline || panel == .newSteno ? 0.18 : 0).contentShape(Rectangle()).onTapGesture { if panel != .pair { self.panel = nil } }
         Group {
           if panel == .newSteno {
-            QuickStart(draft:$draft,roster:pilot.roster,readers:readers,apps:sources,start:startDraft)
+            QuickStart(draft:$draft,roster:pilot.roster,readers:readers,apps:sources,
+                       toggleAudio:toggleDraftAudio,start:{ startDraft() })
           } else if panel == .directory {
             DirectoryPicker(selection:$selectedReaders,start:startShared) { self.panel = nil }
           } else if panel == .offline {
@@ -1029,6 +1100,7 @@ struct SessionView: View {
 
   // Escape only changes what is visible. Leaving, muting and stopping are explicit.
   private func goBack() {
+    if panel == .newSteno && draft.audioIndex != nil { draft.audioIndex = nil; return }
     if panel != nil { panel = nil; return }
     if workspace { sharedBack += 1; return }
     if demo {
@@ -1109,9 +1181,11 @@ struct SessionView: View {
           guard event.window == NSApp.keyWindow, event.window?.sheetParent == nil,
             event.window?.attachedSheet == nil else { return event }
           if handleZoomKey(event) || handleCaptureKey(event) { return nil }
-          guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
-          else { return event }
-          if (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true, draftKey(event.keyCode) { return nil }
+          let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+          if event.window?.isMainWindow == true,
+             (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true,
+             draftKey(event.keyCode,modifiers:modifiers,repeated:event.isARepeat) { return nil }
+          guard modifiers.isEmpty else { return event }
           if event.keyCode == 48 && (panel == .search || panel == .switcher) {
             panel = panel == .search ? .switcher : .search
             return nil

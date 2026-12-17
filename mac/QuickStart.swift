@@ -5,6 +5,53 @@ struct StenoDraft {
   var tags = Set<String>()
   var selected = 0
   var source: MeetingSource?
+  var suggestion: MeetingSource?
+  var audioIndex: Int?
+  var explicitAudio = false
+  var audioProblem = ""
+
+  mutating func configure(_ apps:[MeetingSource], defaults:UserDefaults = .standard) {
+    let mode = AudioPreference.current(in:defaults)
+    let match = mode.match(apps,in:defaults)
+    source = mode == .remember ? match : nil
+    suggestion = mode == .smart ? match : nil
+    explicitAudio = false
+    audioProblem = ""
+    audioIndex = nil
+  }
+
+  mutating func chooseAudio(_ app:MeetingSource?) {
+    source = app
+    suggestion = nil
+    audioIndex = nil
+    audioProblem = ""
+    explicitAudio = true
+  }
+
+  mutating func openAudio(_ apps:[MeetingSource]) {
+    let current = source ?? suggestion
+    audioIndex = current.flatMap { apps.firstIndex(of:$0) }.map { $0+1 } ?? 0
+  }
+
+  mutating func moveAudio(_ step:Int, apps:[MeetingSource]) {
+    guard let i = audioIndex else { return }
+    let count = apps.count+1
+    audioIndex = (i+step+count) % count
+  }
+
+  mutating func acceptAudio(_ apps:[MeetingSource]) {
+    guard let i = audioIndex else { return }
+    if i == 0 { chooseAudio(nil) }
+    else if apps.indices.contains(i-1) { chooseAudio(apps[i-1]) }
+    else { audioIndex = nil }
+  }
+
+  mutating func validateAudio(_ apps:[MeetingSource]) -> Bool {
+    guard let source, !apps.contains(source) else { return true }
+    audioProblem = source.name + " stopped or restarted. Choose audio again, or press ⌘Return for mic only."
+    openAudio(apps)
+    return false
+  }
   var query: String? { StenoHeadline.split(text).query }
   var title: String { String(StenoHeadline.split(text).title.prefix(96)) }
 
@@ -28,6 +75,7 @@ struct QuickStart: View {
   let roster: PilotRoster?
   let readers: [PilotMember]
   let apps: [MeetingSource]
+  let toggleAudio: () -> Void
   let start: () -> Void
   @FocusState private var focused: Bool
 
@@ -44,6 +92,7 @@ struct QuickStart: View {
           .onSubmit(start)
           .onChange(of:draft.text) { _,text in
             draft.selected = 0
+            draft.audioIndex = nil
             if text.count > 96 && draft.query == nil { draft.text = String(text.prefix(96)) }
           }
       }
@@ -62,7 +111,7 @@ struct QuickStart: View {
           }
         }.frame(height:30)
       }
-      if draft.query != nil {
+      if draft.query != nil && draft.audioIndex == nil {
         if choices.isEmpty {
           Text(roster == nil ? "Connect a workspace to tag people." : "No matching verified readers.").foregroundStyle(.secondary)
         }
@@ -78,29 +127,69 @@ struct QuickStart: View {
         }
       }
       Divider()
-      HStack {
-        Menu {
-          Button("Microphone only") { draft.source = nil; focused = true }
-          if apps.isEmpty { Text("No apps playing audio") }
-          ForEach(apps) { app in
-            Button("Microphone + " + app.name) { draft.source = app; focused = true }
-          }
+      HStack(spacing:10) {
+        Button {
+          toggleAudio()
+          focused = true
         } label: {
-          Label(draft.source.map { "Mic + " + $0.name } ?? "Microphone only",systemImage:"slider.horizontal.3")
-            .lineLimit(1)
-        }.menuStyle(.borderlessButton).fixedSize(horizontal:false,vertical:true).frame(maxWidth:220,alignment:.leading)
-        Spacer()
+          HStack(spacing:7) {
+            Image(systemName:draft.source == nil ? "mic" : "speaker.wave.2")
+            Text(draft.source.map { "Mic + " + $0.name } ?? "Microphone only")
+              .lineLimit(1).truncationMode(.middle)
+            Text("⌥↓").font(.caption).foregroundStyle(.secondary)
+          }
+          .padding(.horizontal,10).frame(height:32)
+          .background(.primary.opacity(0.055),in:Capsule())
+        }.buttonStyle(.plain).help("Choose audio (⌥↓)")
+        Spacer(minLength:0)
         Button(action:start) {
           HStack(spacing:8) {
             Text(draft.tags.isEmpty ? "Start" : "Start & share").fontWeight(.medium)
             Image(systemName:"return").font(.caption)
           }.padding(.horizontal,15).frame(height:32)
             .background(Color.primary,in:Capsule()).foregroundStyle(Color(nsColor:.controlBackgroundColor))
-        }.buttonStyle(.plain).disabled(!valid || draft.query != nil)
+        }.buttonStyle(.plain).fixedSize().disabled(!valid || draft.query != nil || draft.audioIndex != nil)
       }
-      if let source = draft.source {
-        Text("Ask everyone first. Includes all audio from " + source.name + ", even other tabs.")
-          .font(.caption).foregroundStyle(.secondary)
+      if !draft.audioProblem.isEmpty {
+        Text(draft.audioProblem).font(.caption).foregroundStyle(StageInk.accent)
+      }
+      if let index = draft.audioIndex {
+        ScrollViewReader { proxy in
+          ScrollView {
+            VStack(spacing:1) {
+              ForEach(0...apps.count,id:\.self) { i in
+                let app = i == 0 ? nil : apps[i-1]
+                Button {
+                  draft.chooseAudio(app)
+                  focused = true
+                } label: {
+                  HStack(spacing:10) {
+                    Image(systemName:app == nil ? "mic" : "speaker.wave.2").frame(width:17)
+                    Text(app.map { "Microphone + " + $0.name } ?? "Microphone only").lineLimit(1)
+                    Spacer()
+                    if app == draft.source { Image(systemName:"checkmark").foregroundStyle(StageInk.accent) }
+                  }.padding(.horizontal,10).frame(height:32)
+                  .background(.primary.opacity(i == index ? 0.08 : 0),in:RoundedRectangle(cornerRadius:8))
+                  .contentShape(Rectangle())
+                }.buttonStyle(.plain).id(i)
+              }
+            }
+          }
+          .frame(height:min(165,CGFloat(apps.count+1)*33))
+          .onAppear { proxy.scrollTo(index) }
+          .onChange(of:index) { _,value in proxy.scrollTo(value) }
+        }
+        if apps.isEmpty { Text("No apps playing audio").font(.caption).foregroundStyle(.secondary) }
+      } else if let app = draft.suggestion {
+        Button {
+          draft.chooseAudio(app)
+          focused = true
+        } label: {
+          Label("Include " + app.name + " audio  ⌥↓ ↩",systemImage:"plus").lineLimit(1)
+        }.buttonStyle(.plain).foregroundStyle(StageInk.accent)
+      } else if let source = draft.source {
+        Text("Ask everyone first. Includes all \(source.name) audio, even other tabs.  ⌘↩ for mic only.")
+          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
       }
     }.padding(22).frame(width:512).onAppear { focused = true }
   }
