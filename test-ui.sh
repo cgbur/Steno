@@ -12,6 +12,12 @@ if [[ "${STENO_RENDER_SAMPLE:-}" == 1 ]]; then
   flags+=(-D STENO_RENDER_SAMPLE)
   cat tests/StageMovie.swift >>target/ui/Steno.swift
 fi
+if [[ "${STENO_AMI:-}" == 1 ]]; then
+  flags+=(-D STENO_AMI tests/MeetingCheck.swift)
+  for model in cohere-transcribe-2.0-nano-Q8_0 silero-vad-v6.2-F32; do
+    ln -sf "../../models/$model.gguf" "target/ui/$model.gguf"
+  done
+fi
 sources=()
 for file in mac/*.swift; do
   if [[ "$file" != mac/Steno.swift ]]; then sources+=("$file"); fi

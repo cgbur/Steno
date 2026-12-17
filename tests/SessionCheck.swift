@@ -12,6 +12,18 @@ enum SessionCheck {
     var body: some View { SessionView(panel: $panel).background(Color(nsColor: .windowBackgroundColor)) }
   }
   static func run() {
+    #if STENO_AMI
+    if ProcessInfo.processInfo.environment["STENO_AMI"] == "1" {
+      NSApplication.shared.appearance = NSAppearance(named:.aqua)
+      window.titlebarAppearsTransparent = true
+      Task { @MainActor in
+        do { try await MeetingCheck.run(); exit(0) }
+        catch { print(error); exit(1) }
+      }
+      NSApplication.shared.run()
+      exit(1)
+    }
+    #endif
     try! PilotVault.check()
     try! PilotCheck().run()
     st_reset()
@@ -24,6 +36,7 @@ enum SessionCheck {
     DispatchQueue.main.asyncAfter(deadline: .now() + 120) { fatalError("UI test timeout") }
     app.run()
     exit(1)
+
   }
 
   static func transcript(in parent: NSView?) -> TranscriptTextView? {
@@ -209,6 +222,21 @@ extension SessionView {
       }
       #endif
       PeopleIndex.check()
+      Moment.check()
+      let phrases = Room.practice(Date())
+      let paragraphs = Moment.group(phrases)
+      precondition(paragraphs.flatMap(\.speech).map(\.id) == phrases.map(\.id))
+      let reply = phrases.first { $0.entry.text == "Right." }!
+      let anchor = Moment.anchor(for:reply.id,in:paragraphs)
+      let exchange = paragraphs.first { $0.id == anchor }!
+      precondition(exchange.first.author == "Leo" && exchange.speech.last?.author == "You")
+      precondition(exchange.speech.filter(\.canRedact).map(\.id) == [reply.id])
+      let doc = TranscriptDocument(rows:Passage.rows([exchange],wide:false),highlight:reply.id,size:20,
+                                   solo:false,liveNames:["You","Maya","Leo"])
+      precondition(doc.margin && doc.text.string.contains("Leo Rivera") && doc.text.string.contains("You"))
+      let range = (doc.text.string as NSString).range(of:reply.entry.text)
+      precondition(range.location != NSNotFound && doc.text.attribute(.backgroundColor,at:range.location,effectiveRange:nil) != nil)
+      precondition(doc.text.attribute(.backgroundColor,at:0,effectiveRange:nil) == nil)
       DemoAudience.check()
       await SessionCheck.render("empty")
       await checkPairPreview()
@@ -282,8 +310,10 @@ extension SessionView {
       precondition(panel == .directory && mic.active && !handleCaptureKey(SessionCheck.shortcut()))
       joinDemo(preview: true)
       let shared = room
-      precondition(messages.count == 7 && practicing && !readingPractice.contains(room))
-      precondition(audiences[shared]!.visible(messages, to: .nora).count == 7)
+      let initial = Room.opening.count
+      let total = initial + Room.continuation.count
+      precondition(messages.count == initial && practicing && !readingPractice.contains(room))
+      precondition(audiences[shared]!.visible(messages, to: .nora).count == initial)
       precondition(audiences[shared]!.visible(messages, to: .kit).isEmpty)
       panel = .audience
       await SessionCheck.render("audience", compact: true)
@@ -292,24 +322,24 @@ extension SessionView {
       audiences[shared]?.add(.kit, access: .future, messages: messages)
       await SessionCheck.render("audience-wait", compact: true)
       advanceExample()
-      precondition(messages.count == 8 && messages.last?.author == "Leo")
+      precondition(messages.count == initial + 1 && messages.last?.author == "Leo")
       precondition(audiences[shared]!.visible(messages, to: .kit).map(\.id) == [100])
       await SessionCheck.render("audience-late", dark: true, compact: true)
       audiences[shared]?.remove(.kit)
       advanceExample()
       precondition(audiences[shared]!.visible(messages, to: .kit).map(\.id) == [100])
-      precondition(audiences[shared]!.visible(messages, to: .nora).count == 9)
+      precondition(audiences[shared]!.visible(messages, to: .nora).count == initial + 2)
       await SessionCheck.render("audience-removed", compact: true)
       audiences[shared]?.add(.kit, access: .historyWithApproval, messages: messages)
-      precondition(audiences[shared]!.visible(messages, to: .kit).count == 9)
-      for _ in 0..<5 { advanceExample() }
-      precondition(nextExample == nil && messages.count == 14)
+      precondition(audiences[shared]!.visible(messages, to: .kit).count == initial + 2)
+      for _ in Room.continuation.dropFirst(2) { advanceExample() }
+      precondition(nextExample == nil && messages.count == total)
       for (a, b) in zip(messages, messages.dropFirst()) {
         precondition(a.entry.ms < b.entry.ms && a.entry.unixMS < b.entry.unixMS)
       }
       precondition(messages.last?.entry.ms == 172000)
       advanceExample()
-      precondition(messages.count == 14)
+      precondition(messages.count == total)
       await SessionCheck.render("audience-end", compact: true)
       panel = nil
       await SessionCheck.render("practice")
@@ -327,7 +357,7 @@ extension SessionView {
       select(shared)
       panel = .audience
       await SessionCheck.render("audience-archive", compact: true)
-      precondition(!practicing && audiences[shared]!.visible(messages, to: .kit).count == 14)
+      precondition(!practicing && audiences[shared]!.visible(messages, to: .kit).count == total)
       panel = nil
       select(.solo)
       precondition(mic.active && book.active == id)
@@ -368,7 +398,7 @@ extension SessionView {
       precondition(primaryAction == .pauseMic)
       let view = SessionCheck.transcript(in: SessionCheck.window.contentView)!
       precondition(view.string.hasSuffix("\u{00a0}…") && !view.string.contains("Trail marker"))
-      let end = (view.string as NSString).range(of: "climb to the ridge.").location
+      let end = (view.string as NSString).range(of: "climb to the ridge.", options:.backwards).location
       view.setSelectedRange(NSRange(location: 5, length: end - 5))
       let copied = SessionCheck.checkCopy(view)
       precondition(copied.contains("\n") && copied.contains("past the old mill"))
@@ -509,15 +539,20 @@ extension SessionView {
       await SessionCheck.render("stage-reading")
       await SessionCheck.render("stage-reading-dark",dark:true)
       let full = SessionCheck.transcript(in:SessionCheck.window.contentView)!
-      precondition(full.string.contains("Let’s confirm our return train") && full.string.contains("Maya Chen"))
+      precondition(full.string.contains("see a trail junction") && full.string.contains("Maya Chen"))
       full.selectAll(nil)
-      precondition(SessionCheck.checkCopy(full).contains("The tickets are in the app."))
+      precondition(SessionCheck.checkCopy(full).contains("One more zoom level"))
       perform(.hideLive)
       precondition(!readingPractice.contains(room) && !mic.active)
+      for _ in Room.continuation.dropFirst(2) { advanceExample() }
+      perform(.showLive)
+      await SessionCheck.render("review-end")
+      await SessionCheck.render("review-compact",dark:true,short:true)
+      perform(.hideLive)
       let longText = String(repeating:"We can meet in front of the station, by the little bookshop. ",count:6)
       let excerpt = ReadingExcerpt.ending(longText,width:560,size:44,lines:2)
       precondition(excerpt.hasPrefix("… ") && longText.contains(excerpt.dropFirst(2)) && excerpt.hasSuffix("bookshop."))
-      conversations[room, default:[]].append(Message(entry:Entry(id:999,ms:130000,unixMS:messages.last!.entry.unixMS+14000,
+      conversations[room, default:[]].append(Message(entry:Entry(id:999,ms:186000,unixMS:messages.last!.entry.unixMS+14000,
         pending:false,text:longText,speech:true),author:"Leo"))
       zoom = 7
       try? await Task.sleep(nanoseconds:2_800_000_000)

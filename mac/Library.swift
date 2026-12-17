@@ -34,7 +34,7 @@ struct Room: Hashable {
 
   var title: String {
     if directoryDemo { return "Riverside walk" }
-    if simulatedAt != nil { return destination == .group ? "Trailhead plans" : "Departure plans" }
+    if simulatedAt != nil { return destination == .group ? "Trailhead plans" : "Offline maps review" }
     if day == nil { return label }
     switch destination {
     case .night: return day == 0 ? "Station meetup" : "Route planning"

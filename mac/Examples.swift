@@ -31,20 +31,46 @@ struct Avatar: View {
 }
 
 extension Room {
+  // Original practice conversation. Each entry is one recognition result,
+  // including interruptions and consecutive phrases by the same person.
+  static let opening: [(UInt64, String, String)] = [
+    (2, "Maya", "I took the ferry out on Saturday to try the new map. It worked beautifully until we got about halfway across."),
+    (11, "Maya", "Then I put my phone in my pocket for a minute, opened it again, and the whole island was gone."),
+    (19, "You", "When you say gone, could you still see the route?"),
+    (23, "Maya", "Yeah, the little blue line was there. I could see where I was, too. Just no streets or anything underneath it."),
+    (32, "Leo", "Oh, I think I know what happened."),
+    (35, "Leo", "We save the route when you tap the star, but the map underneath it only sticks around for as long as the app is open."),
+    (45, "You", "Right."),
+    (46, "Leo", "So if the phone needs that memory for something else, we lose the map. You’d never notice in town because it comes straight back."),
+    (56, "Maya", "That’s the thing. I’d already saved the walk. I even checked before we left because I know there’s no signal out there."),
+    (66, "Maya", "I don’t think I’d ever go looking for a second download button."),
+    (71, "You", "What if saving the walk just saved the map with it?"),
+    (75, "You", "I guess the question is how much we’d have to download. Say I’ve got thirty walks saved around the same lake."),
+    (84, "Leo", "Well, those would share most of the same tiles."),
+    (88, "Leo", "The expensive part is how far you let people zoom in.")
+  ]
+
+  static let continuation: [(String, String, TimeInterval?)] = [
+    ("Leo", "One more zoom level roughly quadruples the download.", 93),
+    ("Maya", "How close do I need to get to see a trail junction?", 98),
+    ("Leo", "Here, let me pull up the one you walked. Is this the fork by the water tower?", 103),
+    ("Maya", "A little farther north.", 109),
+    ("Leo", "There?", 111),
+    ("Maya", "Yeah. That’s plenty. I can see which path runs along the shore and which one cuts back through the trees.", 112),
+    ("You", "Okay, so let’s try that level. Save a strip on either side of the walk, wide enough that if you miss a turn you can still find your way back.", 121),
+    ("You", "What happens if I’m on the boat already and the download hasn’t finished?", 134),
+    ("Maya", "Tell me before I leave. Put a little check beside the walk once it’s actually on the phone.", 140),
+    ("Leo", "I can get a build together by Thursday. I’ll test it in airplane mode, kill the app, then open it again.", 148),
+    ("Leo", "That’s the bit our test missed.", 157),
+    ("Maya", "Send it my way, too. I’m going back out on Saturday and I’d love to try the same walk again.", 162),
+    ("You", "Perfect. Let’s hold off on the download button until we’ve tried that.", 172)
+  ]
+
   static func practice(_ start: Date) -> [Message] {
-    let script: [(UInt64, String, Bool, String)] = [
-      (2, "Maya", true, "Can we pick one meeting spot? Last time we waited at opposite ends of the station."),
-      (10, "You", true, "How about the clock inside the north entrance? We can see the departure board from there."),
-      (23, "Maya", true, "Meet under the clock at 7:15."),
-      (39, "Leo", true, "I’ll grab the tickets on the way in. Has anyone checked which carriage we’re in?"),
-      (56, "You", true, "Carriage C · Seats 12–15"),
-      (75, "Maya", true, "Perfect. I’ll bring breakfast for the train."),
-      (92, "Leo", true, "I’ve got coffee covered.")
-    ]
-    return script.map { seconds, author, speech, text in
+    opening.map { seconds, author, text in
       Message(entry: Entry(id: seconds, ms: seconds * 1000,
         unixMS: UInt64(start.timeIntervalSince1970 * 1000) + seconds * 1000,
-        pending: false, text: text, speech: speech), author: author)
+        pending: false, text: text, speech: true), author: author)
     }
   }
 

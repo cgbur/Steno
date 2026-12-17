@@ -9,7 +9,7 @@ extension SessionView {
     window.setContentSize(NSSize(width:1180,height:780))
     select(.library)
     joinDemo(preview:true)
-    precondition(!mic.active && practicing && messages.count == 7)
+    precondition(!mic.active && practicing && messages.count == Room.opening.count)
     let file = URL(fileURLWithPath:FileManager.default.currentDirectoryPath)
       .appendingPathComponent("target/ui/Steno-live-\(UUID().uuidString).mp4")
     let movie = try AVAssetWriter(outputURL:file,fileType:.mp4)

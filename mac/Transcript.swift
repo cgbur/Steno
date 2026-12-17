@@ -52,14 +52,29 @@ struct Moment: Identifiable {
         continue
       }
       let gap = previous.map { message.date.timeIntervalSince($0.date) } ?? 0
-      let newSpeaker = previous?.author != message.author || gap >= 20
-      if let last = groups.last, last.notice == nil,
-         (last.speech.isEmpty || (!newSpeaker && (message.entry.pending || (gap < 12 && last.speech.count < 5
-          && last.speech.reduce(0, { $0 + $1.entry.text.count }) < 480)))) {
-        if last.speech.isEmpty { groups[groups.count - 1].showName = newSpeaker }
-        groups[groups.count - 1].speech.append(message)
+      let startsTurn = previous?.author != message.author || gap >= 20
+      var join = false
+      var mixed = false
+      if let last = groups.last, last.notice == nil {
+        mixed = last.speech.contains { $0.author != last.first.author }
+        let length = last.speech.reduce(0) { $0 + $1.entry.text.count }
+        let available = last.speech.count < 8 && length < 360 && length + message.entry.text.count <= 480
+        // Timestamps describe onsets. An uninterrupted phrase can itself take 15s.
+        // Keep a short exchange together, with an explicit inline speaker change.
+        // Keep notices, notes and unfinished speech out of multi-speaker exchanges.
+        let replyWindow: TimeInterval = (previous?.entry.text.count ?? 0) >= 90 ? 12 : 6
+        let quickReply = gap <= replyWindow && !message.entry.pending && last.notes.isEmpty
+          && last.speech.last?.entry.pending == false && message.entry.text.count <= 30
+          && message.entry.text.split(whereSeparator: { $0.isWhitespace }).count <= 5
+        let continuing = !startsTurn && !mixed && gap < 18
+        join = last.speech.isEmpty || (available && (continuing || quickReply))
+      }
+      if join {
+        let index = groups.count - 1
+        if groups[index].speech.isEmpty { groups[index].showName = startsTurn }
+        groups[index].speech.append(message)
       } else {
-        groups.append(Moment(speech: [message], showName: newSpeaker))
+        groups.append(Moment(speech: [message], showName: startsTurn || mixed))
       }
       previous = message
     }
@@ -140,11 +155,23 @@ struct Passage: Identifiable {
 struct TranscriptDocument {
   let text = NSMutableAttributedString()
   var offsets: [UInt64: Int] = [:]
+  let margin: Bool
 
   init(rows: [Passage], highlight: UInt64?, size: CGFloat, solo: Bool, liveNames: [String] = [], dark:Bool = false) {
     let style = NSMutableParagraphStyle()
     style.lineSpacing = size * 0.26
-    style.paragraphSpacing = liveNames.isEmpty ? 15 : 19
+    let labelFont = NSFont.systemFont(ofSize:14,weight:.semibold)
+    let gutter: CGFloat = 136
+    // Keep the byline in the text system for selection. A hanging indent
+    // aligns wrapped lines. Fall back to inline names if any label won't fit.
+    margin = !solo && !liveNames.isEmpty && rows.allSatisfy { row in
+      !row.first.entry.speech || (row.first.display as NSString).size(withAttributes:[.font:labelFont]).width < gutter - 16
+    }
+    style.paragraphSpacing = margin ? 23 : 15
+    if margin {
+      style.tabStops = [NSTextTab(textAlignment:.left,location:gutter)]
+      style.headIndent = gutter
+    }
     var font = NSFont.systemFont(ofSize: size)
     if !liveNames.isEmpty, let face = font.fontDescriptor.withDesign(.serif) {
       font = NSFont(descriptor:face,size:size) ?? font
@@ -160,23 +187,40 @@ struct TranscriptDocument {
       if text.length > 0 { append("\n", .labelColor, font) }
       offsets[row.id] = text.length
       let note = !row.first.entry.speech
-      if row.named && (!solo || note) {
-        let label = (solo ? "" : row.first.display) + (note ? (solo ? "Note" : " · Note") : "")
-        if let index = liveNames.firstIndex(of:row.first.author), !note {
-          append(label + "   ", NSColor(StageInk.color(index,dark:dark)),
-                 .systemFont(ofSize:14,weight:.semibold))
-        } else {
-          append(label + "   ", note ? .controlAccentColor : .labelColor, .systemFont(ofSize: 13, weight: .semibold))
-        }
+      func byline(_ phrase: Message, leading: Bool = false) {
+        let label = (solo ? "" : phrase.display) + (note ? (solo ? "Note" : " · Note") : "")
+        let index = liveNames.firstIndex(of:phrase.author)
+        let tint = index.map { NSColor(StageInk.color($0,dark:dark)) } ?? NSColor.labelColor
+        let suffix = leading && margin && !note ? "\t" : "\u{00a0}\u{00a0}"
+        let name = leading ? label : label.replacingOccurrences(of:" ",with:"\u{00a0}")
+        append(name + suffix, note ? .controlAccentColor : tint,
+               leading ? labelFont : .systemFont(ofSize:13,weight:.medium))
       }
+      if margin && (!row.named || note) { append("\t", .labelColor, font) }
+      if row.named && (!solo || note) { byline(row.first,leading:true) }
       var written = false
       var pending = false
+      var speaker = row.first.author
+      var replies = false
       for message in row.messages {
         if message.entry.pending { pending = true; continue }
-        if written { append(" ", .labelColor, font) }
+        let change = message.author != speaker
+        if change {
+          if written { append(margin && !replies ? "\u{2028}" : "\u{2003}", .labelColor, font) }
+          byline(message)
+          replies = true
+        } else if written {
+          append(" ", .labelColor, font)
+        }
+        speaker = message.author
         let muted = message.fixture == .removed || message.fixture == .join
-        append(message.entry.text, muted ? .secondaryLabelColor : .labelColor,
-               muted ? .systemFont(ofSize: 13) : font, selected: message.id == highlight)
+        let reply = replies && margin
+        let face = reply ? NSFont(descriptor:font.fontDescriptor,size:size * 0.87) ?? font : font
+        let ink = liveNames.isEmpty ? NSColor.labelColor :
+          NSColor(srgbRed:dark ? 0.95 : 0.145, green:dark ? 0.932 : 0.139,
+                  blue:dark ? 0.89 : 0.124, alpha:reply ? 0.84 : 1)
+        append(message.entry.text, muted ? .secondaryLabelColor : ink,
+               muted ? .systemFont(ofSize:13) : face, selected: message.id == highlight)
         written = true
       }
       if pending {
@@ -312,7 +356,7 @@ struct TranscriptPage: View {
     let accented = emphasizeEdits && editable
     return Menu {
       ForEach(row.messages.filter { !$0.entry.pending }) { phrase in
-        Section(phrase.date.formatted(date: .abbreviated, time: .standard)) {
+        Section((solo ? "" : phrase.display + " · ") + phrase.date.formatted(date: .abbreviated, time: .standard)) {
           Text(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
           if allowEdits && phrase.canRedact {
             Button("Edit…") { edit(phrase) }
@@ -331,16 +375,21 @@ struct TranscriptPage: View {
   var body: some View {
     let rows = Passage.rows(blocks, wide: wide)
     let notes = blocks.flatMap(\.notes)
+    let document = TranscriptDocument(rows:rows,highlight:highlight,size:readingSize,solo:solo,
+                                      liveNames:liveNames,dark:scheme == .dark)
     HStack(alignment: .top, spacing: 18) {
-      SelectableTranscript(document: TranscriptDocument(rows: rows, highlight: highlight, size: readingSize, solo: solo, liveNames:liveNames, dark:scheme == .dark),
+      SelectableTranscript(document:document,
                            positions: $positions, selecting: selecting)
         .frame(maxWidth: .infinity, minHeight: 25)
-        .padding(.leading, 72)
+        .padding(.leading, document.margin ? 0 : 72)
         .overlay(alignment: .topLeading) {
-          let tops = rows.map { (positions[$0.id] ?? 0) + max(1, (readingSize - 11) / 2) }
+          let tops = rows.map { row in
+            let inset = document.margin && row.named && row.first.entry.speech ? readingSize + 5 : max(1, (readingSize - 11) / 2)
+            return (positions[row.id] ?? 0) + inset
+          }
           AlignedColumn(tops: tops, width: 58) {
             ForEach(rows) { row in
-              timestamp(row).opacity(positions[row.id] == nil ? 0 : 1).id(row.id)
+              timestamp(row).opacity(positions[row.id] == nil ? 0 : document.margin ? 0.64 : 1).id(row.id)
             }
           }
         }
@@ -356,6 +405,6 @@ struct TranscriptPage: View {
           }
         }
       }
-    }.padding(.vertical, 6)
+    }.padding(.vertical, liveNames.isEmpty ? 6 : 22)
   }
 }

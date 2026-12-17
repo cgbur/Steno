@@ -28,7 +28,13 @@ Open the fictional library with `open target/Steno.app --args --demo`. All previ
 5. [Connect your agent](docs/agent.md) once. Choose **Copy thread link** while transcribing, or click the chain beside a finished transcript. Review the selection and paste the link with any question. Live links exclude later phrases and expire when the transcript ends. All links expire within 15 minutes. Revoke with **Agent access**. Your agent may send text to the cloud.
 6. Open **Shared examples** to try the fictional flow. Use **Start again** to review a frequent group, or filter past transcripts by participant. **Join** opens the hikers example from the point of entry. **Play demo** advances scripted speech every few seconds. Use **Next phrase** to step manually. The latest phrase comes into focus as the previous one recedes. Each mark beneath the participants represents one phrase in speaking order. Hover to preview it or click to open it in context. Choose **Transcript** for continuous, selectable text and **Back to live** to return. Reduce Motion skips the reveal. Browse elsewhere and **Return** without leaving. **Leave** ends your participation. The examples never turn on your microphone or send data. A private recording already in progress continues independently.
 
-For a hands-free preview, quit Steno, run `open target/Steno.app --args --demo --practice` and choose **Play demo**. The sample does not start audio capture or place a call.
+For a hands-free preview, quit Steno, run `open target/Steno.app --args --demo --practice` and choose **Play demo**. **Offline maps review** is a fictional product discussion with longer turns and quick replies. It leaves your microphone off. In **Transcript**, click a time beneath a speaker to inspect the original phrases. Each keeps its own timestamp and editing permissions.
+
+### Replay a recorded meeting locally
+
+After building Steno, run `./tools/test-meeting.sh` to compare four individual headset tracks with a single mixed track. This optional test downloads about 55 MiB on first use and verifies checksums. It runs the local detector and recognizer on minutes 1–4, checks phrase order and renders the transcript in both appearances. The recordings stay under `target/ami/` and the generated text and screenshots under `target/ui/ami*`. Neither is included in the app.
+
+The [EN2002b recordings](https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/EN2002b/audio/) come from the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/download/), AMI Consortium / University of Edinburgh, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Steno excerpts the tracks, transcribes each independently and orders the phrases by onset. A headset label identifies a microphone. Crosstalk can put the same words on several tracks.
 
 ### Start with people
 
@@ -50,7 +56,7 @@ Nora is an approved reader with her Mac offline. Try **Correct time** and **Reda
 
 In **Shared examples → Try sharing → Practice transcript**, open **Readers**. Nora can read the transcript from the beginning without speaking. Select Kit, choose **Add reader → From now on**, then click **Next phrase**. Switch between readers to compare their copies. Remove Kit and advance again. Kit keeps earlier phrases and misses new ones. **Add reader → Entire thread** simulates each contributor approving the earlier history.
 
-Choose **Done → Leave** and reopen **Departure plans → Readers** to review both copies. This exercise runs in memory and disappears on quit. Changes to group membership are simulated only.
+Choose **Done → Leave** and reopen **Offline maps review → Readers** to review both copies. This exercise runs in memory and disappears on quit. Changes to group membership are simulated only.
 
 ### Find a conversation by people
 

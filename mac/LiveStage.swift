@@ -273,10 +273,17 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
               Text(status).font(.system(size:12)).foregroundStyle(ink.opacity(0.7)).lineLimit(1).help(status)
             }
           }.frame(maxWidth:geo.size.width * 0.35)
-        }.padding(.horizontal,22).padding(.top,short ? 12 : 20).padding(.bottom,short ? 12 : 24)
+        }.padding(.horizontal,22).padding(.top,short ? 12 : 20).padding(.bottom,short ? 5 : 12)
         if expanded {
           reading().environment(\.liveNames,people).frame(maxWidth:840)
-            .padding(.horizontal,36).padding(.bottom,16)
+            .mask {
+              VStack(spacing:0) {
+                LinearGradient(colors:[.clear,.white],startPoint:.top,endPoint:.bottom).frame(height:22)
+                Color.white
+                LinearGradient(colors:[.white,.clear],startPoint:.top,endPoint:.bottom).frame(height:18)
+              }
+            }
+            .padding(.horizontal,36).padding(.bottom,6)
         } else {
           GeometryReader { sheet in page(sheet.size) }
             .frame(width:column)
@@ -332,6 +339,7 @@ struct DemoTransport: View {
   let next: () -> Void
   @ViewState private var playing = false
   let step: Int
+  let interval: TimeInterval
 
   var body: some View {
     StageButton(label:playing ? "Pause demo" : "Play demo",icon:playing ? "pause.fill" : "play.fill") {
@@ -339,7 +347,7 @@ struct DemoTransport: View {
     }
       .task(id:playing ? step : -1) {
         guard playing else { return }
-        do { try await Task.sleep(nanoseconds:5_500_000_000) } catch { return }
+        do { try await Task.sleep(for:.seconds(interval)) } catch { return }
         if !Task.isCancelled { next() }
       }
     StageButton(label:"Next phrase",icon:"forward.end.fill",iconOnly:true,perform:next)

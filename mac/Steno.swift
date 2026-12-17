@@ -302,15 +302,7 @@ struct SessionView: View {
       ("Maya", "I’ll bring the paper map in case we lose reception.", nil),
       ("Leo", "Can we take the lake loop back to the parking lot?", nil),
       ("You", "Yes, and I’ll send the route to everyone tonight.", nil)
-    ] : [
-      ("Leo", "The tickets are in the app. We can use the same barcode.", 104),
-      ("Maya", "Let’s confirm our return train before we leave.", 116),
-      ("You", "I’ll book the six o’clock train home.", 123),
-      ("Leo", "The station map shows two clocks. Which one are we aiming for?", 139),
-      ("Maya", "The blue one upstairs, next to the bookshop.", 151),
-      ("You", "I’ll send a picture when I get there.", 162),
-      ("Leo", "Great. I’ll meet you both upstairs at seven fifteen.", 172)
-    ]
+    ] : Room.continuation
     let step = messages.filter { $0.id >= 100 }.count
     return script.indices.contains(step) ? script[step] : nil
   }
@@ -571,8 +563,10 @@ struct SessionView: View {
         }
         StageButton(label:"Copy transcript",icon:"doc.on.doc",iconOnly:true) { TranscriptCopy.copy(messages) }
       } controls: {
-        if nextExample != nil {
-          DemoTransport(next:advanceExample,step:messages.count).id(target)
+        if let next = nextExample {
+          let previous = Double(messages.last?.entry.ms ?? 0)/1000
+          let delay = next.2.map { min(12,max(2.5,$0 - previous)) } ?? 5.5
+          DemoTransport(next:advanceExample,step:messages.count,interval:delay).id(target)
         }
         StageButton(label:"Leave",icon:"rectangle.portrait.and.arrow.right",destructive:true,perform:endDemo)
       } reading: {
@@ -602,6 +596,10 @@ struct SessionView: View {
           shelf
         } else {
           timeline(wide: wide)
+            .environment(\.liveNames, messages.filter(\.entry.speech).reduce(into:[String]()) { names, phrase in
+              if !names.contains(phrase.author) { names.append(phrase.author) }
+            })
+            .environment(\.readingSize,18 + CGFloat(zoom)*1.5)
         }
       } else if book.ready {
         NotesView(book: book, people: { item in tagging = item; panel = .people }, share: reviewLink,
