@@ -54,45 +54,45 @@ enum Library {
     guard let day = room.day else { return [] }
     let date = Calendar.current.date(byAdding: .day, value: -day, to: today)!
     if room.destination == .night && day == 0 { return Message.examples(now: date) }
-    let lines: [(String, Bool, String)]
+    let lines: [(String, String)]
     switch room.destination {
     case .night:
-      lines = [("Leo", true, "We can change trains in Portland or stay on until Seattle."),
-        ("Maya", false, "Portland gives us forty minutes to change."),
-        ("Nora", true, "Let’s take that one. I can pick up the rental car at noon.")]
+      lines = [("Leo", "We can change trains in Portland or stay on until Seattle."),
+        ("Maya", "Portland gives us forty minutes to change."),
+        ("Nora", "Let’s take that one. I can pick up the rental car at noon.")]
     case .group:
       if day == 0 { return Message.examples(.group) }
-      lines = [("Maya", true, "Can someone bring the camping stove?"),
-        ("Leo", false, "I packed fuel and a lighter."),
-        ("Nora", true, "I’ll take care of water and the first aid kit."),
-        ("You", false, "Map downloaded for offline use.")]
+      lines = [("Maya", "Can someone bring the camping stove?"),
+        ("Leo", "I packed fuel and a lighter."),
+        ("Nora", "I’ll take care of water and the first aid kit."),
+        ("You", "Map downloaded for offline use.")]
     case .maya:
       lines = day == 0 ? [
-        ("Maya", true, "I’m taking the early bus to the station."),
-        ("You", false, "I can meet you at the north entrance."),
-        ("Maya", true, "Perfect. There’s a coffee cart by the doors.")] : [
-        ("You", true, "Could you reserve two seats near the luggage rack?"),
-        ("Maya", false, "Done. Carriage C, seats 12 and 13.")]
+        ("Maya", "I’m taking the early bus to the station."),
+        ("You", "I can meet you at the north entrance."),
+        ("Maya", "Perfect. There’s a coffee cart by the doors.")] : [
+        ("You", "Could you reserve two seats near the luggage rack?"),
+        ("Maya", "Done. Carriage C, seats 12 and 13.")]
     case .leo:
       lines = day == 0 ? [
-        ("Leo", true, "They moved our train to the other side of the station."),
-        ("You", false, "Use the footbridge by the elevators."),
-        ("Leo", true, "I can see the departure board from here.")] : [
-        ("Leo", false, "Two bicycle spaces left."),
-        ("You", true, "Book both. Nora is bringing her bike too.")]
+        ("Leo", "They moved our train to the other side of the station."),
+        ("You", "Use the footbridge by the elevators."),
+        ("Leo", "I can see the departure board from here.")] : [
+        ("Leo", "Two bicycle spaces left."),
+        ("You", "Book both. Nora is bringing her bike too.")]
     case .nora:
       lines = day == 0 ? [
-        ("Nora", true, "The bakery opens at half past six."),
-        ("You", false, "Two croissants and a black coffee, please."),
-        ("Nora", true, "I’ll pick them up before the bus arrives.")] : [
-        ("You", true, "The forecast says rain after lunch."),
-        ("Nora", false, "Bring a waterproof jacket for the ridge.")]
+        ("Nora", "The bakery opens at half past six."),
+        ("You", "Two croissants and a black coffee, please."),
+        ("Nora", "I’ll pick them up before the bus arrives.")] : [
+        ("You", "The forecast says rain after lunch."),
+        ("Nora", "Bring a waterproof jacket for the ridge.")]
     case .solo: return []
     }
     return lines.enumerated().map { index, line in
       let ms = UInt64(3 + index * 14) * 1000
       return Message(entry: Entry(id: ms, ms: ms, unixMS: UInt64(date.timeIntervalSince1970 + 32400) * 1000 + ms,
-        pending: false, text: line.2, speech: line.1), author: line.0)
+        pending: false, text: line.1, speech: true), author: line.0)
     }
   }
 }
@@ -151,7 +151,7 @@ struct Sidebar: View {
     let selected = !workspace && target == room && person == nil
     return Button { select(target) } label: {
       HStack(spacing: 10) {
-        Image(systemName: target == .solo ? "note.text" : target == .library ? "square.stack" : "waveform")
+        Image(systemName: target == .solo ? "text.document" : target == .library ? "square.stack" : "waveform")
           .frame(width: 20).foregroundStyle(selected ? StageInk.color(0,dark:scheme == .dark) : .secondary)
         VStack(alignment: .leading, spacing: 3) {
           Text(target == .solo ? "My transcripts" : target == .library ? "Shared examples" : target.title)
@@ -190,12 +190,6 @@ struct Sidebar: View {
             .buttonStyle(.plain).disabled(mic.finishing).help("Stop private transcript")
             .accessibilityLabel("Stop private transcript")
         }
-      }
-      if room == .solo && !workspace {
-        Button { browse(nil) } label: {
-          Label("People",systemImage:"person.2").frame(maxWidth:.infinity,alignment:.leading)
-            .padding(.horizontal,9).frame(height:32).contentShape(Rectangle())
-        }.buttonStyle(.plain).help("Find or label a private transcript")
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 4) {

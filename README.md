@@ -24,7 +24,7 @@ Open the fictional library with `open target/Steno.app --args --demo`. All previ
 1. Open **My transcripts**. Choose an input beside **Start transcript** or in **Settings** (⌘,). Start or ⇧⌘R requests microphone access. Each finished phrase appears in the live reading view. Open **Transcript** to read or copy several lines. **Library** keeps capture running while you browse. Select **Return to live transcript** to go back.
 2. Select a passage to copy it. Click its timestamp to correct or redact an individual phrase.
 3. **Mute** and **Unmute** control only Steno and keep one transcript. **Stop** drains the last phrase and closes it. Stop before quitting. Use the ellipsis menu to rename, copy or delete a finished transcript. Notes saved by older builds remain readable in their original library.
-4. **⌘K** finds transcripts by title, opening words or names. **⌘F** searches passages. Choose **Filters → With** to revisit a conversation with one person. Tab switches between them. **⇧⌘P** opens commands. Use **⌘+**, **⌘−** and **⌘0** for reading size.
+4. **⌘K** finds transcripts by title, opening words or names. **⌘F** searches passages. In **Shared examples**, choose **Filters → From** to narrow results to one speaker. Tab switches between them. **⇧⌘P** opens commands. Use **⌘+**, **⌘−** and **⌘0** for reading size.
 5. [Connect your agent](docs/agent.md) once. Choose **Copy thread link** while transcribing, or click the chain beside a finished transcript. Review the selection and paste the link with any question. Live links exclude later phrases and expire when the transcript ends. All links expire within 15 minutes. Revoke with **Agent access**. Your agent may send text to the cloud.
 6. Open **Shared examples** to explore the flow with fictional people. Select **View** on a live transcript to read along or **Try demo mic** to add a sample phrase. Neither uses the microphone. Playback controls sit at the top right. Click a colored mark to read that passage in context, or choose **Transcript** to select and copy text. **Back to live** returns to the latest phrase. Reduce Motion skips the reveal.
 7. Pick a person or group to see past transcripts. Choose **Record** to start another. Use the pencil for a different group. Each transcript has a fixed audience. Everyone selected can receive the text, including people who never turn on a mic. Browsing elsewhere preserves participation. Return from the sidebar or choose **Leave** to exit.
@@ -39,7 +39,7 @@ The [EN2002b recordings](https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorp
 
 ### Start with people
 
-In **My transcripts**, **People** lists names you have assigned on this Mac. A name opens your local search results. **Try demo directory** switches to fictional people and leaves the private library alone. This option also appears in Settings.
+Open **Workspace** in a configured build and sign in. Choose a person in the sidebar to see your shared transcripts. Use the pencil to choose a group. **My transcripts** stays private. **Shared examples** opens a separate library with fictional people.
 
 In **Shared examples**, press **⌘K**, type `mc lr` and select **Start with Maya and Leo…**. Review the names, then press **⌘Return**. An existing live transcript for those exact people opens in place. Changing the group starts a separate transcript. See [Connections and people](docs/interaction.md#connections-and-people).
 
@@ -55,7 +55,7 @@ Nora is an approved reader with her Mac offline. Try **Correct time** and **Reda
 
 ### Find a conversation by people
 
-Choose **Label people** during capture or **… → People in Transcript** on a saved entry. Add names with Return or separate them with commas, then Save. These are private labels inside the encrypted database. Adding a name never sends an invitation, identifies a speaker or grants access. Steno excludes labels from transcript copies and MCP responses.
+If an older transcript already has private labels, you can still search them with **⌘K** or change them under **… → Edit saved labels…**. They stay on this Mac and are excluded from copies and MCP responses.
 
 Try **⌘K** in **Shared examples** and type `mc lr` or `my lo` to find conversations with both Maya Chen and Leo Rivera. Use **Filter** in the example library to find larger conversations that included both people. Personal and example results stay separate. In **My transcripts**, select a result and press **Return** to open it or **⌘Return** to review a thread link before copying.
 

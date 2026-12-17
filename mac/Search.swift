@@ -42,8 +42,6 @@ enum Fuzzy {
   }
 }
 
-enum Media: String, CaseIterable { case any = "All", speech = "Speech", text = "Text" }
-
 struct Hit: Identifiable {
   let room: Room
   let message: Message
@@ -59,13 +57,12 @@ struct Hit: Identifiable {
   }
 
   static func find(_ query: String, rooms: [Room], library: [Room: [Message]],
-                   person: String = "Everyone", media: Media = .any) -> [Hit] {
+                   person: String = "Everyone") -> [Hit] {
     let matches = rooms.flatMap { room in
       (library[room] ?? []).compactMap { message -> Hit? in
         let row = message.entry
         guard !row.pending, message.fixture != .removed, message.fixture != .join,
           person == "Everyone" || person == message.author,
-          media == .any || row.speech == (media == .speech),
           let score = Fuzzy.score(query, in: room == .solo ? row.text : message.display + " " + row.text)
         else { return nil }
         return Hit(room: room, message: message, score: score)
@@ -84,7 +81,7 @@ struct Hit: Identifiable {
       precondition(find(query, rooms: [.night], library: data).first?.message.id == 6)
     }
     precondition(find("redacted", rooms: Room.all, library: data).isEmpty)
-    precondition(find("timetable", rooms: [.night], library: data, media: .speech).isEmpty)
+    precondition(data.values.joined().allSatisfy { $0.entry.speech || $0.fixture == .removed || $0.fixture == .join })
     precondition(find("tickets", rooms: [.night], library: data, person: "Leo").isEmpty)
     precondition(find("camping", rooms: [.night], library: data).isEmpty)
     precondition(find("camping", rooms: Room.all, library: data).first?.room.day == 4)
@@ -115,7 +112,6 @@ struct SearchPane: View {
   let reveal: (Record) -> Void
   let link: (Record) -> Void
   let directory: (Set<DemoAudience.Reader>) -> Void
-  let initialPerson: String?
   let jump: (Hit) -> Void
   let close: () -> Void
   @ViewState private var query = ""
@@ -125,7 +121,6 @@ struct SearchPane: View {
   @ViewState private var indexed: [Record] = []
   @ViewState private var lookupNames = PeopleIndex()
   @ViewState private var withPerson: String?
-  @ViewState private var media = Media.any
   @ViewState private var person = "Everyone"
   @ViewState private var index = 0
   @FocusState private var focused: Bool
@@ -165,9 +160,8 @@ struct SearchPane: View {
       }
       options.append(ResultItem(room: target, local: nil, title: target.title, detail: target.label + " · Demo", names: names))
     }
-    let people = ResultItem(room: room, local: nil, title: room == .solo ? "People" : "Start with people…",
-                            detail: room == .solo ? "On this Mac" : "Demo directory", readers: [])
-    guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [people] + options }
+    let people = ResultItem(room: room, local: nil, title: "Start with people…",detail:"Demo directory",readers:[])
+    guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return room == .solo ? options : [people] + options }
     let terms = query.split(whereSeparator: { $0.isWhitespace })
     let matches = options.compactMap { option -> (ResultItem, Int)? in
       let title = Fuzzy.score(query, in: option.title)
@@ -194,7 +188,7 @@ struct SearchPane: View {
                                   detail: "Review · Demo", names: readers.map(\.rawValue), readers: Set(readers)), at: 0)
       }
     }
-    if "people".hasPrefix(Fuzzy.fold(query)) { results.append(people) }
+    if room != .solo && "people".hasPrefix(Fuzzy.fold(query)) { results.append(people) }
     return results
   }
 
@@ -283,8 +277,7 @@ struct SearchPane: View {
   }
 
   private var filters: [String] {
-    [withPerson.map { "With " + $0 }, all ? "All demos" : nil, person == "Everyone" ? nil : person,
-     media == .any ? nil : media.rawValue].compactMap { $0 }
+    [withPerson.map { "With " + $0 }, all ? "All demos" : nil, person == "Everyone" ? nil : person].compactMap { $0 }
   }
 
   private func filterMenu(_ people: [String]) -> some View {
@@ -312,9 +305,6 @@ struct SearchPane: View {
           }.pickerStyle(.menu)
         }
       }
-      Picker("Type", selection: $media) {
-        ForEach(Media.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-      }.pickerStyle(.menu)
       if !filters.isEmpty {
         Divider()
         Button("Clear filters") { clearFilters() }
@@ -332,7 +322,6 @@ struct SearchPane: View {
     all = false
     withPerson = nil
     person = "Everyone"
-    media = .any
     focused = true
   }
 
@@ -392,7 +381,7 @@ struct SearchPane: View {
     }.sorted { $0.name + $0.label < $1.name + $1.label }
     let source = personal ? [.solo: records.map(\.message)] : library
     let people = personal ? ["You"] : Hit.authors(rooms, source)
-    let hits = switching ? [] : Hit.find(query, rooms: rooms, library: source, person: person, media: media)
+    let hits = switching ? [] : Hit.find(query, rooms: rooms, library: source, person: person)
     let items = switching ? destinations : []
     let count = max(1, switching ? items.count : hits.count)
     return VStack(alignment: .leading, spacing: 0) {
@@ -468,7 +457,6 @@ struct SearchPane: View {
       }
       .onChange(of: notes.revision) { _, _ in lookup() }
       .onAppear {
-        withPerson = initialPerson
         #if STENO_UI_CHECK
         query = SessionCheck.searchQuery
         withPerson = SessionCheck.person
@@ -487,6 +475,5 @@ struct SearchPane: View {
       .onChange(of: all) { _, _ in withPerson = nil; person = "Everyone"; focused = true; lookup() }
       .onChange(of: people) { _, names in if !names.contains(person) { person = "Everyone" } }
       .onChange(of: person) { _, _ in focused = true }
-      .onChange(of: media) { _, _ in focused = true }
   }
 }

@@ -128,9 +128,7 @@ struct PeopleEditor: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      Label("People in this transcript", systemImage: "person.2").font(.title2.weight(.semibold))
-      Text("Find this conversation by name with ⌘K. Names stay on this Mac. Nobody gets invited.")
-        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Label("Saved labels", systemImage: "tag").font(.title2.weight(.semibold))
       HStack {
         TextField("Add names, separated by commas", text: $draft)
           .textFieldStyle(.plain).focused($focused).onSubmit { add(draft) }

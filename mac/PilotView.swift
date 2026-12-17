@@ -262,8 +262,7 @@ private struct PilotText: View {
   let room: String
   var body: some View {
     let rows = pilot.speech(in:room, roster:roster)
-    if rows.isEmpty { Text("No saved phrases yet") }
-    else {
+    if !rows.isEmpty {
       TranscriptPage(blocks:Moment.group(rows),wide:false,highlight:nil,allowEdits:false,
                      edit:{ _ in },redact:{ _ in })
         .environment(\.liveNames,rows.reduce(into:[String]()){ names,line in

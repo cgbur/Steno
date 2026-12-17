@@ -39,50 +39,67 @@ struct StageButton: View {
   }
 }
 
-// A phrase index, independent of clock skew and silent intervals. Each phrase
-// gets the same hit area. The strip never advances on a timer.
-struct PhraseIndex {
+// Use the same fractional layout for drawing and hit testing during the reveal.
+struct StripLayout {
   let count: Int
-  func index(at x: CGFloat, width: CGFloat) -> Int? {
-    guard count > 0, width > 0 else { return nil }
-    return min(count-1, Int(min(1, max(0,x/width)) * CGFloat(count)))
+  let length: CGFloat
+  let step: CGFloat
+  let left: CGFloat
+  init(count:Int, progress:CGFloat, width:CGFloat) {
+    self.count = count
+    length = min(CGFloat(count),max(0,progress))
+    step = min(43,width/max(1,length))
+    left = (width - step*length)/2
   }
+  func index(at x:CGFloat) -> Int? {
+    guard step > 0, length > 0, x >= left, x <= left + length*step else { return nil }
+    return min(count-1,Int(ceil(length))-1,Int((x-left)/step))
+  }
+  func fraction(_ i:Int) -> CGFloat { min(1,max(0,length-CGFloat(i))) }
 }
 
-private struct ConversationStrip: View {
+private struct ConversationStrip: View, Animatable {
   let rows:[Message]
   let tint:(String)->Color
   @Binding var preview: UInt64?
   let read:(Message)->Void
+  var progress: CGFloat
+  var animatableData: CGFloat {
+    get { progress }
+    set { progress = newValue }
+  }
+
   var body: some View {
-    let map = PhraseIndex(count:rows.count)
     GeometryReader { geo in
-      let width = geo.size.width
-      Canvas { context,_ in
-        let step = width / CGFloat(max(1,rows.count))
-        let gap = min(4,step * 0.12)
-        // Sample once per pixel for a long conversation.
-        let samples = min(rows.count, max(1,Int(width)))
+      let map = StripLayout(count:rows.count,progress:progress,width:geo.size.width)
+      Canvas { context,size in
+        let shown = Int(ceil(map.length))
+        let samples = min(shown, max(1,Int(size.width)))
+        guard samples > 0 else { return }
+        let gap = min(4,map.step * 0.13)
         for i in 0..<samples {
-          let x = CGFloat(i) * width / CGFloat(samples)
-          let n = i == samples-1 ? rows.count-1 : i * rows.count / samples
+          let n = i == samples-1 ? shown-1 : i * shown / samples
           let item = rows[n]
-          let selected = item.id == (preview ?? rows.last?.id)
-          let h: CGFloat = selected ? 5 : 3
-          let rect = CGRect(x:x,y:12-h/2,width:max(1,step-gap),height:h)
-          context.fill(Path(roundedRect:rect,cornerRadius:min(h/2,step/4)),
-                       with:.color(tint(item.author).opacity(selected ? 1 : 0.48)))
+          let weight = map.fraction(n)
+          let emphasis = preview.map { $0 == item.id ? CGFloat(1) : 0 } ?? (weight-map.fraction(n+1))
+          let h = 2.5 + 1.5 * emphasis
+          let x = map.left + map.step * CGFloat(n)
+          let width = max(1,map.step-gap) * weight
+          let rect = CGRect(x:x,y:12-h/2,width:width,height:h)
+          let alpha = Double(weight * (0.42 + emphasis * 0.56))
+          context.fill(Path(roundedRect:rect,cornerRadius:min(h/2,width/2)),
+                       with:.color(tint(item.author).opacity(alpha)))
         }
       }.contentShape(Rectangle())
         .onContinuousHover { phase in
-          if case .active(let p) = phase, let i = map.index(at:p.x,width:width) {
+          if case .active(let p) = phase, let i = map.index(at:p.x) {
             if preview != rows[i].id { preview = rows[i].id }
           } else { preview = nil }
         }
         .onTapGesture { p in
-          if let i = map.index(at:p.x,width:width) { preview = nil; read(rows[i]) }
+          if let i = map.index(at:p.x) { preview = nil; read(rows[i]) }
         }
-    }.frame(maxWidth:CGFloat(rows.count)*54).frame(height:24).help("Hover to preview a phrase. Click to read it in context.")
+    }.frame(height:24)
       .accessibilityLabel("Conversation history").accessibilityHint("Open Transcript to read all phrases.")
   }
 }
@@ -162,16 +179,35 @@ private struct SettlingText: View {
   }
 }
 
-// Anchor color at the edges. The center stays quiet as turns change.
+// Weight recent speech, never a preview or a raw microphone level.
+// No timer runs during silence. A change settles over several seconds.
+struct SpeakerWash: Equatable {
+  let weights: [Double]
+  init(_ rows:[Message] = [], names:[String] = []) {
+    var totals = Array(repeating:0.0,count:min(8,names.count))
+    var weight = 1.0
+    for row in rows.suffix(12).reversed() {
+      if let i = names.firstIndex(of:row.author), i < totals.count {
+        totals[i] += weight
+      }
+      weight *= 0.82
+    }
+    let sum = max(1,totals.reduce(0,+))
+    weights = totals.map { $0/sum }
+  }
+}
+
 struct ReadingPaper: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var opaque
+  @Environment(\.accessibilityReduceMotion) private var reduced
   var reading = false
+  var speakers = SpeakerWash()
   private var dark:Bool { scheme == .dark }
 
   private func wash(_ color:Color, _ x:Double, _ y:Double, _ radius:CGFloat) -> some View {
-    RadialGradient(colors:[color,color.opacity(0.5),color.opacity(0)],
+    RadialGradient(colors:[color,color.opacity(0.52),color.opacity(0)],
                    center:UnitPoint(x:x,y:y),startRadius:0,endRadius:radius)
   }
 
@@ -179,14 +215,22 @@ struct ReadingPaper: View {
     GeometryReader { geo in
       let radius = min(geo.size.width,geo.size.height)
       ZStack {
-        dark ? Color(red:0.081,green:0.084,blue:0.117) : Color(red:0.997,green:0.985,blue:0.961)
+        dark ? Color(red:0.075,green:0.079,blue:0.099) : Color(red:0.996,green:0.989,blue:0.973)
         if contrast != .increased && !opaque {
           ZStack {
-            wash(Color(red:0.34,green:0.78,blue:0.78),0.02,1.04,radius*0.55)
-            wash(Color(red:0.51,green:0.42,blue:1),0.60,1.17,radius*0.60)
-            wash(Color(red:1,green:0.49,blue:0.37),1.06,0.97,radius*0.50)
-            wash(Color(red:0.57,green:0.50,blue:0.99),0.93,-0.16,radius*0.50)
-          }.opacity(reading ? 0.14 : dark ? 0.39 : 0.42)
+            wash(Color(red:0.52,green:0.47,blue:0.98),0.48,1.29,radius*0.72).opacity(0.27)
+            wash(Color(red:0.33,green:0.77,blue:0.79),0.03,1.18,radius*0.56).opacity(0.19)
+            wash(Color(red:1,green:0.54,blue:0.43),0.99,1.12,radius*0.5).opacity(0.16)
+            if !reduced {
+              ForEach(speakers.weights.indices,id:\.self) { i in
+                let x = [0.12,0.56,0.89,0.35,0.72,0.24,0.65,0.47][i]
+                wash(StageInk.color(i,dark:dark),x,1.11,radius*0.50)
+                  .opacity(speakers.weights[i] * (dark ? 0.25 : 0.21))
+              }
+            }
+          }
+          .animation(reduced ? nil : .easeInOut(duration:5.5),value:speakers)
+          .opacity(reading ? 0.26 : 1)
         }
       }
     }.allowsHitTesting(false).accessibilityHidden(true)
@@ -268,7 +312,8 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
     let fontSize = max(21, min(compact ? 30 : 49, size.width * 0.059) + zoom * 2)
     let current = (preview ?? visibleID).flatMap { id in rows.lastIndex { $0.id == id } } ?? rows.indices.last
     let baseline = size.height * (compact ? 0.38 : 0.41)
-    let motion = !reduced && contrast != .increased && preview == nil && arriving == rows.last?.id
+    let motion = !reduced && contrast != .increased && preview == nil
+      && (arriving == rows.last?.id || (visibleID == nil && rows.count == 1))
     return ZStack(alignment:.topLeading) {
       if let i = current {
         let item = rows[i]
@@ -296,8 +341,9 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
           .id(item.id).transition(.identity)
           .offset(y:baseline)
       } else {
-        Text("Ready for the first phrase")
-          .font(.system(size:fontSize*0.82,design:.serif)).foregroundStyle(.secondary)
+        Ink(width:82,height:44,speaking:speaking != nil)
+          .opacity(speaking != nil ? 0.78 : 0.32)
+          .animation(reduced ? nil : .easeInOut(duration:0.7),value:speaking)
           .frame(width:size.width,height:size.height,alignment:.center)
       }
     }.frame(width:size.width,height:size.height,alignment:.topLeading)
@@ -352,9 +398,8 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
             .frame(width:column)
           VStack(spacing:1) {
             if people.count > 1 || people.first != "You" { audience(short) }
-            if !rows.isEmpty {
-              ConversationStrip(rows:rows,tint:color,preview:$preview,read:reveal)
-            } else { Color.clear.frame(height:24) }
+            ConversationStrip(rows:rows,tint:color,preview:$preview,read:reveal,progress:CGFloat(rows.count))
+              .animation(reduced ? nil : .easeInOut(duration:1.8),value:rows.count)
           }.frame(width:column).padding(.bottom,short ? 9 : 22)
         }
         HStack(spacing:4) {
@@ -364,12 +409,17 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
         }.padding(6).modifier(CallBar())
           .padding(.bottom,short ? 16 : 30)
       }.frame(maxWidth:.infinity,maxHeight:.infinity)
-        .foregroundStyle(ink).background(ReadingPaper(reading:expanded).ignoresSafeArea())
+        .foregroundStyle(ink).background(ReadingPaper(reading:expanded,speakers:SpeakerWash(rows,names:palette ?? people)).ignoresSafeArea())
     }.onChange(of:expanded) {
       preview = nil
       showLatest()
     }.onChange(of:preview) { showLatest() }
       .task(id:rows.last?.id) {
+        if visibleID == nil, let first = rows.last?.id, rows.count == 1, !expanded, !reduced, contrast != .increased {
+          visibleID = first
+          arriving = first
+          return
+        }
         guard !expanded, preview == nil, !reduced, contrast != .increased,
               let old = visibleID, old != rows.last?.id, rows.contains(where:{ $0.id == old }) else {
           showLatest()

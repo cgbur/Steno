@@ -10,18 +10,16 @@ enum Destination: String, CaseIterable {
 
 enum Action: Hashable {
   case switcher, invite, showLive, hideLive, startMic, pauseMic, resumeMic
-  case directory, settings, find, demo, offline, pair, people, threadLink, solo, stopMic, theme(Appearance)
+  case settings, find, demo, offline, pair, threadLink, solo, stopMic, theme(Appearance)
 
   var label: String {
     switch self {
-    case .directory: "Find People…"
     case .switcher: "Find a transcript"
     case .settings: "Open Settings"
     case .find: "Find in timeline"
     case .demo: "Browse shared examples"
     case .offline: "Try Offline Delivery"
     case .pair: "Open Pairing Demo"
-    case .people: "People in transcript…"
     case .threadLink: "Copy thread link…"
     case .solo: "Open My transcripts"
     case .invite: "Start with People…"
@@ -36,14 +34,12 @@ enum Action: Hashable {
   }
   var icon: String {
     switch self {
-    case .directory: "person.2"
     case .switcher: "arrow.left.arrow.right"
     case .settings: "gearshape"
     case .find: "magnifyingglass"
     case .demo: "person.3"
     case .offline: "tray.and.arrow.down"
     case .pair: "lock.laptopcomputer"
-    case .people: "person.2"
     case .threadLink: "link"
     case .solo: "person"
     case .invite: "person.2"
@@ -65,8 +61,6 @@ enum Action: Hashable {
     case .pauseMic, .stopMic: keywords = "session record microphone dictation"
     case .theme: keywords = "theme color mode"
     case .find: keywords = "search passages"
-    case .directory: keywords = "connection directory readers"
-    case .people: keywords = "participant names label tag"
     case .threadLink: keywords = "agent meeting live mcp share"
     case .offline: keywords = "mailbox demo group reader offline sync"
     case .settings: keywords = "preferences"

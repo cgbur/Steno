@@ -20,10 +20,6 @@ enum Appearance: String, CaseIterable {
 
 struct Preferences: View {
   @ObservedObject var mic: Microphone
-  let demo: Bool
-  let workspace: Bool
-  let connected: Bool
-  let switchLibrary: () -> Void
   @AppStorage("appearance") var appearance = Appearance.auto
   let dismiss: () -> Void
   @ViewState private var copied = false
@@ -36,21 +32,8 @@ struct Preferences: View {
       Label("Settings", systemImage: "gearshape").font(.title2.bold())
       Divider()
       InputPicker(mic: mic)
-      Text("Personal transcripts are encrypted on this Mac. Steno saves no audio.")
+      Text("Encrypted on this Mac · No audio saved")
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      Divider()
-      VStack(alignment: .leading, spacing: 6) {
-        HStack {
-          Label(workspace ? "Workspace" : demo ? "Demo directory" : "Private library", systemImage: demo || workspace ? "person.2" : "lock")
-            .fontWeight(.medium)
-          Spacer()
-          Button(workspace || demo || connected ? "My transcripts" : "Try demo directory", action: switchLibrary)
-        }
-        Text(connected ? "Workspace connected. Private transcripts stay on this Mac." :
-             demo ? "Fictional people and temporary transcripts." :
-             PilotConfig.current != nil ? "Choose Workspace to sign in with Google." : "Personal transcription works without signing in.")
-          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      }
       Divider()
       if FileManager.default.isExecutableFile(atPath: helper) {
         HStack {
@@ -61,7 +44,7 @@ struct Preferences: View {
             copied = NSPasteboard.general.setString(helper, forType: .string)
           }.help(helper)
         }
-        Text("Use this command in a local MCP client. Select Copy thread link while transcribing or from a finished transcript’s menu.")
+        Text("Paste the helper path into your MCP client.")
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         Divider()
       }
@@ -71,7 +54,6 @@ struct Preferences: View {
         }
       }.pickerStyle(.segmented)
       HStack {
-        Text("Auto follows macOS.").foregroundStyle(.secondary)
         Spacer()
         Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
       }
@@ -82,7 +64,7 @@ struct Preferences: View {
 struct Message: Identifiable {
   let entry: Entry
   let author: String
-  enum Fixture { case join, removed, timetable }
+  enum Fixture { case join, removed }
   var fixture: Fixture? = nil
   var displayName: String? = nil
   var sourceID: String? = nil
@@ -94,28 +76,28 @@ struct Message: Identifiable {
 
   static func examples(_ destination: Destination = .night, now: Date = Date()) -> [Message] {
     let start = Calendar.current.startOfDay(for: now).addingTimeInterval(-35)
-    func item(_ second: UInt64, _ name: String, _ speech: Bool, _ text: String, _ fixture: Fixture? = nil) -> Message {
+    func item(_ second: UInt64, _ name: String, _ text: String, _ fixture: Fixture? = nil) -> Message {
       Message(entry: Entry(id: second, ms: second * 1000,
         unixMS: UInt64(start.timeIntervalSince1970 + Double(second)) * 1000,
-        pending: false, text: text, speech: speech), author: name, fixture: fixture)
+        pending: false, text: text, speech: fixture == nil), author: name, fixture: fixture)
     }
     if destination == .solo { return [] }
     if destination == .group {
       return [
-        item(1, "Nora", false, "Which trail should we take on Saturday?"),
-        item(13, "Maya", true, "The lake loop is open again."),
-        item(29, "Leo", false, "I’ll pack a picnic."),
-        item(45, "Nora", true, "Great, let’s start at nine.")
+        item(1, "Nora", "Which trail should we take on Saturday?"),
+        item(13, "Maya", "The lake loop is open again."),
+        item(29, "Leo", "I’ll pack a picnic."),
+        item(45, "Nora", "Great, let’s start at nine.")
       ]
     }
     return [
-      item(2, "Maya", true, "Let’s take the first train and meet by the ticket office."),
-      item(6, "Leo", false, "Here’s the timetable. https://example.com/trains", .timetable),
-      item(18, "You", false, "I’ll bring the tickets."),
-      item(37, "Nora", false, "Joined the transcript", .join),
-      item(41, "Nora", true, "What time should I be there?"),
-      item(47, "Leo", false, "Message redacted", .removed),
-      item(53, "Maya", true, "Seven fifteen. I’ll see you both there!")
+      item(2, "Maya", "Let’s take the first train and meet by the ticket office."),
+      item(6, "Leo", "I just checked the timetable. The first one leaves at seven thirty."),
+      item(18, "You", "I’ll bring the tickets."),
+      item(37, "Nora", "Joined the transcript", .join),
+      item(41, "Nora", "What time should I be there?"),
+      item(47, "Leo", "Message redacted", .removed),
+      item(53, "Maya", "Seven fifteen. I’ll see you both there!")
     ]
   }
 }
@@ -157,8 +139,6 @@ struct MessageRow: View {
         Text("…").foregroundStyle(.secondary)
       } else if notice {
         Text(row.text).italic().foregroundStyle(.secondary)
-      } else if message.fixture == .timetable {
-        Text("Here’s the timetable. [example.com/trains](https://example.com/trains)").font(.body)
       } else {
         Text(verbatim: row.text).font(.system(size: readingSize)).lineSpacing(2)
           .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

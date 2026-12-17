@@ -13,14 +13,7 @@ struct NotesView: View {
   @ViewState private var copyError = false
   @ViewState private var following = true
   @ViewState private var awayFromEnd = false
-  @ViewState private var visible = Set<UInt64>()
-  @ViewState private var seen = Set<UInt64>()
   @ViewState private var selected: UInt64?
-
-  private var liveNotes: [Record] {
-    guard let id = book.active else { return [] }
-    return (book.children[id] ?? []).filter { $0.kind == "note" }
-  }
 
   private func moments(_ id: UInt64) -> [Moment] {
     var messages = (book.children[id] ?? []).map(\.message)
@@ -54,7 +47,9 @@ struct NotesView: View {
           catch { copyError = true }
         }
         Divider()
-        Button("People in Transcript…") { people(item) }
+        if item.people?.isEmpty == false {
+          Button("Edit saved labels…") { people(item) }
+        }
         Button("Rename…") { title = item.text; renaming = item }
         Button("Delete transcript…", role: .destructive) { deleting = item }.disabled(book.active == item.id)
       } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Transcript options")
@@ -63,25 +58,18 @@ struct NotesView: View {
 
   @ViewBuilder func row(_ item: Record) -> some View {
     if item.kind == "session" && item.id != book.active { header(item) }
-    if item.id == book.active && !book.expanded.contains(item.id) {
-      ForEach(liveNotes.reversed().filter { !$0.removed }) { note in
-        WrittenNote(message: note.message, edit: { edit(note.message, item.id) },
-                    remove: { book.redact(note.id, parent: item.id) }).id(note.id)
-      }
-    } else if item.kind == "session" {
+    if item.kind == "session" {
       if book.expanded.contains(item.id) {
         if book.more.contains(item.id) {
           Button("Load earlier entries") { book.reload(item.id, older: true); following = false }
         }
         let blocks = moments(item.id)
         if blocks.isEmpty {
-          Text(activeOnly ? "Ready for the first phrase" : "No speech").foregroundStyle(.secondary)
+          if !activeOnly { Text("No speech").foregroundStyle(.secondary) }
         } else {
           TranscriptPage(blocks: blocks, wide: wide, highlight: selected, solo: true,
             edit: { edit($0, item.id) }, redact: { book.redact($0.id, parent: item.id) },
-            visibility: { id, shown in
-              if shown { seen.insert(id); visible.insert(id) } else { visible.remove(id) }
-            }, selecting: { following = false }).environment(\.liveNames, ["You"])
+            selecting: { following = false }).environment(\.liveNames, ["You"])
         }
       } else if !item.text.isEmpty {
         Text(item.preview ?? "No speech").foregroundStyle(.secondary).lineLimit(2)
@@ -128,7 +116,7 @@ struct NotesView: View {
         if phase == .interacting { following = false }
         if phase == .idle && !awayFromEnd { following = true }
       }
-      .onChange(of: book.active) { _, _ in following = true; visible.removeAll(); seen.removeAll() }
+      .onChange(of: book.active) { _, _ in following = true }
       .onScrollGeometryChange(for: Bool.self) { geometry in
         geometry.contentSize.height - geometry.visibleRect.maxY > 36
       } action: { _, away in
@@ -152,13 +140,7 @@ struct NotesView: View {
       }
       .overlay {
         if book.items.isEmpty {
-          VStack(spacing: 10) {
-            Ink(width: 110, height: 66).padding(.bottom, 8)
-            Text("Your first transcript").font(.system(size: 23, weight: .semibold))
-            Text("Start a private transcript with ⇧⌘R.")
-              .multilineTextAlignment(.center).lineSpacing(3).foregroundStyle(.secondary)
-              .frame(maxWidth: 305).fixedSize(horizontal: false, vertical: true)
-          }
+          Ink(width: 110, height: 66)
         }
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -172,19 +154,6 @@ struct NotesView: View {
             .frame(maxWidth: .infinity).background(.background)
         }
       }
-      .overlay(alignment: .bottomTrailing) {
-        if activeOnly, following, wide, let active = book.active, book.expanded.contains(active), let note = liveNotes.first(where: { !$0.removed }), seen.contains(note.id), !visible.contains(note.id) {
-          Button {
-            following = false; selected = note.id; reader.scrollTo(locate(note.id), anchor: .center)
-          } label: {
-            VStack(alignment: .leading) {
-              HStack { Text("Latest note").bold(); Text(RelativeDateTimeFormatter().localizedString(for: note.date, relativeTo: Date())); Spacer(); Image(systemName: "arrow.up") }
-              Text(verbatim: note.text).lineLimit(3)
-            }.padding(12).frame(width: 270).background(.background, in: RoundedRectangle(cornerRadius: 10))
-              .shadow(radius: 4)
-          }.buttonStyle(.plain).padding(.trailing, 22).padding(.bottom, 8).help("Jump to context")
-        }
-      }
     }
     .alert("Couldn’t read this transcript", isPresented: $copyError) { Button("OK") {} }
     .alert("Rename transcript", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -195,6 +164,6 @@ struct NotesView: View {
     .alert("Delete this item?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
       Button("Delete", role: .destructive) { if let item = deleting { book.remove(item.id) } }
       Button("Cancel", role: .cancel) {}
-    } message: { Text("This removes the item and any notes inside it from this Mac. Standalone notes are kept when you delete a transcript.") }
+    } message: { Text("This permanently removes the selected item from this Mac.") }
   }
 }

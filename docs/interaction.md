@@ -6,7 +6,7 @@ Steno works alongside an existing call. Start a transcript, find a passage, then
 
 ## Connections and people
 
-**Available today.** Private transcription needs no account. People shows local labels. Selecting one opens content search with the matching name. The demo directory is separate. In Shared examples, ⌘K finds a prior thread or prepares a new one with the matching readers. Review the exact names before starting. The exercise uses scripted speech and fictional accounts. It sends no invitations and never starts the microphone.
+**Private library and demo.** Private transcription needs no account. The sidebar shows personal history in My transcripts and fictional participants in Shared examples. In Shared examples, ⌘K finds a prior thread or prepares a new one with the matching readers. Review the exact names before starting. The exercise uses scripted speech and fictional accounts. It sends no invitations and never starts the microphone.
 
 **Connected pilot.** [One deployment serves one workspace](../infra/README.md). Use the sidebar to switch between your private library and the configured workspace. Sign in and verify devices before sharing. The picker searches the authenticated roster locally.
 
@@ -16,7 +16,7 @@ The live card shows presence. **View** opens the conversation with the microphon
 
 ## Personal history
 
-Start appends a transcript after the microphone starts successfully. Mute drains the current phrase and stops Steno’s input. Unmute continues the same entry. Stop closes it. The latest phrase settles into the reading pane. Hover a mark to preview earlier speech. Click to read the passage in context. Existing standalone notes and typed entries remain accessible.
+Start appends a transcript after the microphone starts successfully. Mute drains the current phrase and stops Steno’s input. Unmute continues the same entry. Stop closes it. A small waveform appears until the first phrase arrives. Each new phrase leaves a mark on the history strip. The background gradually takes on the colors of recent speakers. Reduce Motion makes these changes immediate and keeps the background static. Hover a mark to preview earlier speech. Click to read the passage in context. Existing standalone notes and typed entries remain accessible.
 
 Click the time to inspect, correct or redact a phrase. Consecutive phrases share a selectable native text view. Manual scrolling pauses follow. Copy Transcript reads all pages in capture order, including earlier typed notes. Removed entries, unfinished speech and join notices are omitted. The clipboard receives plaintext on request.
 
@@ -34,7 +34,7 @@ Speech reserves its place at onset and receives a single final result or disappe
 
 ## Navigation and search
 
-⌘K searches the current library. Personal names live in a separate table inside the encrypted database and cascade on transcript deletion. The People editor accepts up to 32 names per transcript and 160 UTF-8 bytes per name. Suggestions come exclusively from names already on the Mac. There is no contact discovery or identity match. Labels only organize history.
+⌘K searches the current library. Private labels from older versions remain searchable. Only transcripts that already have labels offer **Edit saved labels**. Suggestions come exclusively from names already on the Mac. There is no contact discovery or identity match. Labels only organize history.
 
 Quick open matches name parts in any order, including initials, accent-insensitive prefixes, scattered letters and small spelling errors. It requires a distinct name component for each term in a people match. Title matches can also combine a topic with a name. The picker reads the name index when opened, then looks up at most 160 name matches and 160 full-text candidates beyond loaded history. ⌘Return on a personal result opens grant review and leaves access unchanged until approval. The With filter in content search narrows records before applying the search result limits. It finds every utterance in labeled conversations regardless of the microphone source.
 

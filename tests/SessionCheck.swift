@@ -77,7 +77,7 @@ enum SessionCheck {
 extension SessionView {
   @MainActor func checkDirectory() async {
     openPeople([.maya])
-    precondition(panel == .directory && selectedReaders.isEmpty && localLabels.isEmpty)
+    precondition(panel == nil && selectedReaders.isEmpty)
     startShared()
     precondition(room == .solo && !mic.active && live[.night] == nil)
     await SessionCheck.render("local-people", compact: true)
@@ -293,6 +293,7 @@ extension SessionView {
       let id = book.active!
       precondition(!book.canMark)
       let start = st_ms()
+      await SessionCheck.render("listening",compact:true)
       mic.update(.speech, start)
       mic.update(.processing, start)
       precondition(book.saveNote("Trail marker"))
@@ -408,10 +409,8 @@ extension SessionView {
       precondition(!book.expanded.contains(id))
       try! book.setPeople(["Maya Chen", "Leo Rivera"], for: id)
       precondition(book.items.first?.people == ["Maya Chen", "Leo Rivera"])
-      perform(.people)
-      precondition(panel == .people && tagging?.id == id)
-      await SessionCheck.render("people-editor", compact: true)
-      panel = nil
+      // Legacy private labels remain searchable but no longer have a capture control.
+      precondition(!actions.contains(where:{ $0.label.contains("People") }))
       precondition(book.active == id && mic.active)
       await SessionCheck.render("notebook")
       precondition(SessionCheck.transcript(in: SessionCheck.window.contentView) == nil)
@@ -478,9 +477,7 @@ extension SessionView {
       let directory = try! PeopleIndex.load()
       precondition(directory.ranked("lr mc") == [id])
       openPeople([])
-      precondition(localLabels.count == 2 && !localLabels.contains("Kit Ellis"))
-      await SessionCheck.render("personal-directory", compact: true)
-      panel = nil
+      precondition(panel == nil)
       let restored = try! HistoryDB.call("marks", id: id).rows!
       precondition(restored.count == 2 && restored.last?.text == "Last sentence.")
       book.reveal(restored.last!)
@@ -556,10 +553,14 @@ extension SessionView {
       select(.library)
       joinDemo(preview:true)
       precondition(practicing && !mic.active && !mic.finishing)
-      precondition(PhraseIndex(count:0).index(at:0,width:200) == nil)
-      let map = PhraseIndex(count:3)
-      precondition(map.index(at:-2,width:300) == 0 && map.index(at:100,width:300) == 1)
-      precondition(map.index(at:300,width:300) == 2 && map.index(at:10,width:0) == nil)
+      precondition(StripLayout(count:0,progress:0,width:240).index(at:120) == nil)
+      let map = StripLayout(count:3,progress:2.5,width:240)
+      precondition(map.fraction(2) == 0.5 && map.index(at:0) == nil)
+      precondition(map.index(at:map.left+1) == 0 && map.index(at:map.left+2.2*map.step) == 2)
+      let fullMap = StripLayout(count:80,progress:80,width:240)
+      precondition(fullMap.index(at:120) == 40 && fullMap.index(at:240) == 79)
+      let weights = SpeakerWash(messages,names:["You","Maya","Leo"]).weights
+      precondition(abs(weights.reduce(0,+)-1) < 0.001 && weights[2] > weights[0])
       await SessionCheck.render("stage-idle")
       advanceExample()
       try? await Task.sleep(nanoseconds:2_100_000_000)

@@ -138,8 +138,6 @@ struct SessionView: View {
   @StateObject private var pairDemo = PairPreviewModel()
   @ViewState private var sharing: Record?
   @ViewState private var selectedReaders = Set<DemoAudience.Reader>()
-  @ViewState private var localLabels: [String] = []
-  @ViewState private var initialPerson: String?
   @ViewState private var tagging: Record?
   @ViewState private var highlight: UInt64?
   @ViewState private var jumpToken = UUID()
@@ -168,10 +166,10 @@ struct SessionView: View {
 
   private var actions: [Action] {
     if workspace { return [.settings,.switcher] + Appearance.allCases.map(Action.theme) }
-    var available: [Action] = [.settings, .find, .directory]
+    var available: [Action] = [.settings, .find]
     available += [.switcher, demo ? .solo : .demo]
     if book.active == nil && !mic.active && !mic.finishing { available += [.pair,.offline] }
-    if !demo && book.active != nil && !ending { available += [.threadLink, .people] }
+    if !demo && book.active != nil && !ending { available.append(.threadLink) }
     if let primaryAction { available.append(primaryAction) }
     if (mic.active || book.active != nil) && !ending { available.append(.stopMic) }
     return available + Appearance.allCases.map(Action.theme)
@@ -196,18 +194,12 @@ struct SessionView: View {
   func perform(_ action: Action) {
     panel = nil
     switch action {
-    case .directory: openPeople([])
     case .switcher: panel = .switcher
     case .settings: panel = .settings
     case .find: panel = .search
     case .demo: select(.library)
     case .offline: if actions.contains(.offline) { panel = .offline }
     case .pair: if actions.contains(.pair) { panel = .pair }
-    case .people:
-      if !demo, let active = book.active, let item = book.items.first(where: { $0.id == active }) {
-        tagging = item
-        panel = .people
-      }
     case .threadLink: if actions.contains(.threadLink) { panel = .threadLink }
     case .solo: select(.solo)
     case .theme(let choice): appearance = choice
@@ -266,8 +258,8 @@ struct SessionView: View {
   }
 
   func openPeople(_ readers: Set<DemoAudience.Reader>) {
-    selectedReaders = demo ? readers : []
-    localLabels = !demo && book.ready ? (try? PeopleIndex.load().names) ?? [] : []
+    guard demo, !workspace else { return }
+    selectedReaders = readers
     panel = .directory
   }
 
@@ -452,14 +444,6 @@ struct SessionView: View {
         }
       }
       Spacer()
-      if !demo, let active = book.active {
-        let names = book.items.first(where: { $0.id == active })?.people ?? []
-        Button { perform(.people) } label: {
-          Label(names.isEmpty ? "Label people" : names.count.formatted(), systemImage: "tag")
-        }.buttonStyle(.plain).foregroundStyle(.secondary)
-          .help(names.isEmpty ? "Label this transcript by name" : names.joined(separator: ", "))
-          .accessibilityLabel("Edit people in this transcript")
-      }
       AccessIndicator(access: access)
       if room == .library && group.isEmpty && person == nil && actions.contains(.pair) {
         Menu("Try sharing") {
@@ -682,7 +666,7 @@ struct SessionView: View {
           Button("Return to shared transcript") { workspace = true; browsingWorkspace = false }.buttonStyle(InkAction()).padding()
         } else { captureControls.disabled(ending || pilot.entering != nil) }
       } else if book.problem.isEmpty {
-        ProgressView("Opening encrypted notes…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        ProgressView().accessibilityLabel("Opening transcripts").frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         VStack(spacing: 14) {
           Image(systemName: "lock.trianglebadge.exclamationmark").font(.largeTitle)
@@ -699,12 +683,7 @@ struct SessionView: View {
         Color.black.opacity(panel == .pair || panel == .offline ? 0.18 : 0).contentShape(Rectangle()).onTapGesture { if panel != .pair { self.panel = nil } }
         Group {
           if panel == .directory {
-            DirectoryPicker(demo: demo, localNames: localLabels,
-                            selection: $selectedReaders, find: { initialPerson = $0; self.panel = .search },
-                            privateItems:book.items.filter { $0.kind == "session" },
-                            label:{ tagging = $0; self.panel = .people }, start: startShared) {
-              self.panel = nil
-            }.id(demo)
+            DirectoryPicker(selection:$selectedReaders,start:startShared) { self.panel = nil }
           } else if panel == .offline {
             OfflinePreview(model: offline, access: access) { self.panel = nil }
           } else if panel == .pair {
@@ -716,15 +695,11 @@ struct SessionView: View {
           } else if panel == .agent, let sharing {
             ThreadLinkConsent(source: .finished(sharing), access: access) { self.panel = nil }
           } else if panel == .settings {
-            Preferences(mic: workspace ? pilot.mic : mic, demo: demo && !workspace, workspace:workspace, connected:pilot.roster != nil, switchLibrary: {
-              if workspace || demo || pilot.roster != nil { self.panel = nil; select(.solo) }
-              else { select(.library); openPeople([]) }
-            }) { self.panel = nil }
+            Preferences(mic: workspace ? pilot.mic : mic) { self.panel = nil }
           } else if panel == .search || panel == .switcher {
             SearchPane(panel: $panel, room: room, select: select,
                        library: conversations.filter { $0.key != .solo }, audiences: audiences,
-                       notes: book, reveal: reveal, link: reviewLink, directory: openPeople,
-                       initialPerson: initialPerson) { hit in
+                       notes: book, reveal: reveal, link: reviewLink, directory: openPeople) { hit in
               select(hit.room)
               if simulations.contains(hit.room) { readingPractice.insert(hit.room) }
               highlight = hit.message.id
@@ -801,7 +776,6 @@ struct SessionView: View {
           panel = nil
           return
         }
-        if newValue != .search { initialPerson = nil }
         if newValue != .agent { sharing = nil }
         if newValue != .people { tagging = nil }
       }
@@ -871,7 +845,6 @@ extension SessionView {
         StageButton(label:"Library",icon:"chevron.left",iconOnly:true) { browsingPrivate = true }
       } trailing: {
         AccessIndicator(access:access)
-        StageButton(label:"Label people",icon:"tag",iconOnly:true) { perform(.people) }
         StageButton(label:"Copy thread link",icon:"link",iconOnly:true) { perform(.threadLink) }
       } controls: {
         SpeechIndicator(active:mic.active,speaking:speaking).frame(width:24,height:28).help(mic.status)
