@@ -35,6 +35,14 @@ STENO_GOOGLE_CLIENT='<desktop-client-id>' ./infra/install.sh
 
 The installer creates the function once. If route deployment fails after creation, review the stack events and deploy only the routes with the foundation's ApiId parameter. For subsequent code-only updates use Lambda update-function-code after testing. Changing the Google audience or runtime role requires a separate reviewed configuration update.
 
+## Upgrade an initialized pilot
+
+After the first installation, rebuild the ZIP as above. Keep a copy of the currently deployed ZIP in `infra/relay/target/.pilot-rollback/<lowercase SHA256 hex>.zip`. The upgrade script archives the candidate there for the next deployment. Use a deployment role scoped to the pilot with Lambda GetFunctionConfiguration, UpdateFunctionCode, InvokeFunction and DynamoDB DescribeTimeToLive. The probe expects an enrolled owner.
+
+Run `python3 -B infra/test_upgrade.py` for isolated checks. With the intended profile, run `python3 infra/upgrade.py` for preflight. It compares the endpoint, OAuth client, table, TTL, runtime and rollback digest. A matching live version also gets a read-only probe. Run `python3 infra/upgrade.py --apply` in a quiet window to replace code using a revision precondition. An unsuccessful workspace probe triggers a rollback with another revision precondition. A transport error during upload or a conflicting deployment needs manual verification. Keep the old package and check the live digest before retrying. Never run the installation script over an existing function.
+
+A passing probe confirms table access and schema compatibility. Use the two-device check below for real sign-in, encrypted writes and reconnect.
+
 ## Local rehearsal
 
 Run ./test-ui.sh on an Apple silicon Mac before connecting a workspace. Two Swift clients send their normal commands over pipes to the Rust workspace model. The test exercises invitation checks, verification, consent, encrypted live delivery and three pages of pending mail after a restart. Only the test target can inject a transport. An in-memory mailbox stands in for DynamoDB. The rehearsal does not exercise Google authentication, WebSocket networking or AWS permissions.
