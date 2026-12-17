@@ -316,7 +316,7 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
         let lines = max(1,min(compact ? 3 : 4,Int(available/(fontSize*1.35))))
         let excerpt = ReadingExcerpt.ending(item.entry.text,width:size.width,size:fontSize,lines:lines)
         VStack(alignment:.leading,spacing:compact ? 8 : 12) {
-          byline(item,earlier:false)
+          if !item.display.isEmpty { byline(item,earlier:false) }
           SettlingText(text:excerpt,size:fontSize,animate:motion,lines:lines)
             .accessibilityLabel(item.entry.text)
         }.frame(width:size.width,height:size.height-baseline,alignment:.topLeading)

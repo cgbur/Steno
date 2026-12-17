@@ -135,7 +135,7 @@ fn read_only_handoff() {
     let r = parse(run("steno_read", json!({"reference":token})));
     assert_eq!(r["phrases"].as_array().unwrap().len(), 1);
     assert_eq!(r["phrases"][0]["text"], "approved sample");
-    assert_eq!(r["phrases"][0]["source"], "local");
+    assert!(r["phrases"][0].get("source").is_none());
     write(json!({"op":"edit","id":first,"text":"corrected words"}));
     let r = parse(run(
         "steno_search",
@@ -261,18 +261,18 @@ fn read_only_handoff() {
     );
     let meeting = write(json!({"op":"session","text":"Testing","unixMS":2000}));
     write(
-        json!({"op":"phrase","id":meeting,"text":"Later","unixMS":2500,"ms":500,"source":"Microphone"}),
+        json!({"op":"phrase","id":meeting,"text":"Later","unixMS":2500,"ms":500,"captured":true}),
     );
     write(
-        json!({"op":"phrase","id":meeting,"text":"Earlier","unixMS":2100,"ms":100,"source":"Meeting audio"}),
+        json!({"op":"phrase","id":meeting,"text":"Earlier","unixMS":2100,"ms":100,"captured":true}),
     );
     write(json!({"op":"stop","id":meeting,"ms":700}));
     assert!(unsafe { st_history_open(path.as_ptr(), key.as_ptr(), false) });
     let link = db(json!({"op":"grant","text":"speech","id":meeting})).unwrap();
     let read = parse(run("steno_read", json!({"reference":link["reference"]})));
-    assert_eq!(read["phrases"][0]["source"], "Meeting audio");
+    assert!(read["phrases"][0].get("source").is_none());
     assert_eq!(read["phrases"][0]["text"], "Earlier");
-    assert_eq!(read["phrases"][1]["source"], "Microphone");
+    assert!(read["phrases"][1].get("source").is_none());
     assert_eq!(read["phrases"][1]["text"], "Later");
     let demo = |op: &str| {
         let cmd = CString::new(op).unwrap();
@@ -300,8 +300,8 @@ fn read_only_handoff() {
     assert_eq!(details["kind"], "offline-demo");
     assert_eq!(details["phraseCount"], 3);
     let delivered = parse(run("steno_read", json!({"reference":link})));
-    assert_eq!(delivered["phrases"][0]["source"], "Maya");
-    assert_eq!(delivered["phrases"][1]["source"], "Leo");
+    assert!(delivered["phrases"][0].get("source").is_none());
+    assert!(delivered["phrases"][1].get("source").is_none());
     assert!(delivered["phrases"][0]["text"]
         .as_str()
         .unwrap()
@@ -326,9 +326,7 @@ fn read_only_handoff() {
     let rows = (0..27)
         .rev()
         .map(|i| {
-            let speaker = if i % 2 == 0 { "First" } else { "Second" };
             json!({
-                "speaker": speaker,
                 "text": format!("Shared {i}"),
                 "ms": i * 100,
                 "unixMS": 1000 + i * 100
@@ -344,9 +342,10 @@ fn read_only_handoff() {
     );
     for bad in [
         json!({"live":true,"rows":[]}),
-        json!({"live":true,"rows":[{"text":"redacted","speaker":"First","ms":0,"unixMS":10,"redacted":true}]}),
-        json!({"live":true,"rows":[{"text":"negative","speaker":"First","ms":-2,"unixMS":10}]}),
-        json!({"live":true,"rows":[{"text":"unknown","ms":0,"unixMS":10}]}),
+        json!({"live":true,"rows":[{"text":"redacted","ms":0,"unixMS":10,"redacted":true}]}),
+        json!({"live":true,"rows":[{"text":"negative","ms":-2,"unixMS":10}]}),
+        json!({"live":true,"rows":[{"text":"unknown","speaker":"Person","ms":0,"unixMS":10}]}),
+        json!({"live":true,"rows":[{"text":"unknown","source":"Microphone","ms":0,"unixMS":10}]}),
     ] {
         assert!(shared(bad).is_none());
     }
@@ -357,12 +356,12 @@ fn read_only_handoff() {
     assert_eq!(info["kind"], "shared");
     assert!(info.get("phrases").is_none());
     let page = parse(run("steno_read", json!({"reference":link})));
-    assert_eq!(page["phrases"][0]["source"], "First");
+    assert!(page["phrases"][0].get("source").is_none());
     assert_eq!(page["phrases"][0]["unixMs"], 1000);
     assert_eq!(page["nextOffset"], 25);
     let last = parse(run("steno_read", json!({"reference":link,"offset":25})));
     assert_eq!(last["phrases"].as_array().unwrap().len(), 2);
-    assert_eq!(last["phrases"][0]["source"], "Second");
+    assert!(last["phrases"][0].get("source").is_none());
     assert_eq!(last["phrases"][0]["text"], "Shared 25");
     assert_eq!(
         parse(run(
@@ -377,10 +376,8 @@ fn read_only_handoff() {
     ));
     assert_eq!(range["phrases"].as_array().unwrap().len(), 1);
     assert_eq!(range["phrases"][0]["text"], "Shared 1");
-    let finished = shared(
-        json!({"live":false,"rows":[{"speaker":"Third","text":"Only this","ms":0,"unixMS":1000}]}),
-    )
-    .unwrap()["reference"]
+    let finished = shared(json!({"live":false,"rows":[{"text":"Only this","ms":0,"unixMS":1000}]}))
+        .unwrap()["reference"]
         .clone();
     assert_eq!(
         run("steno_read", json!({"reference":link}))["result"]["isError"],

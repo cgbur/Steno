@@ -175,20 +175,8 @@ struct Moment: Identifiable {
 // selection copies exactly the text the reader highlighted.
 enum TranscriptCopy {
   static let timestampsKey = "copyTranscript.includeTimestamps"
-  static let sourceKey = "copyTranscript.includeAudioSource"
 
-  private static func source(_ message: Message) -> String {
-    guard message.entry.speech else { return "Note" }
-    if message.author == "Multiple mics" { return "Multiple mics" }
-    if message.author == "Meeting audio" || message.sourceID?.hasSuffix(":Meeting audio") == true {
-      return "Meeting audio"
-    }
-    // Old single-input records have no source. Never emit a sender's
-    // display name or a private device identifier as the audio source.
-    return "Microphone"
-  }
-
-  static func text(_ messages: [Message], timestamps: Bool = false, audioSource: Bool = false) -> String {
+  static func text(_ messages: [Message], timestamps: Bool = false) -> String {
     func earlier(_ lhs: Message, _ rhs: Message) -> Bool {
       (lhs.entry.unixMS, lhs.id) < (rhs.entry.unixMS, rhs.id)
     }
@@ -207,7 +195,6 @@ enum TranscriptCopy {
         } else {
           var prefix = ""
           if timestamps { prefix += "[\(clock(row.entry.ms))] " }
-          if audioSource { prefix += "[\(source(row))] " }
           paragraphs.append(prefix + words)
         }
         previous = row
@@ -218,7 +205,7 @@ enum TranscriptCopy {
 
   static func copy(_ messages: [Message]) {
     let prefs = UserDefaults.standard
-    let value = text(messages,timestamps:prefs.bool(forKey:timestampsKey),audioSource:prefs.bool(forKey:sourceKey))
+    let value = text(messages,timestamps:prefs.bool(forKey:timestampsKey))
     guard !value.isEmpty else { NSSound.beep(); return }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(value, forType: .string)
@@ -236,9 +223,6 @@ enum TranscriptCopy {
     let sample = [other,two,one]
     precondition(text(sample) == "First. Next.\n\nYes.")
     precondition(text(sample,timestamps:true) == "[00:00:01] First. Next.\n\n[00:00:06] Yes.")
-    precondition(text(sample,audioSource:true) == "[Microphone] First. Next.\n\n[Meeting audio] Yes.")
-    precondition(text(sample,timestamps:true,audioSource:true) ==
-      "[00:00:01] [Microphone] First. Next.\n\n[00:00:06] [Meeting audio] Yes.")
     let note = line(2,"Remember this.",speech:false)
     precondition(text([two,note,one]) == "First.\n\nRemember this.\n\nNext.")
     precondition(text([two,one,line(26,"After a pause.")]) == "First. Next.\n\nAfter a pause.")
@@ -275,11 +259,7 @@ struct TranscriptDocument {
   let echoes: Set<UInt64>
 
   init(rows: [Passage], highlight: UInt64?, size: CGFloat, solo: Bool, liveNames: [String] = [], dark:Bool = false) {
-    // Local transcripts hide bylines, but two inputs can still echo each other.
-    let dualInput = solo && rows.contains { row in
-      row.messages.contains { $0.sourceID == "local-meeting:Meeting audio" || $0.sourceID == "shared-phrase:Meeting audio" }
-    }
-    echoes = solo && !dualInput ? [] : PossibleEcho.flags(rows.flatMap(\.messages))
+    echoes = solo ? [] : PossibleEcho.flags(rows.flatMap(\.messages))
     let style = NSMutableParagraphStyle()
     style.lineSpacing = size * 0.26
     let labelFont = NSFont.systemFont(ofSize:14,weight:.semibold)
@@ -478,15 +458,9 @@ struct TranscriptPage: View {
     let echo = row.messages.contains { echoes.contains($0.id) }
     let editable = row.messages.contains(where: \.canRedact)
     let accented = emphasizeEdits && editable
-    let sources = row.messages.reduce(into: [String]()) { names, phrase in
-      if solo, phrase.sourceID?.hasPrefix("local-meeting:") == true, !names.contains(phrase.display) {
-        names.append(phrase.display)
-      }
-    }
-    let sourceHint = sources.isEmpty ? "" : sources.joined(separator:", ") + " · "
     return Menu {
       ForEach(row.messages.filter { !$0.entry.pending }) { phrase in
-        Section((solo && phrase.sourceID?.hasPrefix("local-meeting:") != true ? "" : phrase.display + " · ") + phrase.date.formatted(date: .abbreviated, time: .standard)) {
+        Section((solo ? "" : phrase.display + " · ") + phrase.date.formatted(date: .abbreviated, time: .standard)) {
           if echoes.contains(phrase.id) { Text("Possible echo from another microphone") }
           Text(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
           if allowEdits && phrase.canRedact {
@@ -504,7 +478,7 @@ struct TranscriptPage: View {
     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .tint(solo && !accented ? .secondary : StageInk.accent)
       .disabled(row.messages.allSatisfy { $0.entry.pending } || (emphasizeEdits && !editable))
-      .help(echo ? "Possible echo from another microphone. Both versions are kept." : emphasizeEdits ? (editable ? "Edit or redact this phrase" : "Only the speaker can make changes") : sourceHint + "Phrase times, edits and redaction")
+      .help(echo ? "Possible echo from another microphone. Both versions are kept." : emphasizeEdits ? (editable ? "Edit or redact this phrase" : "Only the speaker can make changes") : "Phrase times, edits and redaction")
   }
 
   var body: some View {

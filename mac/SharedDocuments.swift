@@ -22,7 +22,7 @@ struct DocumentPhrase: Codable {
 
 private struct DocumentBody: Codable {
   let nonce, text: String
-  let source, title: String?
+  let title: String?
 }
 
 private func documentID(_ s: String) -> Bool {
@@ -70,7 +70,7 @@ extension PilotVault {
     } else {
       guard base < UInt64.max, redact || edit != nil,
             let saved = store.lines[line.id], saved.revision == base, let recorded = saved.order,
-            saved.readers == line.readers, saved.source == line.source, saved.title == line.title,
+            saved.readers == line.readers, saved.title == line.title,
             saved.room == line.room, saved.sender == line.sender else { throw PilotError.invalid }
       order = recorded
     }
@@ -81,8 +81,8 @@ extension PilotVault {
     var boxes = [String:String]()
     let text = edit ?? line.text
     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PilotError.invalid }
-    let body = redact ? DocumentBody(nonce:line.nonce,text:"",source:nil,title:nil)
-                      : DocumentBody(nonce:line.nonce,text:text,source:line.source,title:line.title)
+    let body = redact ? DocumentBody(nonce:line.nonce,text:"",title:nil)
+                      : DocumentBody(nonce:line.nonce,text:text,title:line.title)
     let plain = try JSONEncoder().encode(body)
     for id in line.readers {
       let context = phrase.context(for: id)
@@ -125,16 +125,16 @@ extension PilotVault {
     let body = try JSONDecoder().decode(DocumentBody.self, from: plain)
     let line = PilotLine(nonce: body.nonce, room: phrase.room, sender: phrase.recorder, text: body.text,
       date: Date(timeIntervalSince1970: Double(phrase.order) / 1000), readers: phrase.readers,
-      source: body.source, title: body.title, revision: phrase.revision,
+      title: body.title, revision: phrase.revision,
       order: phrase.order, editor: phrase.editor, expires: phrase.expires)
     guard documentID(body.nonce), line.id == phrase.id else { throw PilotError.invalid }
     if deleted {
-      guard phrase.revision > 1, body.text.isEmpty, body.title == nil, body.source == nil else { throw PilotError.invalid }
+      guard phrase.revision > 1, body.text.isEmpty, body.title == nil else { throw PilotError.invalid }
       try persistDocument(phrase, line:nil)
       return true
     }
     guard !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-          previous == nil || (line.source == previous?.source && line.title == previous?.title)
+          previous == nil || line.title == previous?.title
     else { throw PilotError.invalid }
     try persistDocument(phrase, line: line)
     return true

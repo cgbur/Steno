@@ -38,7 +38,6 @@ struct Record: Decodable, Identifiable {
   let id: UInt64
   let parent: UInt64?
   let kind, text: String
-  let source: String?
   let unixMS, ms: UInt64
   let removed: Bool
   let preview: String?
@@ -50,8 +49,7 @@ struct Record: Decodable, Identifiable {
   var message: Message {
     Message(entry: Entry(id: id, ms: ms, unixMS: unixMS, pending: false,
       text: removed ? "Message redacted" : text, speech: kind == "phrase"),
-      author: source ?? "You", fixture: removed ? .removed : nil,
-      displayName: source, sourceID: source.map { "local-meeting:" + $0 })
+      author: "", fixture: removed ? .removed : nil, sourceID: "recorded")
   }
 }
 
@@ -88,10 +86,10 @@ enum HistoryDB {
 
   static func call(_ op: String, id: UInt64 = 0, text: String = "", ms: UInt64 = 0,
                    wall: UInt64? = nil, before: UInt64? = nil, names: [String]? = nil,
-                   threads: [UInt64]? = nil, withPerson: String? = nil, source: String? = nil) throws -> HistoryReply {
+                   threads: [UInt64]? = nil, withPerson: String? = nil, captured: Bool = false) throws -> HistoryReply {
     var request: [String: Any] = ["op": op, "id": id, "text": text, "ms": ms,
       "unixMS": wall ?? UInt64(Date().timeIntervalSince1970 * 1000)]
-    if let source { request["source"] = source }
+    if captured { request["captured"] = true }
     if let before { request["before"] = before }
     if let names { request["names"] = names }
     if let threads { request["threads"] = threads }
@@ -269,9 +267,9 @@ final class Notebook: ObservableObject {
 
   @discardableResult
   private func write(_ op: String, id: UInt64 = 0, text: String = "", ms: UInt64 = 0,
-                     wall: UInt64? = nil, source: String? = nil) -> UInt64? {
+                     wall: UInt64? = nil, captured: Bool = false) -> UInt64? {
     guard ready else { return nil }
-    do { return try HistoryDB.call(op, id: id, text: text, ms: ms, wall: wall, source: source).id }
+    do { return try HistoryDB.call(op, id: id, text: text, ms: ms, wall: wall, captured: captured).id }
     catch { fail(); return nil }
   }
 
@@ -363,7 +361,7 @@ final class Notebook: ObservableObject {
       let offset = onset - min(start, onset)
       return Message(entry: Entry(id: UInt64.max - id,
         ms: accumulated + offset, unixMS: captureWall + offset,
-        pending: true, text: "", speech: true), author: "Microphone", sourceID: "local-meeting:Microphone")
+        pending: true, text: "", speech: true), author: "", sourceID: "recorded")
     }
   }
 
@@ -380,12 +378,12 @@ final class Notebook: ObservableObject {
     let offset = onset - min(onset, origin)
     let ms = accumulated + offset
     let wall = captureWall + offset
-    guard let id = write("phrase", id: parent, text: body, ms: ms, wall: wall, source: source) else { return nil }
+    guard let id = write("phrase", id: parent, text: body, ms: ms, wall: wall, captured: true) else { return nil }
     if source == "Microphone" && waitingMarks.remove(onset) != nil {
       guard write("mark",id:id) != nil else { return nil }
       loadMarks(parent)
     }
-    let record = Record(id: id, parent: parent, kind: "phrase", text: body, source: source,
+    let record = Record(id: id, parent: parent, kind: "phrase", text: body,
       unixMS: wall, ms: ms, removed: false, preview: nil, people: nil, markCount: nil, bookmarked: nil)
     let index = children[parent]?.firstIndex { ($0.ms, $0.unixMS, $0.id) < (ms, wall, id) }
     let position = index ?? children[parent]?.count ?? 0
@@ -602,11 +600,9 @@ final class Notebook: ObservableObject {
     book.reload(refreshAll: true)
     precondition(book.items.first?.title == "Two sources" && book.items.first?.preview == "Earlier")
     let spoken = try HistoryDB.transcript(meeting)
-    precondition(spoken.map(\.author) == ["Meeting audio", "Microphone"])
-    precondition(spoken.map(\.display) == spoken.map(\.author))
+    precondition(spoken.allSatisfy { $0.author.isEmpty && $0.canRedact })
     precondition(spoken.map(\.entry.text) == ["Earlier", "Later"])
-    precondition(spoken.first?.sourceID == "local-meeting:Meeting audio")
-    print("Meeting title, source labels and decoder order survived encrypted reopen")
+    print("Meeting title and decoder order survived encrypted reopen without attribution")
 
     book.begin(title:"Speaker test")
     let dual = book.active!

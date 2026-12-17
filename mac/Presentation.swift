@@ -22,7 +22,6 @@ struct Preferences: View {
   @ObservedObject var mic: Microphone
   @AppStorage("appearance") var appearance = Appearance.auto
   @AppStorage(TranscriptCopy.timestampsKey) private var timestamps = false
-  @AppStorage(TranscriptCopy.sourceKey) private var audioSource = false
   var manageHistory: (() -> Void)? = nil
   let dismiss: () -> Void
   @ViewState private var copied = false
@@ -50,12 +49,9 @@ struct Preferences: View {
       Divider()
       VStack(alignment:.leading,spacing:9) {
         Text("Copy transcript").font(.headline)
-        HStack(spacing:24) {
-          Toggle("Include timestamps",isOn:$timestamps)
-            .help("Add the elapsed time at the start of each paragraph.")
-          Toggle("Include audio source",isOn:$audioSource)
-            .help("Label microphone and meeting audio in the copied text.")
-        }.toggleStyle(.checkbox)
+        Toggle("Include timestamps",isOn:$timestamps)
+          .toggleStyle(.checkbox)
+          .help("Add the elapsed time at the start of each paragraph.")
       }
       if let manageHistory {
         Divider()
@@ -96,7 +92,7 @@ struct Message: Identifiable {
   var sourceID: String? = nil
   var id: UInt64 { entry.id }
   var canRedact: Bool {
-    (author == "You" || sourceID?.hasPrefix("local-meeting:") == true || sourceID?.hasPrefix("shared-phrase:") == true) && !entry.pending && fixture != .join && fixture != .removed
+    (author == "You" || sourceID == "recorded" || sourceID == "shared-phrase") && !entry.pending && fixture != .join && fixture != .removed
   }
   var date: Date { Date(timeIntervalSince1970: Double(entry.unixMS) / 1000) }
 

@@ -164,7 +164,7 @@ struct SharedSnapshot {
     let speech = SharedSpeech(lines:Array(vault.store.lines.values),room:room,roster:roster)
     guard !speech.rows.isEmpty else { throw HistoryError.unavailable }
     let rows: [[String:Any]] = speech.rows.map { line in
-      ["text":line.entry.text, "speaker":line.display, "unixMS":line.entry.unixMS, "ms":line.entry.ms]
+      ["text":line.entry.text, "unixMS":line.entry.unixMS, "ms":line.entry.ms]
     }
     return try JSONSerialization.data(withJSONObject:["live":live,"rows":rows])
   }
@@ -220,7 +220,7 @@ struct ThreadLinkConsent: View {
   private var scope: String {
     switch source {
     case .personal: "Finalized speech so far"
-    case .shared: "Saved speech from all speakers on this Mac"
+    case .shared: "Saved transcript on this Mac"
     case .offline: "Nora’s received sample transcript"
     case .finished: "All speech in this thread"
     }

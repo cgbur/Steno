@@ -267,7 +267,7 @@ struct SessionView: View {
     mic.finalized = { [weak book,weak pilot] text,onset in
       guard let book, let id = book.active else { return }
       if let row = book.meetingPhrase(text,onset,source:"Microphone"), book.ready {
-        pilot?.publishLocal(id,text:text,onset:onset,source:"Microphone",recordID:row)
+        pilot?.publishLocal(id,text:text,onset:onset,recordID:row)
       }
     }
     mic.start()
@@ -287,7 +287,7 @@ struct SessionView: View {
     localTrack.start(source) { [weak book,weak pilot] text,onset in
       guard let book, book.active == id else { return }
       if let row = book.meetingPhrase(text,onset,source:"Meeting audio"), book.ready {
-        pilot?.publishLocal(id,text:text,onset:onset,source:"Meeting audio",recordID:row)
+        pilot?.publishLocal(id,text:text,onset:onset,recordID:row)
       }
     }
   }
@@ -1329,13 +1329,12 @@ extension SessionView {
     let expanded = book.expanded.contains(id)
     let speaking = mic.active && mic.status == Activity.speech.rawValue
     let status = !mic.problem.isEmpty ? mic.problem : mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Paused"
-    let meeting = localTrack.source != nil || records.contains(where:{ $0.source == "Meeting audio" })
     let title = book.items.first(where:{ $0.id == id })?.text ?? ""
     let state = localTrack.description.map { $0 + " · " + (mic.problem.isEmpty ? (mic.active ? "Mic on" : "Mic muted") : mic.problem) } ?? status
     let editor = StenoHeadline(pilot:pilot,book:book,id:id,initial:initialTags,draft:$liveTitle)
     return LiveStage(title:title,headline:AnyView(editor.disabled(ending).id(id)),status:ending ? "Finishing…" : state,
-      people:meeting ? ["Microphone","Meeting audio"] : ["Microphone"],rows:rows,
-      speaking:speaking ? "Microphone" : nil,zoom:CGFloat(zoom),expanded:expanded,toggle:{
+      people:[],rows:rows,
+      speaking:speaking ? "" : nil,zoom:CGFloat(zoom),expanded:expanded,toggle:{
         if let item = book.items.first(where:{ $0.id == id }) { book.toggle(item) }
       },reveal:{ phrase in
         if let record = records.first(where: { $0.id == phrase.id }) { book.reveal(record) }

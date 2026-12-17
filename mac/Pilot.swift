@@ -175,7 +175,7 @@ import SwiftUI
     pendingHistory = history.filter { $0.parent == local && $0.kind == "phrase" && !$0.removed }
       .sorted { ($0.unixMS,$0.id) < ($1.unixMS,$1.id) }.map { record in
         (PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:record.text,date:record.date,
-                   readers:room.readers,source:record.source,title:heading),record.id)
+                   readers:room.readers,title:heading),record.id)
       }
     entering = room
     wantsMic = false
@@ -208,7 +208,7 @@ import SwiftUI
     if closingHost { leave(actual) }
   }
 
-  func publishLocal(_ id:UInt64, text:String, onset:UInt64, source:String, recordID:UInt64? = nil) {
+  func publishLocal(_ id:UInt64, text:String, onset:UInt64, recordID:UInt64? = nil) {
     guard !leaving, !closingHost, !text.isEmpty else { return }
     guard let roster, roster.documents == 1 else { return }
     let room: PilotRoom
@@ -224,7 +224,7 @@ import SwiftUI
     let now = st_ms()
     let date = Date().addingTimeInterval(-Double(now - min(now,onset))/1000)
     let line = PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:text,date:date,
-                         readers:room.readers,source:source,title:title)
+                         readers:room.readers,title:title)
     if pendingHost != nil { pendingHistory.append((line,recordID)) }
     else { enqueue(line,recordID:recordID) }
   }
@@ -622,17 +622,17 @@ import SwiftUI
     approvedRoom = room
     mic.finalized = { [weak self] text, onset in
       guard self?.approvedRoom?.id == room.id else { return }
-      self?.publish(text,onset:onset,source:nil)
+      self?.publish(text,onset:onset)
     }
     mic.refreshInputs()
     mic.start()
   }
-  private func publish(_ text:String,onset:UInt64,source:String?) {
+  private func publish(_ text:String,onset:UInt64) {
     guard let room = approvedRoom, let roster else { return }
     let now = st_ms()
     let spokenAt = Date().addingTimeInterval(-Double(now - min(now,onset))/1000)
     let line = PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:text,date:spokenAt,
-                         readers:room.readers,source:source,title:hostedTitle)
+                         readers:room.readers,title:hostedTitle)
     do {
       guard let boxes = try vault?.send(line,to:roster) else {throw PilotError.invalid}
       awaiting.insert(line.id)

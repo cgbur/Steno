@@ -26,7 +26,7 @@ enum DocumentCheck {
     try a.identify(recording)
     try b.identify(viewer)
     let original = PilotLine(nonce:freshCode(),room:room.id,sender:recorder.id,text:"Original fixture phrase",
-      date:Date(timeIntervalSince1970:1000),readers:ids,source:"Meeting audio",title:"Fixture")
+      date:Date(timeIntervalSince1970:1000),readers:ids,title:"Fixture")
     precondition((try? a.documentCommand(original,roster:recording)) == nil)
     try a.trust(reader)
     precondition((try? a.documentCommand(original,roster:writer)) == nil)
@@ -72,7 +72,7 @@ enum DocumentCheck {
     try b.apply(second,roster:viewer,now:4000)
     let latest = a.store.lines[original.id]!
     precondition(latest.text == "New words" && latest.sender == recorder.id && latest.editor == reader.id)
-    precondition(latest.source == original.source && latest.title == original.title)
+    precondition(latest.title == original.title)
     precondition((try? b.documentCommand(saved,roster:viewer,edit:"Stale")) == nil)
     precondition((try? b.apply(first,roster:viewer,now:4000)) == false)
     var catchup = try PilotVault(api:"test",file:offline,key:key)

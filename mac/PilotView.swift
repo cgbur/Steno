@@ -418,21 +418,15 @@ struct SharedSpeech {
       .sorted { ($0.date,$0.id) < ($1.date,$1.id) }
     let start = source.first?.date ?? .distantPast
     var raw: [Message] = [], result: [Message] = []
-    var recent: [(time:Date, words:[Substring], senders:Set<String>, index:Int)] = []
+    var recent: [(time:Date, words:[Substring], senders:Set<String>)] = []
     for line in source {
       let wall = line.date.timeIntervalSince1970 * 1000
       let offset = line.date.timeIntervalSince(start) * 1000
       guard let id = UInt64(line.id.prefix(16),radix:16), wall >= 0, wall < Double(Int64.max),
             offset >= 0, offset < Double(Int64.max), line.readers.contains(line.sender) else { continue }
-      let name = roster.displayName(line.sender) ?? "Former member"
       let entry = Entry(id:id,ms:UInt64(offset),unixMS:UInt64(wall),pending:false,text:line.text,speech:true)
-      let channel = line.source == "Meeting audio" ? "Meeting audio" : "Microphone"
-      let input = line.sender + ":" + channel
-      let message = line.revision != nil
-        ? Message(entry:entry,author:channel,displayName:channel,sourceID:"shared-phrase:" + channel)
-        : line.source == nil
-        ? Message(entry:entry,author:name,displayName:name + " · mic",sourceID:line.sender)
-        : Message(entry:entry,author:channel,displayName:channel,sourceID:input)
+      let input = line.sender
+      let message = Message(entry:entry,author:"",sourceID:line.revision == nil ? nil : "shared-phrase")
       raw.append(message)
       // Keep internal punctuation (e.g. decimals, minus signs, contractions).
       let words = line.text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
@@ -441,12 +435,10 @@ struct SharedSpeech {
       if line.revision == nil, words.count >= 5, let match = recent.lastIndex(where: { $0.words == words }),
          !recent[match].senders.contains(input) {
         recent[match].senders.insert(input)
-        let index = recent[match].index
-        result[index] = Message(entry:result[index].entry,author:"Multiple mics",displayName:"Multiple mics")
       } else {
         if words.count >= 5 {
           if recent.count >= 12 { recent.removeFirst() }
-          recent.append((line.date,words,[input],result.count))
+          recent.append((line.date,words,[input]))
         }
         result.append(message)
       }
@@ -467,9 +459,9 @@ private struct MicVersions: View {
   @Binding var original: Bool
   var body: some View {
     if speech.originals.count != speech.rows.count {
-      Button(original ? "Group duplicate speech" : "Show separate mic captures") { original.toggle() }
+      Button(original ? "Group duplicate speech" : "Show duplicate phrases") { original.toggle() }
         .buttonStyle(.plain).foregroundStyle(.secondary).font(.callout).padding(.vertical,10)
-        .help("Matching phrases heard on multiple microphones appear once. Both originals are kept.")
+        .help("Matching phrases appear once. Both originals are kept.")
     }
   }
 }
@@ -497,15 +489,12 @@ private struct PilotText: View {
   var body: some View {
     let speech = pilot.speech(in:room, roster:roster)
     let rows = original ? speech.originals : speech.rows
-    let editable = roster.documents == 1 && rows.contains { $0.sourceID?.hasPrefix("shared-phrase:") == true }
+    let editable = roster.documents == 1 && rows.contains { $0.sourceID == "shared-phrase" }
     VStack(alignment:.leading,spacing:8) {
       if !rows.isEmpty {
         MicVersions(speech:speech,original:$original)
-        TranscriptPage(blocks:Moment.group(rows),wide:false,highlight:highlight,solo:editable,allowEdits:editable,
+        TranscriptPage(blocks:Moment.group(rows),wide:false,highlight:highlight,solo:true,allowEdits:editable,
                        edit:{ editing = phrase($0) },redact:{ deleting = phrase($0) })
-          .environment(\.liveNames,rows.reduce(into:[String]()){ names,line in
-            if !names.contains(line.author) { names.append(line.author) }
-          })
           .environment(\.readingSize,19)
           .padding(.trailing,14)
       } else {

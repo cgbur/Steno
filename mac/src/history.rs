@@ -97,6 +97,12 @@ fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS phrase_sources(
           phrase INTEGER PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
           source TEXT NOT NULL CHECK(source IN ('Microphone','Meeting audio')));
+         CREATE TABLE IF NOT EXISTS captured_phrases(
+          phrase INTEGER PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE);
+         -- Older releases used the presence of a source as the sync eligibility bit.
+         -- Retain those IDs without reading labels or changing existing transcripts.
+         CREATE TEMP VIEW syncable AS SELECT phrase FROM captured_phrases
+             UNION ALL SELECT phrase FROM phrase_sources;
          CREATE TABLE IF NOT EXISTS marks(
           phrase INTEGER PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE);
          CREATE TRIGGER IF NOT EXISTS clear_mark AFTER UPDATE OF removed ON records
@@ -106,13 +112,10 @@ fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
 }
 
 fn record(row: &rusqlite::Row<'_>) -> Result<Value> {
-    let mut value = json!({"id":row.get::<_,i64>(0)?, "parent":row.get::<_,Option<i64>>(1)?,
+    let value = json!({"id":row.get::<_,i64>(0)?, "parent":row.get::<_,Option<i64>>(1)?,
         "kind":row.get::<_,String>(2)?, "text":row.get::<_,String>(3)?,
         "unixMS":row.get::<_,i64>(4)?, "ms":row.get::<_,i64>(5)?,
         "removed":row.get::<_,bool>(6)?, "preview":row.get::<_,Option<String>>(7)?});
-    if let Some(source) = row.get::<_, Option<String>>("source")? {
-        value["source"] = json!(source);
-    }
     Ok(value)
 }
 
@@ -123,19 +126,13 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
     let body = q["text"].as_str().unwrap_or("").trim();
     let wall = q["unixMS"].as_i64().unwrap_or_default();
     let elapsed = q["ms"].as_i64().unwrap_or_default();
-    let source = match q.get("source") {
-        None => None,
-        Some(value) if op == "phrase" && elapsed >= 0 => Some(
-            value
-                .as_str()
-                .filter(|s| matches!(*s, "Microphone" | "Meeting audio"))
-                .ok_or_else(invalid)?,
-        ),
-        _ => return Err(invalid()),
-    };
+    let captured = q.get("captured").and_then(Value::as_bool).unwrap_or(false);
+    if q.get("source").is_some() || (captured && (op != "phrase" || elapsed < 0)) {
+        return Err(invalid());
+    }
     if op == "matchesPhrase" && id > 0 {
         let matches = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM records JOIN phrase_sources ON id=phrase
+            "SELECT EXISTS(SELECT 1 FROM records JOIN syncable ON id=phrase
              WHERE id=? AND body=? AND kind='phrase' AND typed=0 AND removed=0)",
             params![id, body],
             |row| row.get::<_, bool>(0),
@@ -152,7 +149,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         let mut statement = db.prepare(
             "UPDATE records SET body=?1, removed=?2
              WHERE id=?3 AND kind='phrase' AND typed=0 AND removed=0 AND body<>?1
-               AND id IN (SELECT phrase FROM phrase_sources WHERE phrase=?3)
+               AND id IN (SELECT phrase FROM syncable WHERE phrase=?3)
              RETURNING parent",
         )?;
         let result = statement
@@ -237,8 +234,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
     }
     if op == "marks" && id > 0 {
         let mut stmt = db.prepare(
-            "SELECT id,parent,kind,body,wall,elapsed,removed,NULL,
-              (SELECT source FROM phrase_sources WHERE phrase=records.id) AS source FROM records
+            "SELECT id,parent,kind,body,wall,elapsed,removed,NULL FROM records
              JOIN marks ON marks.phrase=records.id
              WHERE parent=? AND removed=0 AND typed=0 ORDER BY elapsed,wall,id",
         )?;
@@ -270,7 +266,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
             (SELECT COUNT(*) FROM marks JOIN records p ON p.id=marks.phrase WHERE p.parent=r.id)
           END, CASE WHEN kind='session' THEN
             (SELECT json_group_array(name) FROM (SELECT name FROM people WHERE thread=r.id ORDER BY rowid))
-          END, (SELECT source FROM phrase_sources WHERE phrase=r.id) AS source
+          END
           FROM records r {window}"))?;
         let rows = stmt
             .query_map(params![id, at, timestamp, before], |row| {
@@ -317,7 +313,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
                 ) SELECT id,parent,kind,body,wall,elapsed,removed,
                     (SELECT substr(body,1,160) FROM records p
                      WHERE p.parent=s.id AND p.removed=0 ORDER BY p.typed,p.elapsed,p.wall,p.id LIMIT 1),
-                    (SELECT count(*) FROM marks JOIN records p ON p.id=marks.phrase WHERE p.parent=s.id),NULL AS source
+                    (SELECT count(*) FROM marks JOIN records p ON p.id=marks.phrase WHERE p.parent=s.id)
                   FROM records s WHERE id IN (SELECT root FROM matches UNION SELECT value FROM json_each(?))
                   AND kind='session' AND closed=1 ORDER BY id DESC")?;
             let rows = stmt
@@ -350,8 +346,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
             SELECT phrase FROM marks WHERE ?2=1 AND ((?3 IS NULL AND ?4=0) OR phrase IN scoped) ORDER BY phrase DESC LIMIT 240
           ) SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,
                 (SELECT nullif(substr(s.body,1,120),'') FROM records s WHERE s.id=r.parent),
-                id IN (SELECT phrase FROM marks),
-                (SELECT source FROM phrase_sources WHERE phrase=r.id) AS source
+                id IN (SELECT phrase FROM marks)
             FROM records r
             WHERE removed=0 AND id IN (SELECT rowid FROM exact UNION SELECT id FROM recent UNION SELECT phrase FROM marked)
             ORDER BY id DESC",
@@ -389,11 +384,8 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         return Err(invalid());
     }
     let new_id = tx.last_insert_rowid();
-    if let Some(source) = source {
-        tx.execute(
-            "INSERT INTO phrase_sources(phrase,source) VALUES(?,?)",
-            (new_id, source),
-        )?;
+    if captured {
+        tx.execute("INSERT INTO captured_phrases(phrase) VALUES(?)", [new_id])?;
     }
     tx.commit()?;
     if matches!(op, "stop" | "delete") {
@@ -450,7 +442,7 @@ mod tests {
         run(&mut db, &json!({"op":"session","unixMS":1}))?;
         run(
             &mut db,
-            &json!({"op":"phrase","unixMS":2,"id":1,"source":"Microphone","text":"before"}),
+            &json!({"op":"phrase","unixMS":2,"id":1,"captured":true,"text":"before"}),
         )?;
         run(
             &mut db,
@@ -695,22 +687,27 @@ mod tests {
         )?;
         assert!(run(
             &mut db,
-            &json!({"op":"phrase","unixMS":2,"id":1,"text":"No","source":"Unknown"})
+            &json!({"op":"phrase","unixMS":2,"id":1,"text":"No","source":"Microphone"})
         )
         .is_err());
         // Delivery order differs from speech order and several onsets tie at the page boundary.
         for i in 0..60 {
             let ms = (i * 19 % 60) / 5;
-            let source = if i % 2 == 0 {
-                "Microphone"
-            } else {
-                "Meeting audio"
-            };
             run(
                 &mut db,
-                &json!({"op":"phrase","id":1,"text":format!("Word {i}"),"unixMS":ms+1,"ms":ms,"source":source}),
+                &json!({"op":"phrase","id":1,"text":format!("Word {i}"),"unixMS":ms+1,"ms":ms,"captured":true}),
             )?;
         }
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM phrase_sources", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        // Emulate one row written by a pre-upgrade build.
+        db.execute_batch(
+            "DELETE FROM captured_phrases WHERE phrase=3;
+            INSERT INTO phrase_sources VALUES(3,'Meeting audio');",
+        )?;
         run(&mut db, &json!({"op":"stop","id":1}))?;
         drop(db);
         let mut db = open(&path, &[21; 32], false)?;
@@ -726,26 +723,25 @@ mod tests {
                 let id = row["id"].as_i64().unwrap();
                 let key = (row["ms"].as_i64().unwrap(), id);
                 assert!(key < prior);
-                assert_eq!(
-                    row["source"],
-                    if id % 2 == 0 {
-                        "Microphone"
-                    } else {
-                        "Meeting audio"
-                    }
-                );
+                assert!(row.get("source").is_none());
                 count += 1;
                 prior = key;
             }
         }
         assert_eq!(count, 60);
-        run(&mut db, &json!({"op":"edit","id":3,"text":"Revised"}))?;
+        assert_eq!(
+            run(
+                &mut db,
+                &json!({"op":"syncCorrection","id":3,"text":"Revised"})
+            )?["id"],
+            1
+        );
         let hits = run(&mut db, &json!({"op":"search","text":"Revised"}))?;
         assert!(hits["rows"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["text"] == "Revised" && r["source"] == "Meeting audio"));
+            .any(|r| r["text"] == "Revised" && r.get("source").is_none()));
         run(&mut db, &json!({"op":"delete","id":1}))?;
         assert_eq!(
             db.query_row("SELECT count(*) FROM phrase_sources", [], |r| r

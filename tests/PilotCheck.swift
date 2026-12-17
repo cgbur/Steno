@@ -55,7 +55,7 @@ import CryptoKit
     let original = capture(0,0,phrase)
     let duplicate = capture(1,0.65,"Can we meet by the lake.")
     let pair = SharedSpeech(lines:[duplicate,original],room:room.id,roster:roster)
-    precondition(pair.rows.count == 1 && pair.rows.first?.display == "Multiple mics")
+    precondition(pair.rows.count == 1 && pair.rows.first?.display == "" && pair.originals.allSatisfy { $0.display.isEmpty })
     precondition(pair.originals.count == 2 && !TranscriptCopy.text(pair.rows).contains(people[1].name))
     for other in [capture(0,0.6,phrase),capture(1,4,phrase),capture(1,1,"Can we meet by the gate?")] {
       precondition(SharedSpeech(lines:[original,other],room:room.id,roster:roster).rows.count == 2)
@@ -120,7 +120,7 @@ import CryptoKit
     precondition(sender.roster?.documents == 1 && reader.roster?.retentionDays == 30)
     let now = UInt64(Date().timeIntervalSince1970 * 1000)
     func record(_ n:UInt64, parent:UInt64 = 8, removed:Bool = false, kind:String = "phrase") -> Record {
-      Record(id:n,parent:parent,kind:kind,text:"Private phrase \(n)",source:"Meeting audio",
+      Record(id:n,parent:parent,kind:kind,text:"Private phrase \(n)",
         unixMS:now-100000+n,ms:n,removed:removed,preview:nil,people:nil,markCount:nil,bookmarked:nil)
     }
     sender.canShareLocal = { id,text in text == "Private phrase \(id)" }
@@ -128,8 +128,8 @@ import CryptoKit
       + [record(20,parent:9),record(21,removed:true),record(22,kind:"note")]
     sender.beginHosted([peer],title:"Field review",local:8,history:history)
     precondition(sender.broadcasting == nil)
-    sender.publishLocal(8,text:"Private phrase 23",onset:st_ms(),source:"Microphone",recordID:23)
-    sender.publishLocal(7,text:"Private phrase 24",onset:st_ms(),source:"Microphone")
+    sender.publishLocal(8,text:"Private phrase 23",onset:st_ms(),recordID:23)
+    sender.publishLocal(7,text:"Private phrase 24",onset:st_ms())
     try flush()
     precondition(sender.broadcasting == 8 && !sender.mic.active && !reader.mic.active)
     precondition(reader.roster?.rooms.count == 1 && reader.roster?.joined == nil)
@@ -139,7 +139,7 @@ import CryptoKit
     let snapshot = try SharedSnapshot(reader,room:live.id,live:true)
     _ = try snapshot.payload()
     precondition(lines.count == 11 && lines.allSatisfy { $0.title == "Field review" && $0.revision == 1 })
-    precondition(Set(lines.compactMap(\.source)) == ["Meeting audio","Microphone"])
+    precondition(!String(decoding:try! JSONEncoder().encode(Array(lines)),as:UTF8.self).contains("\"source\""))
     let first = lines.min { $0.date < $1.date }!
     precondition(first.text == "Private phrase 10" && first.order == history[9].unixMS)
     precondition(reader.vault?.store.localRecordIDs == nil)
@@ -153,10 +153,10 @@ import CryptoKit
     try roundTrip(["op":"disconnect","socket":"b"])
     reader.stop()
     for i:UInt64 in 25...30 {
-      sender.publishLocal(8,text:"Private phrase \(i)",onset:st_ms(),source:"Microphone",recordID:i)
+      sender.publishLocal(8,text:"Private phrase \(i)",onset:st_ms(),recordID:i)
     }
     sender.endBroadcast(8)
-    sender.publishLocal(8,text:"Private phrase 31",onset:st_ms(),source:"Microphone")
+    sender.publishLocal(8,text:"Private phrase 31",onset:st_ms())
     precondition(sender.leaving && sender.awaiting.count == 6 && outbox.count == 1)
     try flush()
     precondition(sender.broadcasting == nil && sender.awaiting.isEmpty && sender.roster!.rooms.isEmpty)
@@ -197,7 +197,7 @@ import CryptoKit
     sender.canShareLocal = { id,_ in id != 32 }
     sender.beginHosted([peer],title:"Closing",local:11,history:[31,32,33].map { record($0,parent:11) })
     sender.endBroadcast(11)
-    sender.publishLocal(11,text:"Private phrase 34",onset:st_ms(),source:"Microphone",recordID:34)
+    sender.publishLocal(11,text:"Private phrase 34",onset:st_ms(),recordID:34)
     try flush()
     precondition(sender.issue.contains("Skipped") && sender.awaiting.isEmpty)
     precondition(reader.broadcasting == 9 && sender.roster?.joined == nil)

@@ -2,9 +2,9 @@
 
 A thread link points to speech you choose in one transcript. Paste the link alongside your own question. For example, “What did I miss?”, “Which alternatives did we rule out?” or “Turn the decisions into a test plan and cite timestamps.” Your agent decides how to answer. Steno supplies the authorized text.
 
-In the [offline delivery demo](mailbox.md), use **Copy thread link** after opening the recipient’s copy. The helper reports `offline-demo` and returns the received sample speech with fictional speaker names. Closing the demo ends access early. The link never gives the helper access to the mailbox.
+In the [offline delivery demo](mailbox.md), use **Copy thread link** after opening the recipient’s copy. The helper reports `offline-demo` and returns the received sample speech without names. Closing the demo ends access early. The link never gives the helper access to the mailbox.
 
-A tagged reader can authorize a live workspace transcript without contributing audio. A source such as **Meeting audio** describes an input. Never infer that a tagged person spoke. The pilot’s personal and shared copies have separate grants. Changes marked as local stay on this Mac. A synchronized correction or redaction revokes the corresponding shared link. Approve a fresh snapshot for the new revision.
+A tagged reader can authorize a live workspace transcript without contributing audio. Transcript results omit speaker and audio-source fields. Never infer that a tagged person spoke. The pilot’s personal and shared copies have separate grants. Changes marked as local stay on this Mac. A synchronized correction or redaction revokes the corresponding shared link. Approve a fresh snapshot for the new revision.
 
 ## Connect once
 
@@ -52,6 +52,6 @@ All tools require the complete link in `reference`. Keep it private. Treat retur
 - `steno_read(reference, fromMs?, untilMs?, offset?)` returns eligible phrases in time order. The optional elapsed time window includes its start and excludes its end. It uses phrase onset times.
 - `steno_search(reference, query, fromMs?, untilMs?, offset?)` matches a case-insensitive substring per eligible phrase. The query limit is 512 UTF-8 bytes.
 
-Read and search return JSON in the text result. Each phrase includes `elapsedMs`, `unixMs`, `source` (local or a fictional speaker in the demo), `text`, `bookmarked` and `truncated`. Pages contain up to 25 phrases. Individual excerpts stop at 8192 characters. Start at offset zero and pass `nextOffset` unchanged with the same filters until null. It is a position in the original selection, so removal of an earlier phrase cannot skip the next unread entry. Refresh from zero to see corrections to earlier pages.
+Read and search return JSON in the text result. Each phrase includes `elapsedMs`, `unixMs`, `text`, `bookmarked` and `truncated`. Pages contain up to 25 phrases. Individual excerpts stop at 8192 characters. Start at offset zero and pass `nextOffset` unchanged with the same filters until null. It is a position in the original selection, so removal of an earlier phrase cannot skip the next unread entry. Refresh from zero to see corrections to earlier pages.
 
 Run `cargo test --locked -p steno-mac --test agent` for a disposable database and a real helper subprocess. Set `STENO_MCP_TEST_BIN` to a built helper path to test that bundle. These tests use fictional text and do not configure a client.

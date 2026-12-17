@@ -98,7 +98,6 @@ const SHARED: i64 = -2;
 #[serde(deny_unknown_fields)]
 struct SharedRow {
     text: String,
-    speaker: String,
     #[serde(rename = "unixMS")]
     wall: i64,
     ms: i64,
@@ -107,7 +106,6 @@ struct SharedRow {
 impl Drop for SharedRow {
     fn drop(&mut self) {
         self.text.zeroize();
-        self.speaker.zeroize();
     }
 }
 
@@ -120,13 +118,10 @@ struct Snapshot {
 
 pub(crate) fn issue_shared(input: &[u8]) -> Result<Value> {
     let Snapshot { live, mut rows } = serde_json::from_slice(input).map_err(|_| invalid())?;
-    if rows.iter().any(|row| {
-        row.wall < 0
-            || row.ms < 0
-            || row.text.trim().is_empty()
-            || row.speaker.trim().is_empty()
-            || row.speaker.len() > 512
-    }) {
+    if rows
+        .iter()
+        .any(|row| row.wall < 0 || row.ms < 0 || row.text.trim().is_empty())
+    {
         return Err(invalid());
     }
     rows.sort_by_key(|row| (row.ms, row.wall));
@@ -262,14 +257,7 @@ fn read(q: &Value) -> Option<Value> {
         let slot = CURRENT.lock().ok()?;
         let grant = slot.as_ref().filter(|g| authorized(g))?;
         for (index, row) in grant.shared.iter().enumerate() {
-            if !page.add(
-                grant,
-                index as i64,
-                &row.text,
-                false,
-                (row.wall, row.ms),
-                &row.speaker,
-            ) {
+            if !page.add(grant, index as i64, &row.text, false, (row.wall, row.ms)) {
                 break;
             }
         }
@@ -280,14 +268,7 @@ fn read(q: &Value) -> Option<Value> {
         let grant = slot.as_ref().filter(|g| authorized(g))?;
         for row in rows {
             let Some(text) = row.text else { continue };
-            if !page.add(
-                grant,
-                row.id,
-                &text,
-                false,
-                (row.wall, row.elapsed),
-                row.speaker,
-            ) {
+            if !page.add(grant, row.id, &text, false, (row.wall, row.elapsed)) {
                 break;
             }
         }
@@ -299,9 +280,8 @@ fn read(q: &Value) -> Option<Value> {
         let mut stmt = store
             .as_ref()?
             .prepare(
-                "SELECT p.id,p.elapsed,p.wall,p.body,m.phrase IS NOT NULL,coalesce(a.source,'local')
+                "SELECT p.id,p.elapsed,p.wall,p.body,m.phrase IS NOT NULL
              FROM records p JOIN records s ON s.id=p.parent LEFT JOIN marks m ON m.phrase=p.id
-             LEFT JOIN phrase_sources a ON a.phrase=p.id
              WHERE p.parent=? AND p.typed=0 AND p.removed=0 AND s.closed=?
              ORDER BY p.elapsed,p.wall,p.id",
             )
@@ -315,7 +295,6 @@ fn read(q: &Value) -> Option<Value> {
                 &text,
                 row.get(4).ok()?,
                 (row.get(2).ok()?, row.get(1).ok()?),
-                &row.get::<_, String>(5).ok()?,
             ) {
                 break;
             }
@@ -345,7 +324,6 @@ impl Page {
         text: &str,
         marked: bool,
         timing: (i64, i64),
-        speaker: &str,
     ) -> bool {
         let (wall, elapsed) = timing;
         let Some(&index) = grant.positions.get(&id) else {
@@ -377,7 +355,7 @@ impl Page {
         let excerpt: String = text.chars().take(8192).collect();
         self.results.push(
             json!({"elapsedMs":elapsed,"unixMs":wall,"bookmarked":marked,
-            "source":speaker,"text":excerpt,"truncated":excerpt.len()<text.len()}),
+            "text":excerpt,"truncated":excerpt.len()<text.len()}),
         );
         true
     }

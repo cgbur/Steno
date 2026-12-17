@@ -366,6 +366,41 @@ extension SessionView {
     print("Paired preview passed isolated approvals, offline divergence, reconnect and cleanup")
   }
 
+  // Exercise the stop-to-library transition on the fake capture path, before
+  // any search or background refresh has warmed the saved transcript.
+  @MainActor private func checkImmediateReopen() async throws {
+    for id in book.expanded { book.collapse(id) }
+    precondition(handleCaptureKey(SessionCheck.shortcut("n")))
+    draft.text = "Print review"
+    startDraft()
+    let id = book.active!
+    let t = st_ms()
+    for i in 0...120 {
+      let start = t + UInt64(i * 4000)
+      let text = "Proof \(i) looks good on uncoated paper. Can we check the fold and the trim?"
+      // A later echo has the same words but slightly different punctuation.
+      precondition(book.meetingPhrase(text, start, source:"Meeting audio") != nil)
+      precondition(book.meetingPhrase(text + ".", start + 80, source:"Microphone") == nil)
+    }
+    await SessionCheck.render("eight-live",dark:true,short:true)
+    stopTranscript()
+    precondition(book.active == nil && book.children[id] == nil)
+    let finished = book.items.first { $0.id == id }!
+    precondition(finished.ms >= 480_000)
+    book.toggle(finished)
+    await SessionCheck.render("eight-reopen",dark:true,short:true)
+    precondition(book.children[id]?.count == 50 && book.more.contains(id))
+    let view = SessionCheck.transcript(in:SessionCheck.window.contentView)!
+    precondition(view.string.contains("Proof 120"))
+    let rows = try HistoryDB.transcript(id)
+    let plain = TranscriptCopy.text(rows,timestamps:true)
+    precondition(rows.count == 121 && rows.allSatisfy { $0.display.isEmpty && $0.canRedact })
+    precondition(!plain.contains("Microphone") && !plain.contains("Meeting audio") && plain.contains("Proof 120"))
+    book.collapse(id)
+    book.remove(id)
+    print("Eight-minute dual-input stop, immediate reopen, echo filtering and unlabelled copy passed")
+  }
+
   @MainActor private func checkLongSearch() async throws {
     for id in book.expanded { book.collapse(id) }
     let start = UInt64(Date().timeIntervalSince1970 * 1000) - 600_000
@@ -380,7 +415,7 @@ extension SessionView {
       let text = index == 0 ? "\(keyword) in the first proof." :
         "Page \(index). The proof shows the trail in the right place, but the print could be a little darker."
       let phrase = try HistoryDB.call("phrase",id:id,text:text,ms:offset,wall:start+offset,
-                                      source:index.isMultiple(of:2) ? "Microphone" : "Meeting audio").id!
+                                      captured:true).id!
       if index == 0 { first = phrase }
     }
     _ = try HistoryDB.call("stop",id:id,ms:580_000)
@@ -405,6 +440,7 @@ extension SessionView {
     await SessionCheck.render("find-jump")
     precondition(book.revision == revision+1 && book.children[id]?.count == 145 && !book.more.contains(id))
     let text = SessionCheck.transcript(in:SessionCheck.window.contentView)!
+    precondition(!text.string.contains("Microphone") && !text.string.contains("Meeting audio"))
     precondition(text.string.contains(keyword) && text.string.contains("Page 144."))
     let position = (text.string as NSString).range(of:keyword).location
     precondition(text.textStorage?.attribute(.backgroundColor,at:position,effectiveRange:nil) != nil)
@@ -419,7 +455,7 @@ extension SessionView {
     book.remove(id)
     book.remove(other)
     SessionCheck.searchQuery = ""
-    print("Scoped find passed across 145 phrases, both inputs, older page, highlight, close and reopen")
+    print("Scoped find passed across 145 phrases, no labels, older page, highlight, close and reopen")
   }
 
   func runFixtures() {
@@ -930,6 +966,7 @@ extension SessionView {
       precondition(SessionCheck.transcript(in: SessionCheck.window.contentView) != nil)
       stopTranscript()
       precondition(book.items.first { $0.id == long }?.text == "Field review")
+      try! await checkImmediateReopen()
       try! await checkLongSearch()
       select(.library)
       joinDemo(preview:true)

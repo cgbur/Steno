@@ -43,8 +43,7 @@ struct PilotLine: Codable, Identifiable {
   let nonce, room, sender, text: String
   let date: Date
   let readers: [String]
-  // Kept inside the encrypted payload. Legacy microphone packets omit both.
-  var source: String? = nil
+  // The optional title travels inside the encrypted payload.
   var title: String? = nil
   // A nil revision denotes a legacy immutable mailbox entry.
   var revision: UInt64? = nil

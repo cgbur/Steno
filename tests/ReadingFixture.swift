@@ -40,7 +40,7 @@ import CryptoKit
       "The ranger suggested a wayfinding post at the first bend. We could use the same oak as the benches.",
       "Let’s try a temporary one on Saturday. If everyone finds their way to the landing, we can order the permanent sign."
     ].enumerated() {
-      let line = PilotLine(nonce:freshCode(),room:one.id,sender:a.id,text:statement,date:Date().addingTimeInterval(Double(index*16-88)),readers:one.readers,source:index.isMultiple(of:2) ? "Microphone" : "Meeting audio",title:"The riverside trail")
+      let line = PilotLine(nonce:freshCode(),room:one.id,sender:a.id,text:statement,date:Date().addingTimeInterval(Double(index*16-88)),readers:one.readers,title:"The riverside trail")
       try deliver(line)
       if index == 2 { sample = writer.store.lines[line.id] }
     }

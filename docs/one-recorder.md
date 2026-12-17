@@ -6,9 +6,9 @@ One Mac transcribes. A tagged reader opens the same text while the meeting is li
 
 ## Recording
 
-Get permission before transcribing. Press ⌘N, optionally type a title and press Return. Escape cancels. Mic only is the default. Choose a playing app to capture its output as well. This can include other windows and tabs. Only finalized phrases enter storage. Audio stays in memory. There are no speaker identities. A microphone or app name describes the capture source.
+Get permission before transcribing. Press ⌘N, optionally type a title and press Return. Escape cancels. Mic only is the default. Choose a playing app to capture its output as well. This can include other windows and tabs. Only finalized phrases enter storage. Audio stays in memory. Input names appear only in capture controls. New phrases carry no speaker or input labels. Older encrypted input tags are ignored.
 
-Pause drains both inputs. Resume returns to the same transcript and requests the previously selected app. If that app disappeared, check its status and select a new source explicitly. Stop drains the last phrases. Test with headphones first. The duplicate indicator is a reading aid and does not remove acoustic echo.
+Pause drains both inputs. Resume returns to the same transcript and requests the previously selected app. If that app disappeared, check its status and select a new source explicitly. Stop drains the last phrases. Test with headphones first. Meeting playback feeds local microphone echo cancellation before transcription. The text fallback checks recent phrases in memory.
 
 ## Giving access
 
