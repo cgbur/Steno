@@ -187,6 +187,56 @@ private struct CallBar: ViewModifier {
   }
 }
 
+// A pen stroke changes its weight and opens at the end when speech begins.
+// No timer or ambient motion. The hand rests when the detector is quiet.
+private struct LiveSignature: Shape {
+  var pressure: CGFloat
+  var animatableData: CGFloat {
+    get { pressure }
+    set { pressure = newValue }
+  }
+
+  func path(in rect: CGRect) -> Path {
+    func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+      CGPoint(x:rect.minX + rect.width*x/140,y:rect.minY + rect.height*y/84)
+    }
+    let f = pressure
+    var pen = Path()
+    pen.move(to:p(85,31))
+    pen.addCurve(to:p(46,31),control1:p(117+4*f,-4*f),control2:p(44,9-4*f))
+    pen.addCurve(to:p(68,61),control1:p(48,45+f),control2:p(94,44+f))
+    pen.addCurve(to:p(24,56),control1:p(47,75+4*f),control2:p(13,73+4*f))
+    pen.addCurve(to:p(125+10*f,34-6*f),control1:p(35,43),control2:p(89,62+2*f))
+    pen.addCurve(to:p(22,55),control1:p(89,58-f),control2:p(35,39))
+    pen.addCurve(to:p(72,63),control1:p(7,74+4*f),control2:p(47,79+5*f))
+    pen.addCurve(to:p(54+3*f,29),control1:p(105+4*f,41),control2:p(56,40))
+    pen.addCurve(to:p(85,31),control1:p(52,13-4*f),control2:p(111,3-5*f))
+    pen.closeSubpath()
+    return pen
+  }
+}
+
+private struct ListeningPage: View {
+  let speaking: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduced
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.colorScheme) private var scheme
+
+  var body: some View {
+    let warm = StageInk.color(0,dark:scheme == .dark)
+    let light = Color(red:1,green:0.54,blue:0.23)
+    let red = Color(red:0.94,green:scheme == .dark ? 0.34 : 0.24,blue:0.09)
+    let pressure: CGFloat = speaking && !reduced ? 1 : 0
+    LiveSignature(pressure:pressure)
+      .fill(LinearGradient(colors:[warm,red,light],startPoint:.bottomLeading,endPoint:.topTrailing))
+      .frame(width:124,height:74)
+      .opacity(speaking || contrast == .increased ? 1 : 0.72)
+      .animation(reduced ? nil : .easeInOut(duration:speaking ? 0.65 : 1.1),value:speaking)
+      .frame(maxWidth:.infinity,maxHeight:.infinity)
+      .accessibilityHidden(true)
+  }
+}
+
 struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
   let title:String
   var headline: AnyView? = nil
@@ -240,9 +290,8 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
 
   private func page(_ size:CGSize) -> some View {
     let compact = size.height < 370
-    let local = headline != nil
-    let sizeLimit: CGFloat = compact ? 30 : local ? 44 : 49
-    let fontSize = max(21, min(sizeLimit, size.width * (local ? 0.055 : 0.059)) + zoom * 2)
+    let sizeLimit: CGFloat = compact ? 30 : 49
+    let fontSize = max(21, min(sizeLimit, size.width * 0.059) + zoom * 2)
     let current = (preview ?? visibleID).flatMap { id in rows.lastIndex { $0.id == id } } ?? rows.indices.last
     let baseline = size.height * (compact ? 0.38 : 0.41)
     let motion = !reduced && contrast != .increased && preview == nil
@@ -254,7 +303,7 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
           let prior = rows[i-1]
           let priorText = ReadingExcerpt.ending(prior.entry.text,width:size.width,size:fontSize*0.72,lines:compact ? 1 : 2)
           VStack(alignment:.leading,spacing:8) {
-            if !local && prior.author != item.author { byline(prior,earlier:true) }
+            if prior.author != item.author { byline(prior,earlier:true) }
             Text(verbatim:priorText).accessibilityLabel(prior.entry.text)
               .font(.system(size:fontSize * 0.72,design:.serif)).lineSpacing(4)
               .lineLimit(compact ? 1 : 2).truncationMode(.head)
@@ -263,11 +312,11 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
             .contentShape(Rectangle()).onTapGesture { reveal(prior) }
             .help("Read this part of the transcript")
         }
-        let available = size.height-baseline-(local ? 0 : compact ? 28 : 34)
+        let available = size.height-baseline-(compact ? 28 : 34)
         let lines = max(1,min(compact ? 3 : 4,Int(available/(fontSize*1.35))))
         let excerpt = ReadingExcerpt.ending(item.entry.text,width:size.width,size:fontSize,lines:lines)
         VStack(alignment:.leading,spacing:compact ? 8 : 12) {
-          if !local { byline(item,earlier:false) }
+          byline(item,earlier:false)
           SettlingText(text:excerpt,size:fontSize,animate:motion,lines:lines)
             .accessibilityLabel(item.entry.text)
         }.frame(width:size.width,height:size.height-baseline,alignment:.topLeading)
@@ -343,17 +392,17 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
             let margin = geo.size.width < 650 ? CGFloat(14) : 26
             let width = min(column,sheet.size.width - 2*(margin + 44 + 10))
             ZStack(alignment:.trailing) {
-              page(CGSize(width:max(1,width),height:sheet.size.height))
-                .frame(maxWidth:.infinity)
-              PassageStrip(rows:rows,preview:$preview,read:reveal,vertical:true)
+              if headline != nil {
+                ListeningPage(speaking:speaking != nil)
+                  .opacity(preview != nil && sheet.size.width < 630 ? 0 : 1)
+              } else {
+                page(CGSize(width:max(1,width),height:sheet.size.height))
+                  .frame(maxWidth:.infinity)
+              }
+              PassageStrip(rows:rows,preview:$preview,read:reveal,vertical:true,
+                           excerptWidth:headline == nil ? nil : min(292,sheet.size.width * 0.51))
                 .padding(.vertical,short ? 8 : 30)
                 .padding(.trailing,margin)
-            }
-            .overlay(alignment:.bottom) {
-              if headline != nil, let preview, let item = rows.last(where: { $0.id == preview }) {
-                Text(clock(item.entry.ms)).font(.caption.monospacedDigit())
-                  .foregroundStyle(.secondary).allowsHitTesting(false)
-              }
             }
           }
           if headline == nil && (people.count > 1 || people.first != "You") { audience(short) }
@@ -371,8 +420,9 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
     }.onChange(of:expanded) {
       preview = nil
       showLatest()
-    }.onChange(of:preview) { showLatest() }
+    }.onChange(of:preview) { if headline == nil { showLatest() } }
       .task(id:rows.last?.id) {
+        guard headline == nil else { return }
         if visibleID == nil, let first = rows.last?.id, rows.count == 1, !expanded, !reduced, contrast != .increased {
           visibleID = first
           arriving = first

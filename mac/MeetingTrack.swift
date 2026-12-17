@@ -6,6 +6,7 @@ import SwiftUI
   @Published private(set) var source: MeetingSource?
   @Published private(set) var preparing = false
   @Published private(set) var issue = ""
+  let playback = PlaybackReference()
   private var engine: MeetingAudio?
   private var startup: Task<Void, Never>?
   private var shutdown: Task<Void, Never>?
@@ -25,10 +26,10 @@ import SwiftUI
     engine = tap
     source = selected
     preparing = true
-    startup = Task { [weak self, tap] in
+    startup = Task { [weak self, tap, playback] in
       guard self?.engine === tap, !Task.isCancelled else { return }
       do {
-        try await tap.start(selected, onPhrase: { [weak self, weak tap] text, onset in
+        try await tap.start(selected, reference:playback, onPhrase: { [weak self, weak tap] text, onset in
           guard let tap, self?.engine === tap else { return }
           receive(text,onset)
         }, onFailure: { [weak self, weak tap] message in
@@ -53,6 +54,7 @@ import SwiftUI
     shutdown = Task { [self] in
       await engine.stop()
       await pending?.value
+      playback.stop()
       self.engine = nil
       source = nil
       preparing = false

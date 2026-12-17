@@ -7,6 +7,7 @@ enum SessionCheck {
   static var person: String?
   static var foundTitles: [String] = []
   static var visibleHits: [Hit.Key] = []
+  static var contentScope: ContentScope?
   static let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
     styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
   struct Root: View {
@@ -365,6 +366,62 @@ extension SessionView {
     print("Paired preview passed isolated approvals, offline divergence, reconnect and cleanup")
   }
 
+  @MainActor private func checkLongSearch() async throws {
+    for id in book.expanded { book.collapse(id) }
+    let start = UInt64(Date().timeIntervalSince1970 * 1000) - 600_000
+    let id = try HistoryDB.call("session",text:"Paper proofs",wall:start).id!
+    let other = try HistoryDB.call("session",text:"Other draft",wall:start).id!
+    let keyword = "Lithograph"
+    let decoy = try HistoryDB.call("phrase",id:other,text:keyword,wall:start).id!
+    _ = try HistoryDB.call("stop",id:other,ms:2000)
+    var first: UInt64 = 0
+    for index in 0..<145 {
+      let offset = UInt64(index * 4_000)
+      let text = index == 0 ? "\(keyword) in the first proof." :
+        "Page \(index). The proof shows the trail in the right place, but the print could be a little darker."
+      let phrase = try HistoryDB.call("phrase",id:id,text:text,ms:offset,wall:start+offset,
+                                      source:index.isMultiple(of:2) ? "Microphone" : "Meeting audio").id!
+      if index == 0 { first = phrase }
+    }
+    _ = try HistoryDB.call("stop",id:id,ms:580_000)
+    book.reload()
+    let session = book.items.first { $0.id == id }!
+    SessionCheck.searchQuery = keyword
+    panel = .search
+    await SessionCheck.render("find-library")
+    let ids = Set(SessionCheck.visibleHits.map(\.id))
+    precondition(SessionCheck.contentScope == .all && ids.contains(first) && ids.contains(decoy))
+    panel = nil
+    book.toggle(session)
+    await SessionCheck.render("long-open")
+    precondition(book.more.contains(id) && book.children[id]?.count == 50)
+    panel = .search
+    await SessionCheck.render("find-current")
+    precondition(SessionCheck.contentScope == .transcript(id))
+    precondition(SessionCheck.visibleHits == [Hit.Key(room:.solo,id:first)])
+    let match = try HistoryDB.call("search",id:id,text:keyword).rows!.first { $0.id == first }!
+    let revision = book.revision
+    reveal(match)
+    await SessionCheck.render("find-jump")
+    precondition(book.revision == revision+1 && book.children[id]?.count == 145 && !book.more.contains(id))
+    let text = SessionCheck.transcript(in:SessionCheck.window.contentView)!
+    precondition(text.string.contains(keyword) && text.string.contains("Page 144."))
+    let position = (text.string as NSString).range(of:keyword).location
+    precondition(text.textStorage?.attribute(.backgroundColor,at:position,effectiveRange:nil) != nil)
+    book.reveal(book.children[id]!.first!)
+    await SessionCheck.render("find-end")
+    book.collapse(id)
+    try await Task.sleep(for:.milliseconds(90))
+    book.toggle(session)
+    await SessionCheck.render("long-reopen")
+    precondition(book.children[id]?.count == 145 && book.expanded.contains(id))
+    book.collapse(id)
+    book.remove(id)
+    book.remove(other)
+    SessionCheck.searchQuery = ""
+    print("Scoped find passed across 145 phrases, both inputs, older page, highlight, close and reopen")
+  }
+
   func runFixtures() {
     Task { @MainActor in
       let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -481,6 +538,17 @@ extension SessionView {
       panel = .switcher
       await SessionCheck.render("reader-search")
       precondition(SessionCheck.foundTitles.contains("The riverside trail"))
+      panel = .search
+      await SessionCheck.render("reader-find")
+      let target = UInt64(selectedPhrase.id.prefix(16),radix:16)!
+      precondition(SessionCheck.contentScope == .document(incomingDocs.room.id))
+      precondition(SessionCheck.visibleHits == [Hit.Key(room:.solo,id:target,document:incomingDocs.room.id)])
+      openSearchDocument(incomingDocs.room.id,phrase:target)
+      panel = nil
+      await SessionCheck.render("reader-found")
+      let foundRange = (passiveText.string as NSString).range(of:"wayfinding")
+      precondition(foundRange.location != NSNotFound && passiveText.textStorage?.attribute(.backgroundColor,at:foundRange.location,effectiveRange:nil) != nil)
+      panel = .switcher
       try! incomingDocs.deliver(selectedPhrase,edit:"The ranger suggested a marker at the first bend.")
       await SessionCheck.render("reader-search-revised")
       precondition(access.sharedRoom == nil && !SessionCheck.foundTitles.contains("The riverside trail"))
@@ -848,6 +916,12 @@ extension SessionView {
       for (n, row) in Moment.fixtures().enumerated() {
         book.append("Line " + String(n + 1) + ". " + row.entry.text, ms: st_ms() + row.entry.ms)
       }
+      SessionCheck.searchQuery = "Line 25"
+      panel = .search
+      await SessionCheck.render("live-find")
+      precondition(SessionCheck.contentScope == .transcript(long) && !SessionCheck.visibleHits.isEmpty)
+      panel = nil
+      SessionCheck.searchQuery = ""
       book.toggle(book.items.first { $0.id == long }!)
       await SessionCheck.render("live-bottom")
       let first = book.children[long]!.reversed().dropFirst(20).first!
@@ -856,6 +930,7 @@ extension SessionView {
       precondition(SessionCheck.transcript(in: SessionCheck.window.contentView) != nil)
       stopTranscript()
       precondition(book.items.first { $0.id == long }?.text == "Field review")
+      try! await checkLongSearch()
       select(.library)
       joinDemo(preview:true)
       precondition(practicing && !mic.active && !mic.finishing)

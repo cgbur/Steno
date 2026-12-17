@@ -39,6 +39,7 @@ func checkAudio(_ paths: [String]) throws {
   var start = Date()
   let mic = Microphone()
   let origin = st_ms()
+  if paths.count == 3 { try checkEcho(paths) }
   let stress = format.sampleRate == 48000
   let queue = PhraseQueue { error in fatalError(error) }
   let gate = DispatchSemaphore(value: 0)

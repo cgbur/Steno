@@ -21,6 +21,7 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
   private var origin: UInt64 = 0
   private var observers: [NSObjectProtocol] = []
   weak var owner: Microphone?
+  var playback: PlaybackReference?
 
   func start(_ selected: MicInput) {
     deviceQueue.async { [self] in
@@ -116,6 +117,10 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
             self.owner?.commit(text, self.origin + ms)
           }
         }
+        if let playback {
+          let stage = MicEchoStage(playback,origin:origin)
+          pipeline?.cleanMicrophone = stage.accept
+        }
       }
       try pipeline?.push(buffer)
     } catch {
@@ -184,6 +189,7 @@ final class Microphone: ObservableObject {
   }
 
   private var token = UUID()
+  var playback: PlaybackReference?
   private var capture: Capture?
   private var activity: CaptureActivity?
   // Capture onset → phrase ID. Use the same onset for pending and final rows.
@@ -221,6 +227,7 @@ final class Microphone: ObservableObject {
         self.status = "Starting offline transcription…"
         let capture = Capture()
         capture.owner = self
+        capture.playback = self.playback
         self.capture = capture
         capture.start(selected)
       }

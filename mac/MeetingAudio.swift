@@ -98,7 +98,7 @@ private final class MeetingFrames {
   private var failed = false
   private(set) var lastFrame = ProcessInfo.processInfo.systemUptime
 
-  init(_ format: AVAudioFormat, decoder: DecoderSession, phrase: @escaping (String, UInt64) -> Void,
+  init(_ format: AVAudioFormat, decoder: DecoderSession, reference:PlaybackReference, phrase: @escaping (String, UInt64) -> Void,
        failure: @escaping (String) -> Void) throws {
     self.failure = failure
     stride = format.streamDescription.pointee.mBytesPerFrame
@@ -116,7 +116,8 @@ private final class MeetingFrames {
       let timestamp = origin + ms
       if !text.isEmpty { DispatchQueue.main.async { phrase(text, timestamp) } }
     }
-    setOrigin = { origin = $0 }
+    pipeline.observePlayback = reference.append
+    setOrigin = { origin = $0; reference.begin(at:$0) }
   }
   private let setOrigin: (UInt64) -> Void
 
@@ -173,7 +174,7 @@ private final class MeetingTap: @unchecked Sendable {
   private var frames: MeetingFrames?
   private var watchdog: DispatchSourceTimer?
 
-  @MainActor func start(_ objects: [AudioObjectID], phrase: @escaping (String, UInt64) -> Void,
+  @MainActor func start(_ objects: [AudioObjectID], reference:PlaybackReference, phrase: @escaping (String, UInt64) -> Void,
              failure: @escaping (String) -> Void) async throws {
     try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
       device.async { [self] in
@@ -201,7 +202,7 @@ private final class MeetingTap: @unchecked Sendable {
           guard AudioHardwareCreateAggregateDevice(config as CFDictionary, &aggregate) == noErr,
                 aggregate != 0 else { throw AudioFailure("Couldn’t set up meeting audio.") }
           let format = try MeetingHAL.format(tap)
-          let sink = try MeetingFrames(format, decoder: DecoderSession(), phrase: phrase, failure: failure)
+          let sink = try MeetingFrames(format, decoder: DecoderSession(), reference:reference, phrase: phrase, failure: failure)
           frames = sink
           let result = AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, io) { _, input, _, _, _ in
             sink.receive(input)
@@ -268,7 +269,7 @@ private final class MeetingTap: @unchecked Sendable {
   private var closing: Task<Void,Never>?
   deinit { if closing == nil { session?.close {} } }
 
-  func start(_ source: MeetingSource, onPhrase: @escaping (String, UInt64) -> Void,
+  func start(_ source: MeetingSource, reference:PlaybackReference, onPhrase: @escaping (String, UInt64) -> Void,
              onFailure: @escaping (String) -> Void) async throws {
     #if STENO_UI_CHECK
     // UI tests exercise the real lifecycle with synthetic process IDs only.
@@ -283,7 +284,7 @@ private final class MeetingTap: @unchecked Sendable {
     session = run
     var reported = false
     do {
-      try await run.start(objects, phrase: onPhrase) { [weak self, weak run] message in
+      try await run.start(objects, reference:reference, phrase: onPhrase) { [weak self, weak run] message in
         DispatchQueue.main.async {
           guard let self, let run, self.session === run, !reported else { return }
           reported = true

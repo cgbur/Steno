@@ -1,5 +1,10 @@
 #include <stdint.h>
 #include <stdbool.h>
+typedef struct StenoEcho StenoEcho;
+StenoEcho * _Nullable st_echo_new(void);
+// Disjoint, exactly 160 mono Float32 samples for each buffer.
+bool st_echo_process(StenoEcho * _Nonnull, const float * _Nonnull, const float * _Nonnull, float * _Nonnull);
+void st_echo_free(StenoEcho * _Nullable);
 bool st_probe(void);
 void st_reset(void);
 void st_end(void);

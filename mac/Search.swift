@@ -46,8 +46,10 @@ struct Hit: Identifiable {
   let room: Room
   let message: Message
   let score: Int
-  struct Key: Hashable { let room: Room; let id: UInt64 }
-  var id: Key { Key(room: room, id: message.id) }
+  var document: String?
+  var documentTitle: String?
+  struct Key: Hashable { let room: Room; let id: UInt64; var document: String? = nil }
+  var id: Key { Key(room: room, id: message.id,document:document) }
 
   static func authors(_ rooms: [Room], _ library: [Room: [Message]]) -> [String] {
     let names = rooms.flatMap { library[$0] ?? [] }.filter {
@@ -102,6 +104,47 @@ struct Hit: Identifiable {
   }
 }
 
+enum ContentScope: Hashable {
+  case all, personal, transcript(UInt64), shared, document(String), example, examples
+
+  var localID: UInt64? {
+    if case .transcript(let id) = self { return id }
+    return nil
+  }
+
+  var includesLocal: Bool { self == .all || self == .personal || localID != nil }
+
+  func sharedHits(_ query:String, lines:[PilotLine], roster:PilotRoster) -> [Hit] {
+    let selected: String?
+    switch self {
+    case .all, .shared: selected = nil
+    case .document(let id): selected = id
+    default: return []
+    }
+    // Scope to the viewer's authorized rows *before* deriving titles,
+    // offsets, or excerpts. Reuse exactly the reader's deduplication.
+    let allowed = lines.filter {
+      (selected == nil || $0.room == selected) && $0.readers.contains(roster.me) && $0.readers.contains($0.sender)
+    }
+    var hits: [Hit] = []
+    for (id, group) in Dictionary(grouping:allowed,by:\.room) {
+      let rows = SharedSpeech(lines:group,room:id,roster:roster).rows
+      let title = group.first { $0.title?.isEmpty == false }?.title ?? "Shared transcript"
+      for row in rows {
+        guard let score = Fuzzy.score(query,in:row.entry.text) else { continue }
+        hits.append(Hit(room:.solo,message:row,score:score,document:id,documentTitle:title))
+      }
+    }
+    return hits
+  }
+}
+
+struct SharedSearchTarget: Equatable {
+  let room: String
+  let phrase: UInt64
+  let token = UUID()
+}
+
 struct SearchPane: View {
   @Binding var panel: Panel?
   let room: Room
@@ -110,7 +153,9 @@ struct SearchPane: View {
   let sharedLines: [PilotLine]
   let sharedFirst: Bool
   let openShared: (ReaderGroup?) -> Void
-  let openDocument: (String) -> Void
+  let openDocument: (String,UInt64?) -> Void
+  let currentTranscript: UInt64?
+  let currentDocument: String?
   let select: (Room) -> Void
   let library: [Room: [Message]]
   let audiences: [Room:DemoAudience]
@@ -123,7 +168,8 @@ struct SearchPane: View {
   @ViewState private var query = ""
   @ViewState private var records: [Record] = []
   @ViewState private var searchError = false
-  @ViewState private var all = false
+  @ViewState private var selection: ContentScope?
+  @ViewState private var loadedScope: ContentScope?
   @ViewState private var indexed: [Record] = []
   @ViewState private var lookupNames = PeopleIndex()
   @ViewState private var withPerson: String?
@@ -230,7 +276,7 @@ struct SearchPane: View {
   }
 
   func choose(_ item: ResultItem) {
-    if let id = item.document { openDocument(id); close(); return }
+    if let id = item.document { openDocument(id,nil); close(); return }
     if let group = item.group { openShared(group.id.isEmpty ? nil : group); close(); return }
     if let readers = item.readers { directory(readers); return }
     if let record = item.local { reveal(record) } else { select(item.room) }
@@ -286,20 +332,26 @@ struct SearchPane: View {
   }
 
   func choose(_ hit: Hit) {
-    if hit.room == .solo {
+    if let document = hit.document {
+      openDocument(document,hit.message.id)
+      close()
+    } else if hit.room == .solo {
       if let record = records.first(where: { $0.id == hit.message.id }) { reveal(record) }
     } else { jump(hit) }
   }
 
   func lookup() {
     searchError = false
+    loadedScope = scope
     guard notes.ready, room == .solo else { records = []; indexed = []; return }
     do {
       if panel == .switcher && !query.trimmingCharacters(in: .whitespaces).isEmpty {
         indexed = try HistoryDB.call("titles", text: query, threads: lookupNames.ranked(query)).rows ?? []
       } else { indexed = [] }
-      if room == .solo && !all && panel == .search {
-        records = try HistoryDB.call("search", text: query, withPerson: withPerson).rows ?? []
+      if panel == .search && scope.includesLocal {
+        let id = scope.localID
+        let found = try HistoryDB.call("search",id:id ?? 0,text:query,withPerson:withPerson).rows ?? []
+        records = found.filter { !$0.removed && (id == nil || $0.parent == id) }
       } else { records = [] }
     } catch { records = []; indexed = []; searchError = true }
   }
@@ -316,19 +368,84 @@ struct SearchPane: View {
     }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
   }
 
+  private var hasShared: Bool { workspaceName != nil && roster != nil }
+
+  private var initialScope: ContentScope {
+    if room != .solo { return room == .library ? .examples : .example }
+    if let currentDocument { return .document(currentDocument) }
+    if let currentTranscript { return .transcript(currentTranscript) }
+    return .all
+  }
+  private var scope: ContentScope { selection ?? initialScope }
+
+  private func title(_ record: Record) -> String {
+    record.text.isEmpty ? record.preview ?? "Untitled transcript" : record.title
+  }
+
+  private var scopeLabel: String {
+    switch scope {
+    case .all: return "All transcripts"
+    case .personal: return "My transcripts"
+    case .shared: return "Shared transcripts"
+    case .examples: return "All examples"
+    case .transcript(let id) where id != currentTranscript:
+      return notes.items.first(where: { $0.id == id }).map(title) ?? "Selected transcript"
+    default: return "This transcript"
+    }
+  }
+
+  private var scopeHelp: String {
+    if let id = scope.localID, let record = notes.items.first(where: { $0.id == id }) {
+      return title(record)
+    }
+    return scopeLabel
+  }
+
+  private var scopeMenu: some View {
+    Menu {
+      Picker("Search in",selection:Binding(get:{scope},set:{ selection = $0 })) {
+        if room == .solo {
+          if let currentTranscript { Text("This transcript").tag(ContentScope.transcript(currentTranscript)) }
+          if let currentDocument { Text("This transcript").tag(ContentScope.document(currentDocument)) }
+          Text("All transcripts").tag(ContentScope.all)
+          if hasShared {
+            Text("My transcripts").tag(ContentScope.personal)
+            Text("Shared transcripts").tag(ContentScope.shared)
+          }
+        } else if room != .library {
+          Text("This transcript").tag(ContentScope.example)
+        }
+        if BuildFeatures.examples && !library.isEmpty { Text("All examples").tag(ContentScope.examples) }
+      }.pickerStyle(.inline)
+      let recent = notes.items.filter { $0.kind == "session" && $0.id != currentTranscript }.prefix(8)
+      if room == .solo && !recent.isEmpty {
+        Divider()
+        Menu("Recent transcripts") {
+          ForEach(recent) { record in
+            Button { selection = .transcript(record.id) } label: {
+              Text(verbatim:String(title(record).prefix(48)))
+            }
+          }
+        }
+      }
+    } label: {
+      HStack(spacing:6) {
+        Image(systemName:scope == .all ? "square.stack" : "doc.text")
+        Text(verbatim:scopeLabel).lineLimit(1).frame(maxWidth:150)
+        Image(systemName:"chevron.down").font(.system(size:9,weight:.semibold))
+      }.font(.callout.weight(.medium)).fixedSize(horizontal:true,vertical:false)
+        .foregroundStyle(StageInk.accent)
+        .padding(.horizontal,9).padding(.vertical,4).background(StageInk.accent.opacity(0.075),in:Capsule())
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+      .help(scopeHelp).accessibilityLabel("Search in " + scopeLabel)
+  }
+
   private var filters: [String] {
-    [withPerson.map { "With " + $0 }, all ? "All demos" : nil, person == "Everyone" ? nil : person].compactMap { $0 }
+    [withPerson.map { "With " + $0 }, person == "Everyone" ? nil : person].compactMap { $0 }
   }
 
   private func filterMenu(_ people: [String]) -> some View {
     Menu {
-      if BuildFeatures.examples && room != .library {
-        Picker("Search in", selection: $all) {
-          Text(room == .solo ? "My transcripts" : "This transcript").tag(false)
-          Text("All examples").tag(true)
-        }.pickerStyle(.inline)
-        Divider()
-      }
       if people.count > 1 {
         Picker("From", selection: $person) {
           Text("Everyone").tag("Everyone")
@@ -337,7 +454,7 @@ struct SearchPane: View {
           }
         }.pickerStyle(.menu)
       }
-      if room == .solo && !all {
+      if scope == .all || scope == .personal {
         if !lookupNames.names.isEmpty {
           Picker("With", selection: $withPerson) {
             Text("Anyone").tag(nil as String?)
@@ -352,14 +469,13 @@ struct SearchPane: View {
     } label: {
       HStack(spacing: 5) {
         Image(systemName: filters.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-        Text(filters.isEmpty ? "Filters" : filters.joined(separator: " · ")).lineLimit(1).frame(maxWidth: 225, alignment: .trailing)
+        if !filters.isEmpty { Text(verbatim:filters.joined(separator:" · ")).lineLimit(1).frame(maxWidth:110) }
       }.font(.callout).foregroundStyle(filters.isEmpty ? Color.secondary : StageInk.accent)
     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .accessibilityLabel("Search filters")
   }
 
   private func clearFilters() {
-    all = false
     withPerson = nil
     person = "Everyone"
     focused = true
@@ -380,7 +496,7 @@ struct SearchPane: View {
   }
 
   private func result(_ hit: Hit, selected: Bool) -> some View {
-    let local = hit.room == .solo ? records.first { $0.id == hit.message.id } : nil
+    let local = hit.room == .solo && hit.document == nil ? records.first { $0.id == hit.message.id } : nil
     let symbol = local?.kind == "session" ? "text.document" : hit.message.entry.speech ? "waveform" : "text.bubble"
     return Button { choose(hit) } label: {
       HStack(alignment: .top, spacing: 12) {
@@ -388,15 +504,21 @@ struct SearchPane: View {
           .frame(width: 18).foregroundStyle(selected ? StageInk.accent : Color.secondary)
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
-            if let local {
+            if let title = hit.documentTitle {
+              if scope == .all || scope == .shared {
+                Image(systemName:"person.2").accessibilityLabel("Shared")
+                Text(verbatim:title).lineLimit(1)
+              }
+              Text(clock(hit.message.entry.ms)).monospacedDigit().foregroundStyle(.secondary)
+            } else if let local {
               if local.parent != nil {
-                Text(local.preview ?? "Transcript").lineLimit(1)
+                if scope.localID == nil { Text(local.preview ?? "Transcript").lineLimit(1) }
                 Text(clock(local.ms)).monospacedDigit().foregroundStyle(.secondary)
               } else {
                 Text(local.kind == "session" ? "Transcript title" : "Note").foregroundStyle(.secondary)
               }
             } else { Text(hit.message.display).fontWeight(.medium) }
-            if all { Text(hit.room.name).foregroundStyle(.secondary).lineLimit(1) }
+            if scope == .examples { Text(hit.room.name).foregroundStyle(.secondary).lineLimit(1) }
             if hit.room != .solo {
               Text(hit.room.title).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -413,21 +535,37 @@ struct SearchPane: View {
       .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
+  private func passages(_ rooms:[Room]) -> [Hit] {
+    if scope == .example || scope == .examples {
+      return Hit.find(query,rooms:rooms,library:library,person:person)
+    }
+    var found: [Hit] = []
+    if scope.includesLocal && loadedScope == scope {
+      found = Hit.find(query,rooms:[.solo],library:[.solo:records.map(\.message)])
+    }
+    if hasShared, let roster, withPerson == nil {
+      found += scope.sharedHits(query,lines:sharedLines,roster:roster)
+    }
+    let literal = found.contains { $0.score == 0 }
+    return found.filter { !literal || $0.score < 2 }.sorted {
+      if $0.score != $1.score { return $0.score < $1.score }
+      return ($0.message.entry.unixMS,$0.message.id) > ($1.message.entry.unixMS,$1.message.id)
+    }
+  }
+
   var body: some View {
     let switching = panel == .switcher
-    let personal = room == .solo && !all
-    let rooms: [Room] = personal ? [.solo] : library.keys.filter { candidate in
-      candidate != .solo && (all || room == .library || candidate == room)
+    let rooms = library.keys.filter { candidate in
+      candidate != .solo && (scope == .examples || (scope == .example && candidate == room))
     }.sorted { $0.name + $0.label < $1.name + $1.label }
-    let source = personal ? [.solo: records.map(\.message)] : library
-    let people = personal ? ["You"] : Hit.authors(rooms, source)
-    let hits = switching ? [] : Hit.find(query, rooms: rooms, library: source, person: person)
+    let people = Hit.authors(rooms, library)
+    let hits = switching ? [] : passages(rooms)
     let items = switching ? destinations : []
     let count = max(1, switching ? items.count : hits.count)
     return VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 11) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField(switching ? "Find a transcript or person…" : "Search " + (all ? "all examples" : room.name) + "…", text: $query)
+        TextField(switching ? "Find a transcript or person…" : "Find words or phrases…", text: $query)
           .textFieldStyle(.plain).font(.title3).focused($focused)
           .onKeyPress(.downArrow) { index = (index + 1) % count; return .handled }
           .onKeyPress(.upArrow) { index = (index + count - 1) % count; return .handled }
@@ -441,10 +579,11 @@ struct SearchPane: View {
       }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 6)
       HStack(spacing: 18) {
         tab(workspaceName == nil ? "Transcripts" : "Quick open", .switcher).help("⌘K")
-        tab(workspaceName == nil ? "Content" : "Private content", .search).help("⌘F")
-        Spacer()
+        tab("Content", .search).help("⌘F")
+        Spacer(minLength:2)
         if !switching {
-          if BuildFeatures.examples || !lookupNames.names.isEmpty || people.count > 1 { filterMenu(people) }
+          scopeMenu
+          if ((scope == .all || scope == .personal) && !lookupNames.names.isEmpty) || people.count > 1 { filterMenu(people) }
           if !filters.isEmpty {
             Button(action: clearFilters) { Image(systemName: "xmark") }
               .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear filters")
@@ -459,7 +598,7 @@ struct SearchPane: View {
         ScrollView {
           LazyVStack(spacing: 2) {
             if hits.isEmpty {
-              Text(personal && searchError ? "History search unavailable" : "No matching passages")
+              Text(scope.includesLocal && searchError ? "History search unavailable" : "No matching passages")
                 .foregroundStyle(.secondary).padding(.top, 50)
             }
             ForEach(Array(hits.enumerated()), id: \.element.id) { i, hit in
@@ -497,6 +636,7 @@ struct SearchPane: View {
       }
       .onChange(of: notes.revision) { _, _ in lookup() }
       .onAppear {
+        selection = initialScope
         #if STENO_UI_CHECK
         query = SessionCheck.searchQuery
         withPerson = SessionCheck.person
@@ -510,9 +650,14 @@ struct SearchPane: View {
         SessionCheck.foundTitles = items.map(\.title)
       }
       .onChange(of: hits.map(\.id), initial: true) { _, ids in SessionCheck.visibleHits = ids }
+      .onChange(of:scope,initial:true) { _, value in SessionCheck.contentScope = value }
       #endif
       .onChange(of: withPerson) { _, _ in focused = true; lookup() }
-      .onChange(of: all) { _, _ in withPerson = nil; person = "Everyone"; focused = true; lookup() }
+      .onChange(of: scope) { _, _ in
+        index = 0
+        clearFilters()
+        lookup()
+      }
       .onChange(of: people) { _, names in if !names.contains(person) { person = "Everyone" } }
       .onChange(of: person) { _, _ in focused = true }
   }

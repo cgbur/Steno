@@ -8,15 +8,19 @@ struct PassageMap {
     let left: CGFloat
     let width: CGFloat
     let lines: [CGFloat]
+    let targets: [Message]
     var center: CGFloat { left + width/2 }
   }
   let blocks: [Block]
+  let vertical: Bool
   init(_ rows: [Message], width: CGFloat, fromStart: Bool = false) {
+    vertical = fromStart
     let passages = Moment.group(rows.filter { $0.fixture == nil && !$0.entry.pending && $0.entry.speech })
     guard !passages.isEmpty, width > 0 else { blocks = []; return }
-    let limit = max(1, Int(width / 9))
+    // Leave space to distinguish paragraphs and still hit them with a pointer.
+    let limit = max(1, Int(width / (fromStart ? 17 : 9)))
     let n = min(limit,passages.count)
-    var marks = [(Message,CGFloat,[CGFloat])]()
+    var marks = [(Message,CGFloat,[CGFloat],[Message],CGFloat)]()
     var offset: CGFloat = 0
     for i in 0..<n {
       let start = i * passages.count / n
@@ -24,30 +28,64 @@ struct PassageMap {
       let first = passages[start].first
       if start > 0, let prior = passages[start-1].speech.last {
         let gap = first.date.timeIntervalSince(prior.date)
-        offset += min(0.95,max(0,(gap-16)/26))
+        offset += min(0.95,max(0,(gap-16)/26)) * (fromStart ? 15 : 1)
       }
       // Each stroke represents one phrase. Long meetings combine adjacent
       // phrases as the map gets denser without scrolling away the beginning.
       let phrases = passages[start..<end].flatMap(\.speech)
-      let count = min(8,phrases.count)
+      let capacity = fromStart ? max(2,Int(width/CGFloat(n)/4)-1) : 8
+      let count = min(8,capacity,phrases.count)
       let lines = (0..<count).map { j -> CGFloat in
         let span = phrases[(j*phrases.count/count)..<((j+1)*phrases.count/count)]
         let letters = span.reduce(0) { $0 + $1.entry.text.utf16.count }
         let mean = CGFloat(letters)/CGFloat(span.count)
         return min(1,0.19 + sqrt(mean/145))
       }
-      marks.append((first,offset,lines))
-      offset += 1
+      // Always preserve the first and latest phrase as destinations.
+      let targets = (0..<count).map { phrases[$0*(phrases.count-1)/max(1,count-1)] }
+      let height = fromStart ? 8 + CGFloat(count) * 5.6 : 1
+      marks.append((first,offset,lines,targets,height))
+      offset += height
     }
-    let step = min(37, width/offset)
+    let step = min(fromStart ? 1 : 37, width/offset)
     let left = fromStart ? 0 : (width-step*offset)/2
-    blocks = marks.map { Block(first:$0.0,left:left+step*($0.1+0.12),width:step*0.76,lines:$0.2) }
+    blocks = marks.map { first,origin,lines,targets,height in
+      let inset: CGFloat = fromStart ? 3.5 : 0.12
+      return Block(first:first,left:left+step*(origin+inset),width:step*(height-2*inset),
+                   lines:lines,targets:targets)
+    }
   }
 
   func nearest(_ x: CGFloat) -> Message? {
     guard let start = blocks.first, let end = blocks.last,
       x >= start.left-6, x <= end.left+end.width+6 else { return nil }
-    return blocks.min { abs($0.center-x) < abs($1.center-x) }?.first
+    if !vertical { return blocks.min { abs($0.center-x) < abs($1.center-x) }?.first }
+    // Split inter-paragraph gaps at their midpoint. The target never moves
+    // back to a paragraph's first line while scrubbing down the page.
+    for (i,block) in blocks.enumerated() {
+      let edge = block.left + block.width
+      if i+1 < blocks.count && x > (edge + blocks[i+1].left)/2 { continue }
+      let f = min(1,max(0,(x-block.left)/block.width))
+      return block.targets[min(Int(f*CGFloat(block.targets.count)),block.targets.count-1)]
+    }
+    return nil
+  }
+}
+
+private struct PassageExcerpt: View {
+  let row: Message
+  @Environment(\.colorScheme) private var scheme
+  var body: some View {
+    VStack(alignment:.leading,spacing:6) {
+      Text(clock(row.entry.ms)).font(.caption.monospacedDigit()).foregroundStyle(StageInk.accent)
+      Text(verbatim:row.entry.text).font(.system(size:15,design:.serif))
+        .lineSpacing(2).lineLimit(3).truncationMode(.tail)
+    }
+    .frame(maxWidth:.infinity,alignment:.leading)
+    .padding(.horizontal,15).padding(.vertical,12)
+    .background(Color(white:scheme == .dark ? 0.16 : 1),in:RoundedRectangle(cornerRadius:13))
+    .overlay(RoundedRectangle(cornerRadius:13).strokeBorder(.primary.opacity(0.09)))
+    .shadow(color:.black.opacity(0.08),radius:12,y:4)
   }
 }
 
@@ -56,6 +94,7 @@ struct PassageStrip: View {
   @Binding var preview: UInt64?
   let read: (Message) -> Void
   var vertical = false
+  var excerptWidth: CGFloat? = nil
   @Environment(\.accessibilityReduceMotion) private var reduced
   @Environment(\.colorSchemeContrast) private var contrast
 
@@ -65,33 +104,53 @@ struct PassageStrip: View {
       ZStack {
         Canvas { context,size in
           for block in map.blocks {
-            let selected = block.first.id == (preview ?? map.blocks.last?.first.id)
+            let selected = preview.map { id in block.targets.contains { $0.id == id } }
+              ?? (block.first.id == map.blocks.last?.first.id)
             let ink = selected ? StageInk.accent : Color.primary
             let opacity = selected ? 0.95 : contrast == .increased ? 0.68 : 0.34
-            let height: CGFloat = vertical ? min(2.65,block.width / 10) : 2.8
-            let leading: CGFloat = vertical ? min(4.9,block.width / CGFloat(block.lines.count)) : 5.25
+            let leading: CGFloat = vertical ? block.width / CGFloat(block.lines.count) : 5.25
+            let height: CGFloat = vertical ? min(2.4,leading * 0.51) : 2.8
             let mid = vertical ? block.center : size.height/2
             let firstY = mid - (CGFloat(block.lines.count-1)*leading + height)/2
             for (j,fraction) in block.lines.enumerated() {
               let w = (vertical ? size.width-8 : block.width) * min(1,max(0.26,fraction))
               let r = CGRect(x:vertical ? 4 : block.left,y:firstY + CGFloat(j)*leading,width:w,height:height)
-              let fade = 0.68 + 0.32 * Double(j+1)/Double(block.lines.count)
+              let fade = preview == nil ? 0.68 + 0.32 * Double(j+1)/Double(block.lines.count)
+                : block.targets[j].id == preview ? 1 : 0.62
               context.fill(Path(roundedRect:r,cornerRadius:height/2),with:.color(ink.opacity(opacity*fade)))
             }
           }
         }.id(rows.last?.id).transition(.opacity)
       }
-      .animation(reduced ? nil : .easeInOut(duration:1.15),value:rows.last?.id)
+      .animation(reduced || preview != nil ? nil : .easeInOut(duration:1.15),value:rows.last?.id)
       .contentShape(Rectangle())
+      .overlay(alignment:.topTrailing) {
+        if let preview, let excerptWidth,
+           let block = map.blocks.first(where:{ $0.targets.contains { $0.id == preview } }),
+           let item = block.targets.first(where:{ $0.id == preview }) {
+          let top = min(max(0,geo.size.height-108),max(0,block.center-54))
+          PassageExcerpt(row:item)
+            .frame(width:excerptWidth,height:108)
+            .offset(x:-geo.size.width-11,y:top)
+            .allowsHitTesting(false)
+        }
+      }
       .onContinuousHover { phase in
-        if case .active(let point) = phase { preview = map.nearest(vertical ? point.y : point.x)?.id }
+        if case .active(let point) = phase {
+          let id = map.nearest(vertical ? point.y : point.x)?.id
+          if preview != id { preview = id }
+        }
         else { preview = nil }
       }
       .onTapGesture { point in
         if let item = map.nearest(vertical ? point.y : point.x) { preview = nil; read(item) }
       }
     }.frame(width:vertical ? 42 : nil, height:vertical ? nil : 50)
-      .accessibilityAction { if let item = rows.last { read(item) } }
+      .accessibilityElement(children:.ignore)
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction {
+        if let item = rows.last(where:{ $0.entry.speech && !$0.entry.pending && $0.fixture == nil }) { read(item) }
+      }
       .accessibilityLabel("Transcript outline")
       .accessibilityHint("Hover to preview a passage or select it to read.")
   }

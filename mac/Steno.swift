@@ -135,6 +135,7 @@ struct SessionView: View {
   @ViewState private var initialTags = Set<String>()
   @ViewState private var startProblem = ""
   @ViewState private var requestedDocument: String?
+  @ViewState private var sharedSearchTarget: SharedSearchTarget?
   @ViewState private var workspaceSelection: ReaderGroup?
   @ViewState private var browsingWorkspace = false
   @ViewState private var workspaces: WorkspaceDirectory
@@ -245,6 +246,7 @@ struct SessionView: View {
     draft = StenoDraft()
     localTrack.clearIssue()
     book.connect(mic)
+    mic.playback = localTrack.playback
     // Attach the explicitly selected app only after mic authorization and
     // successful creation of an encrypted local record. Never reopen sharing on resume.
     mic.didBegin = { [weak book,weak pilot,weak localTrack] in
@@ -378,6 +380,7 @@ struct SessionView: View {
   private func showShared(_ group:ReaderGroup? = nil, browse:Bool = true, compose:Bool = false, document:String? = nil) {
     guard !privateBusy, let profile = workspaces.selected else { return }
     requestedDocument = document
+    sharedSearchTarget = nil
     workspaces.select(profile)
     if !compose || !workspace { workspaceSelection = group }
     browsingWorkspace = browse
@@ -453,7 +456,7 @@ struct SessionView: View {
 
   private var actions: [Action] {
     let shared: [Action] = workspace && canCompose && simulations.isEmpty ? [.newShared] : []
-    if workspace { return shared + [.solo,.switcher,.settings] + Appearance.allCases.map(Action.theme) }
+    if workspace { return shared + [.solo,.switcher,.find,.settings] + Appearance.allCases.map(Action.theme) }
     var available: [Action] = [.settings, .find]
     available.append(.switcher)
     available += shared
@@ -1046,6 +1049,23 @@ struct SessionView: View {
       .padding(.top, demo ? 0 : 8)
   }
 
+  private var visibleTranscript: UInt64? {
+    guard !workspace, !demo else { return nil }
+    if let active = book.active, !browsingPrivate { return active }
+    return book.expanded.last { $0 != book.active }
+  }
+
+  private var visibleSharedDocument: String? {
+    guard workspace, let roster = pilot.roster else { return nil }
+    if !browsingWorkspace, let live = roster.joined { return live.id }
+    return requestedDocument
+  }
+
+  private func openSearchDocument(_ room:String, phrase:UInt64?) {
+    if visibleSharedDocument != room { showShared(document:room) }
+    sharedSearchTarget = phrase.map { SharedSearchTarget(room:room,phrase:$0) }
+  }
+
   @ViewBuilder var overlay: some View {
     if let panel {
       ZStack {
@@ -1075,7 +1095,8 @@ struct SessionView: View {
             SearchPane(panel: $panel, room: workspace ? .solo : room,
                        workspaceName: !privateBusy && (!demo || workspace) ? workspaces.selected?.name : nil,
                        roster: pilot.roster, sharedLines: Array(pilot.vault?.store.lines.values ?? [:].values),
-                       sharedFirst: workspace, openShared: { showShared($0) }, openDocument: { showShared(document:$0) }, select: select,
+                       sharedFirst: workspace, openShared: { showShared($0) }, openDocument: openSearchDocument,
+                       currentTranscript:visibleTranscript,currentDocument:visibleSharedDocument, select: select,
                        library: conversations.filter { $0.key != .solo }, audiences: audiences,
                        notes: book, reveal: reveal, link: reviewLink, directory: openPeople) { hit in
               select(hit.room)
@@ -1230,6 +1251,9 @@ struct SessionView: View {
           browsingWorkspace = false
         }
       }
+      .onChange(of:requestedDocument) { _, id in
+        if sharedSearchTarget?.room != id { sharedSearchTarget = nil }
+      }
       .onChange(of:workspace) {
         if workspace { pilot.mic.refreshInputs() } else { mic.refreshInputs() }
       }
@@ -1282,7 +1306,7 @@ struct SessionView: View {
         VStack(spacing:0) {
           if !speechSetup.ready { SpeechSetupView(setup:speechSetup).padding(.top,24) }
           PilotView(config:profile.config,pilot:pilot,zoom:CGFloat(zoom),compose:$composingShared,name:profile.name,
-                  backRequest:sharedBack,canRecord:speechSetup.ready && pilot.roster?.documents == 1,openDocument:requestedDocument,create:{ newSteno($0) },selection:$workspaceSelection,browsing:$browsingWorkspace) {
+                  backRequest:sharedBack,canRecord:speechSetup.ready && pilot.roster?.documents == 1,openDocument:$requestedDocument,searchTarget:sharedSearchTarget,create:{ newSteno($0) },selection:$workspaceSelection,browsing:$browsingWorkspace) {
           workspaces.useLocally(); select(.solo)
           }.id(sharedPage)
         }

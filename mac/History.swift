@@ -275,7 +275,7 @@ final class Notebook: ObservableObject {
     catch { fail(); return nil }
   }
 
-  func reload(_ parent: UInt64 = 0, older: Bool = false, refreshAll: Bool = false) {
+  func reload(_ parent: UInt64 = 0, older: Bool = false, refreshAll: Bool = false, through target: UInt64? = nil) {
     guard ready else { return }
     do {
       let prior = parent == 0 ? items : children[parent] ?? []
@@ -283,10 +283,17 @@ final class Notebook: ObservableObject {
       var records = (older ? prior : []) + page.prefix(50)
       // Appending must preserve earlier pages and the reader’s scroll target.
       // Edits can affect an older page or its parent preview, so refetch those pages.
-      if !older && refreshAll {
-        while page.count > 50 && records.count < prior.count {
-          page = try HistoryDB.call("page", id: parent, before: records.last?.id).rows!
-          records += page.prefix(50)
+      if target != nil || (!older && refreshAll) {
+        // Materialize a search jump in one update. A phrase can have an older
+        // onset but a newer ID, so advance via the database's actual cursor.
+        var found = target == nil || records.contains { $0.id == target }
+        while page.count > 50 && (!found || (refreshAll && records.count < prior.count)) {
+          guard let cursor = records.last?.id else { throw HistoryError.invalid }
+          page = try HistoryDB.call("page", id:parent, before:cursor).rows!
+          guard page.last?.id != cursor else { throw HistoryError.invalid }
+          let batch = page.prefix(50)
+          if !found { found = batch.contains { $0.id == target } }
+          records += batch
         }
       } else if !older, let last = records.last, let pivot = prior.firstIndex(where: { $0.id == last.id }) {
         records += prior.dropFirst(pivot + 1)
@@ -506,19 +513,18 @@ final class Notebook: ObservableObject {
 
   func reveal(_ record: Record) {
     let root = record.parent ?? record.id
-    while ready && !items.contains(where: { $0.id == root }) && more.contains(0) {
-      reload(0, older: true)
+    if !items.contains(where: { $0.id == root }) && more.contains(0) {
+      reload(0, older:true, through:root)
     }
+    guard ready, items.contains(where:{ $0.id == root }) else { return }
     if expanded.contains(root) || record.parent != nil {
       expanded.removeAll { $0 == root }
       expanded.append(root)
     }
     if let parent = record.parent {
       loadMarks(parent)
-      reload(parent, refreshAll: true)
-      while ready && children[parent]?.contains(where: { $0.id == record.id }) == false && more.contains(parent) {
-        reload(parent, older: true)
-      }
+      reload(parent, refreshAll:true, through:record.id)
+      guard children[parent]?.contains(where:{ $0.id == record.id }) == true else { return }
     }
     target = record.id
     jump = UUID()

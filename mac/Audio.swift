@@ -210,6 +210,10 @@ final class AudioPipeline {
   private(set) var formatChanges = 0
   private let mono = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
   private var phrases: Phrases
+  // Both hooks run on the respective serial workers after resampling,
+  // before any VAD chunking or recognition.
+  var observePlayback: ((UnsafeBufferPointer<Float>) -> Void)?
+  var cleanMicrophone: ((UnsafeBufferPointer<Float>, Bool) -> [Float])?
 
   init(_ format: AVAudioFormat, decoder: DecoderSession,
        inference: PhraseQueue? = nil,
@@ -261,17 +265,23 @@ final class AudioPipeline {
       }
       if let error { throw error }
       if status == .error { throw AudioFailure("Couldn’t convert microphone audio.") }
-      try phrases.push(UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength)))
+      let pcm = UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength))
+      observePlayback?(pcm)
+      if let cleanMicrophone {
+        try cleanMicrophone(pcm,false).withUnsafeBufferPointer { try phrases.push($0) }
+      } else { try phrases.push(pcm) }
       if status != .haveData || out.frameLength == 0 { break }
     }
   }
 
   func finish() throws {
-    do { try convert(nil) }
-    catch {
-      try phrases.finish()
-      throw error
+    var failure: Error?
+    do { try convert(nil) } catch { failure = error }
+    if let cleanMicrophone {
+      let tail = cleanMicrophone(UnsafeBufferPointer(start:nil,count:0),true)
+      try tail.withUnsafeBufferPointer { try phrases.push($0) }
     }
     try phrases.finish()
+    if let failure { throw failure }
   }
 }

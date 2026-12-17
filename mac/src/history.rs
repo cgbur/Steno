@@ -330,17 +330,24 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
             return Ok(json!({"rows":rows}));
         }
         let person = q.get("withPerson").and_then(Value::as_str);
+        // Restrict both indexed and fallback candidates before applying the
+        // library limits. Newer text elsewhere must never hide older matches.
+        let thread = match q.get("id") {
+            Some(value) => value.as_i64().filter(|n| *n >= 0).ok_or_else(invalid)?,
+            None => 0,
+        };
         let mut stmt = db.prepare(
             "WITH scoped AS (
-            SELECT id FROM records WHERE coalesce(parent,id) IN (SELECT thread FROM people WHERE name=?3)
+            SELECT id FROM records WHERE (?4=0 OR parent=?4)
+              AND (?3 IS NULL OR coalesce(parent,id) IN (SELECT thread FROM people WHERE name=?3))
           ), exact AS (
-            SELECT rowid FROM terms WHERE terms MATCH ?1 AND (?3 IS NULL OR rowid IN scoped)
+            SELECT rowid FROM terms WHERE terms MATCH ?1 AND ((?3 IS NULL AND ?4=0) OR rowid IN scoped)
               AND (?2=0 OR rowid IN (SELECT phrase FROM marks))
               ORDER BY rowid DESC LIMIT 160
           ), recent AS (
-            SELECT id FROM records WHERE removed=0 AND body<>'' AND ?2=0 AND (?3 IS NULL OR id IN scoped) ORDER BY id DESC LIMIT 240
+            SELECT id FROM records WHERE removed=0 AND body<>'' AND ?2=0 AND ((?3 IS NULL AND ?4=0) OR id IN scoped) ORDER BY id DESC LIMIT 240
           ), marked AS (
-            SELECT phrase FROM marks WHERE ?2=1 AND (?3 IS NULL OR phrase IN scoped) ORDER BY phrase DESC LIMIT 240
+            SELECT phrase FROM marks WHERE ?2=1 AND ((?3 IS NULL AND ?4=0) OR phrase IN scoped) ORDER BY phrase DESC LIMIT 240
           ) SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,
                 (SELECT nullif(substr(s.body,1,120),'') FROM records s WHERE s.id=r.parent),
                 id IN (SELECT phrase FROM marks),
@@ -350,7 +357,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
             ORDER BY id DESC",
         )?;
         let rows = stmt
-            .query_map(params![query, op == "bookmarks", person], |row| {
+            .query_map(params![query, op == "bookmarks", person, thread], |row| {
                 let mut value = record(row)?;
                 value["bookmarked"] = json!(row.get::<_, bool>(8)?);
                 Ok(value)
@@ -562,6 +569,17 @@ mod tests {
         )?;
         assert_eq!(got["rows"][0]["id"], 1);
         assert_eq!(got["rows"][0]["markCount"], 1);
+        for text in ["", "ferry"] {
+            let scoped = run(&mut db, &json!({"op":"search","id":1,"text":text}))?;
+            assert_eq!(scoped["rows"].as_array().unwrap().len(), 1);
+            assert_eq!(scoped["rows"][0]["id"], 2);
+            let unrelated = run(
+                &mut db,
+                &json!({"op":"search","id":1,"text":text,"withPerson":"Absent"}),
+            )?;
+            assert!(unrelated["rows"].as_array().unwrap().is_empty());
+        }
+        assert!(run(&mut db, &json!({"op":"search","id":-1})).is_err());
         for op in ["search", "bookmarks"] {
             for text in ["", "ferry"] {
                 let scoped = run(

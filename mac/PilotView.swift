@@ -38,7 +38,8 @@ struct PilotView: View {
   let name: String
   var backRequest = 0
   var canRecord = true
-  var openDocument: String? = nil
+  var openDocument: Binding<String?>? = nil
+  var searchTarget: SharedSearchTarget? = nil
   var create: ((Set<String>) -> Void)? = nil
   @Binding var selection: ReaderGroup?
   @Binding var browsing: Bool
@@ -55,19 +56,22 @@ struct PilotView: View {
   @ViewState private var verify: PilotMember?
   @ViewState private var query = ""
   @ViewState private var composing = false
-  @ViewState private var history: String?
+  @ViewState private var localHistory: String?
+  private var history: String? {
+    get { (openDocument ?? $localHistory).wrappedValue }
+    nonmutating set { (openDocument ?? $localHistory).wrappedValue = newValue }
+  }
   @FocusState private var finding: Bool
   var body: some View {
     Group {
       if let roster = pilot.roster, let room = roster.joined, !browsing {
         PilotLive(pilot:pilot,mic:pilot.mic,roster:roster,room:room,zoom:zoom,verify:{ verify = $0 },
-                  backRequest:backRequest, browse:{ browsing = true })
+                  backRequest:backRequest, searchTarget:searchTarget, browse:{ browsing = true })
           .id(room.id)
       } else {
         lobby.onChange(of:backRequest) { goBack() }
       }
     }.frame(maxWidth:.infinity,maxHeight:.infinity)
-      .onChange(of:openDocument,initial:true) { _,document in if let document { history = document } }
       .onChange(of:pilot.roster?.me) { if pilot.roster != nil { invite = ""; joining = false } }
       .onChange(of:pilot.roster?.joined?.id) { _,id in
         browsing = false
@@ -308,13 +312,22 @@ struct PilotView: View {
             Text(title).font(.system(size:27,weight:.medium,design:.serif))
           }
           GeometryReader { bounds in
-            ScrollView {
-              PilotText(pilot:pilot,roster:roster,room:history)
-                .frame(width:max(1,bounds.size.width - 18),alignment:.leading)
+            let match = searchTarget?.room == history ? searchTarget : nil
+            ScrollViewReader { reader in
+              ScrollView {
+                PilotText(pilot:pilot,roster:roster,room:history,highlight:match?.phrase)
+                  .frame(width:max(1,bounds.size.width - 18),alignment:.leading)
+              }
+              .frame(width:bounds.size.width,height:bounds.size.height)
+              .defaultScrollAnchor(live ? .bottom : .top,for:.initialOffset)
+              .defaultScrollAnchor(live && match == nil ? .bottom : .top,for:.sizeChanges)
+              .onChange(of:match,initial:true) { _, target in
+                guard let target else { return }
+                let blocks = Moment.group(pilot.speech(in:history,roster:roster).rows)
+                let id = Moment.anchor(for:target.phrase,in:blocks)
+                DispatchQueue.main.async { reader.scrollTo(id,anchor:.center) }
+              }
             }
-            .frame(width:bounds.size.width,height:bounds.size.height)
-            .defaultScrollAnchor(live ? .bottom : .top,for:.initialOffset)
-            .defaultScrollAnchor(live ? .bottom : .top,for:.sizeChanges)
           }.id(history)
         } else {
           directory(roster)
@@ -465,6 +478,7 @@ private struct PilotText: View {
   @ObservedObject var pilot: Pilot
   let roster: PilotRoster
   let room: String
+  let highlight: UInt64?
   @ViewState private var original = false
   @ViewState private var editing: PilotLine?
   @ViewState private var deleting: PilotLine?
@@ -487,7 +501,7 @@ private struct PilotText: View {
     VStack(alignment:.leading,spacing:8) {
       if !rows.isEmpty {
         MicVersions(speech:speech,original:$original)
-        TranscriptPage(blocks:Moment.group(rows),wide:false,highlight:nil,solo:editable,allowEdits:editable,
+        TranscriptPage(blocks:Moment.group(rows),wide:false,highlight:highlight,solo:editable,allowEdits:editable,
                        edit:{ editing = phrase($0) },redact:{ deleting = phrase($0) })
           .environment(\.liveNames,rows.reduce(into:[String]()){ names,line in
             if !names.contains(line.author) { names.append(line.author) }
@@ -525,6 +539,7 @@ private struct PilotLive: View {
   let zoom: CGFloat
   let verify: (PilotMember) -> Void
   let backRequest: Int
+  let searchTarget: SharedSearchTarget?
   let browse: () -> Void
   @ViewState private var expanded = false
   @ViewState private var ready = false
@@ -592,13 +607,18 @@ private struct PilotLive: View {
                          edit:{ _ in },redact:{ _ in })
             .environment(\.readingSize,18+zoom*1.5)
             .padding(.trailing,14)
-        }.onAppear {
+        }.onChange(of:searchTarget,initial:true) { _, _ in
           if let id = readFrom ?? speech.last?.id {
             let anchor = Moment.anchor(for:id,in:blocks)
             DispatchQueue.main.async { reader.scrollTo(anchor,anchor:.center) }
           }
         }
       }
+    }
+    .onChange(of:searchTarget,initial:true) { _, target in
+      guard let target, target.room == room.id else { return }
+      readFrom = target.phrase
+      expanded = true
     }
     .onChange(of:backRequest) {
       guard !ready, !pilot.leaveWarning else { return }
