@@ -44,6 +44,61 @@ fn send(to: &str) -> Action {
     }
 }
 #[test]
+fn workspace_probe_is_only_a_direct_invocation() {
+    let probe = json!({"check":"workspace"});
+    assert!(matches!(
+        serde_json::from_value::<Invocation>(probe.clone()),
+        Ok(Invocation::Probe(Probe::Workspace {}))
+    ));
+    assert!(parse(&probe.to_string()).is_err());
+    for invalid in [
+        json!({"check":"workspace","requestContext":{}}),
+        json!({"check":"workspace","body":null}),
+        json!({"check":"workspace","table":"other"}),
+        json!({"check":"members"}),
+        json!({"action":"workspace"}),
+    ] {
+        assert!(serde_json::from_value::<Invocation>(invalid).is_err());
+    }
+    let wrapper = json!({"requestContext":{"apiId":"id","stage":"pilot","connectionId":"socket","routeKey":"$default"},"body":probe.to_string(),"check":"workspace"});
+    assert!(matches!(
+        serde_json::from_value::<Invocation>(wrapper),
+        Ok(Invocation::Gateway(_))
+    ));
+}
+
+#[test]
+fn workspace_probe_requires_a_consistent_saved_roster_and_discloses_no_data() {
+    let mut w = setup();
+    w.version = 9;
+    let mut roster = serde_json::to_value(w).unwrap();
+    // Existing deployments predate document subscriptions and incarnations.
+    for member in roster["members"].as_object_mut().unwrap().values_mut() {
+        member.as_object_mut().unwrap().remove("documents");
+        member.as_object_mut().unwrap().remove("incarnation");
+    }
+    let mut row = key("workspace", "v1");
+    row.insert("data".into(), A::S(roster.to_string()));
+    row.insert("revision".into(), A::N("9".into()));
+    let report = |item: &HashMap<String, A>| check_workspace(decode_workspace(item).map(Some), 45);
+    assert_eq!(
+        report(&row),
+        json!({"healthy":true,"documents":1,"retentionDays":45})
+    );
+    let unhealthy = json!({"healthy":false,"documents":1,"retentionDays":45});
+    assert_eq!(check_workspace(Ok(None), 45), unhealthy);
+    assert_eq!(check_workspace(Err("read"), 45), unhealthy);
+    row.insert("revision".into(), A::N("10".into()));
+    assert_eq!(report(&row), unhealthy);
+    row.insert("revision".into(), A::N("9".into()));
+    roster["owner"] = json!(digest("absent"));
+    row.insert("data".into(), A::S(roster.to_string()));
+    assert_eq!(report(&row), unhealthy);
+    row.insert("data".into(), A::S("invalid".into()));
+    assert_eq!(report(&row), unhealthy);
+}
+
+#[test]
 fn one_time_invite_and_device_binding() {
     let mut w = setup();
     let mut d = user("D");

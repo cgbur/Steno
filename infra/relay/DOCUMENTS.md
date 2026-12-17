@@ -58,6 +58,10 @@ A room manifest stores the original recorder and reader identities bound to thei
 
 The relay sees room membership, presence, envelope sizes, timing, ordering, editor IDs and tombstones. It enforces write authorization but cannot validate sealed plaintext. A malicious service can withhold or replay data. Clients must persist the highest authenticated revision and final tombstones. A fresh device cannot establish completeness from the service alone. Recipients must authenticate payloads, reject invalid identities, and compare trusted keys outside the service.
 
+## Code-only upgrade check
+
+An operator with direct Lambda invocation permission can send exactly `{"check":"workspace"}`. Expect `{"healthy":true,"documents":1,"retentionDays":30}` with the configured retention period. This checks a strongly consistent read of an initialized workspace, including the revision and owner membership. A missing, unreadable or inconsistent workspace returns `healthy:false`. The check never sends a socket frame, changes the roster or returns identifiers. API Gateway wraps incoming commands in a separate event and cannot trigger it. Test real connections and writes separately.
+
 ## Local checks
 
 From `infra/relay`, run `cargo test --locked --offline --all-targets` and `cargo clippy --locked --offline --all-targets -- -D warnings` with cached dependencies. The rehearsal uses in-memory storage and no network. Its reconnect test covers out-of-order inserts, edits, final redaction and pagination. A real deployment still needs a smoke test for conditional writes, throughput and reconnecting clients. Each write scales with audience size. Keep bursts and backfill concurrency low under the pilot table's capacity limits.

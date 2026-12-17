@@ -41,6 +41,18 @@ enum SessionCheck {
     let app = NSApplication.shared
     app.appearance = NSAppearance(named: .aqua)
     window.titlebarAppearsTransparent = true
+    if CommandLine.arguments.contains("--outlines") {
+      let rows = OutlineStudy.sample
+      window.contentView = NSHostingView(rootView:OutlineStudy(rows:rows))
+      window.orderBack(nil)
+      Task { @MainActor in
+        await render("outlines",compact:true)
+        await render("outlines-dark",dark:true,compact:true)
+        exit(0)
+      }
+      app.run()
+      exit(1)
+    }
     window.contentView = NSHostingView(rootView: Root())
     window.center()
     window.orderBack(nil)
@@ -268,11 +280,15 @@ extension SessionView {
       precondition(doc.text.attribute(.backgroundColor,at:0,effectiveRange:nil) == nil)
       DemoAudience.check()
       await SessionCheck.render("empty")
+      speechSetup.phase = .fetching(ModelStore.detectorShare * 0.5)
+      await SessionCheck.render("model-detector",short:true)
       speechSetup.phase = .fetching(0.42)
       await SessionCheck.render("model-loading",short:true)
       precondition(primaryAction == nil && !actions.contains(.startMic))
       precondition(handleCaptureKey(SessionCheck.shortcut("n")))
       precondition(book.active == nil && !mic.active)
+      speechSetup.phase = .fetching(ModelStore.detectorShare + ModelStore.checkingFile * (1-ModelStore.detectorShare))
+      await SessionCheck.render("model-verify",dark:true,short:true)
       speechSetup.phase = .failed("Check your internet connection and try again.")
       await SessionCheck.render("model-offline",dark:true,short:true)
       speechSetup.phase = .ready
@@ -420,6 +436,20 @@ extension SessionView {
       stopTranscript()
       pilot.stop()
       book.remove(recordingID)
+      newSteno()
+      draft.text = "The riverside trail"
+      startDraft()
+      let studyID = book.active!
+      let base = st_ms()
+      for line in OutlineStudy.sample {
+        mic.update(.speech,base+line.entry.ms)
+        mic.commit(line.entry.text,base+line.entry.ms)
+      }
+      try? await Task.sleep(for:.seconds(2))
+      await SessionCheck.render("pages")
+      await SessionCheck.render("pages-dark",dark:true,compact:true)
+      stopTranscript()
+      book.remove(studyID)
       print("Host quick start, live correction and remote redaction into encrypted local history passed")
       try! FileManager.default.removeItem(at:folder)
       precondition(book.saveNote("Standalone route map"))
@@ -709,12 +739,13 @@ extension SessionView {
       select(.library)
       joinDemo(preview:true)
       precondition(practicing && !mic.active && !mic.finishing)
-      precondition(StripLayout(count:0,progress:0,width:240).index(at:120) == nil)
-      let map = StripLayout(count:3,progress:2.5,width:240)
-      precondition(map.fraction(2) == 0.5 && map.index(at:0) == nil)
-      precondition(map.index(at:map.left+1) == 0 && map.index(at:map.left+2.2*map.step) == 2)
-      let fullMap = StripLayout(count:80,progress:80,width:240)
-      precondition(fullMap.index(at:120) == 40 && fullMap.index(at:240) == 79)
+      let passages = Moment.fixtures().filter { $0.entry.speech }
+      let map = PassageMap(passages,width:680)
+      precondition(map.blocks.map(\.first.id) == Moment.group(passages).map(\.id))
+      precondition(PassageMap([],width:100).nearest(40) == nil && map.nearest(0) == nil)
+      for block in map.blocks { precondition(map.nearest(block.center)?.id == block.first.id) }
+      let dense = PassageMap(passages,width:44)
+      precondition(dense.blocks.count == 4 && dense.blocks.first?.first.id == passages.first?.id)
       let weights = SpeakerWash(messages,names:["You","Maya","Leo"]).weights
       precondition(abs(weights.reduce(0,+)-1) < 0.001 && weights[2] > weights[0])
       await SessionCheck.render("stage-idle")

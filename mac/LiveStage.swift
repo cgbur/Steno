@@ -44,75 +44,6 @@ struct StageButton: View {
   }
 }
 
-// Use the same fractional layout for drawing and hit testing during the reveal.
-struct StripLayout {
-  let count: Int
-  let length: CGFloat
-  let step: CGFloat
-  let left: CGFloat
-  init(count:Int, progress:CGFloat, width:CGFloat) {
-    self.count = count
-    length = min(CGFloat(count),max(0,progress))
-    step = min(43,width/max(1,length))
-    left = (width - step*length)/2
-  }
-  func index(at x:CGFloat) -> Int? {
-    guard step > 0, length > 0, x >= left, x <= left + length*step else { return nil }
-    return min(count-1,Int(ceil(length))-1,Int((x-left)/step))
-  }
-  func fraction(_ i:Int) -> CGFloat { min(1,max(0,length-CGFloat(i))) }
-}
-
-private struct ConversationStrip: View, Animatable {
-  let rows:[Message]
-  let tint:(String)->Color
-  @Binding var preview: UInt64?
-  let read:(Message)->Void
-  let local: Bool
-  var progress: CGFloat
-  var animatableData: CGFloat {
-    get { progress }
-    set { progress = newValue }
-  }
-
-  var body: some View {
-    GeometryReader { geo in
-      let map = StripLayout(count:rows.count,progress:progress,width:geo.size.width)
-      Canvas { context,size in
-        let shown = Int(ceil(map.length))
-        let samples = min(shown, max(1,Int(size.width)))
-        guard samples > 0 else { return }
-        let gap = min(4,map.step * 0.13)
-        for i in 0..<samples {
-          let n = i == samples-1 ? shown-1 : i * shown / samples
-          let item = rows[n]
-          let weight = map.fraction(n)
-          let emphasis = preview.map { $0 == item.id ? CGFloat(1) : 0 } ?? (weight-map.fraction(n+1))
-          // Each mark represents a phrase. Its height hints at the length
-          // of the text, independent of the input and the microphone level.
-          let scale = local ? CGFloat(min(160,item.entry.text.utf16.count)) / 160 : 0
-          let h = 2.5 + scale * 5 + 1.5 * emphasis
-          let x = map.left + map.step * CGFloat(n)
-          let width = max(1,map.step-gap) * weight
-          let rect = CGRect(x:x,y:12-h/2,width:width,height:h)
-          let alpha = Double(weight * (0.42 + emphasis * 0.56))
-          context.fill(Path(roundedRect:rect,cornerRadius:min(h/2,width/2)),
-                       with:.color(tint(item.author).opacity(alpha)))
-        }
-      }.contentShape(Rectangle())
-        .onContinuousHover { phase in
-          if case .active(let p) = phase, let i = map.index(at:p.x) {
-            if preview != rows[i].id { preview = rows[i].id }
-          } else { preview = nil }
-        }
-        .onTapGesture { p in
-          if let i = map.index(at:p.x) { preview = nil; read(rows[i]) }
-        }
-    }.frame(height:24)
-      .accessibilityLabel("Conversation history").accessibilityHint("Open Transcript to read all phrases.")
-  }
-}
-
 // A head-truncated multiline Text can drop words in the middle of a sentence.
 // Keep a continuous excerpt from the end. The full transcript always uses the original.
 enum ReadingExcerpt {
@@ -404,14 +335,13 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
             .frame(width:column)
           VStack(spacing:1) {
             if headline == nil && (people.count > 1 || people.first != "You") { audience(short) }
-            ConversationStrip(rows:rows,tint:color,preview:$preview,read:reveal,local:headline != nil,progress:CGFloat(rows.count))
+            PassageStrip(rows:rows,preview:$preview,read:reveal)
               .overlay(alignment:.top) {
                 if headline != nil, let preview, let item = rows.last(where: { $0.id == preview }) {
                   Text(clock(item.entry.ms)).font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary).offset(y:-17).allowsHitTesting(false)
                 }
               }
-              .animation(reduced ? nil : .easeInOut(duration:1.8),value:rows.count)
           }.frame(width:column).padding(.bottom,short ? 9 : 22)
         }
         HStack(spacing:4) {

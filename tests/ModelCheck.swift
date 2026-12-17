@@ -67,6 +67,7 @@ private final class Observations: @unchecked Sendable {
     }
     let values = observations.progress
     precondition(values.first == 0 && values.last == 1 && values.count > 2 && values == values.sorted())
+    precondition(values.dropLast().last == ModelStore.checkingFile)
     precondition(installed == first.file)
     let attrs = try fs.attributesOfItem(atPath: root.path)
     precondition(attrs[.posixPermissions] as? Int == 0o700)

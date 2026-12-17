@@ -26,6 +26,9 @@ enum ModelStore {
       .appendingPathComponent("Models", isDirectory: true)
   }
 
+  static let detectorShare = Double(silero.bytes) / Double(nano.bytes + silero.bytes)
+  static let checkingFile = 0.999
+
   static func prepare(progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
     try Task.checkCancellation()
     if let local = bundled(nano), bundled(silero) != nil { progress(1); return local }
@@ -41,7 +44,7 @@ enum ModelStore {
   }
 
   static func prepare(in root: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-    let fraction = Double(silero.bytes) / Double(nano.bytes + silero.bytes)
+    let fraction = detectorShare
     // On cached launches keep the UI in "checking" until both models pass.
     _ = try await detector(root).prepare(progress: { value in
       if value < 1 { progress(value * fraction) }
@@ -153,6 +156,7 @@ struct ModelCache {
       defer { try? manager.removeItem(at: stage) }
       progress(0)
       try await ModelDownload(pin: pin, destination: stage, progress: progress).fetch(configuration)
+      progress(ModelStore.checkingFile)
       try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stage.path)
       guard try pin.valid(stage) else { throw AudioFailure("The speech download failed verification. Please retry.") }
       try open(stage)

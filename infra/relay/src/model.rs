@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod documents;
 pub use documents::*;
 
+pub const DOCUMENTS_VERSION: u8 = 1;
 pub const MAIL_LIFETIME: u64 = 7 * 86400;
 const INVITE_LIFETIME: u64 = 24 * 60 * 60;
 
@@ -243,6 +244,11 @@ impl Workspace {
             .filter(move |(_, m)| m.until > now && !m.socket.is_empty())
             .map(|(id, m)| (id, m.socket.as_str()))
     }
+    pub fn owner(&self) -> Option<&str> {
+        self.members
+            .contains_key(&self.owner)
+            .then_some(&self.owner)
+    }
     pub fn view(&self, id: &str) -> Value {
         let members: Vec<_> = self
             .members
@@ -263,7 +269,7 @@ impl Workspace {
                 value
             })
             .collect();
-        json!({"type":"workspace","documents":1,"retentionDays":self.retention_days.unwrap_or(DEFAULT_DAYS),"version":self.version,"me":id,"owner":self.owner==id,"members":members,"rooms":rooms})
+        json!({"type":"workspace","documents":DOCUMENTS_VERSION,"retentionDays":self.retention_days.unwrap_or(DEFAULT_DAYS),"version":self.version,"me":id,"owner":self.owner()==Some(id),"members":members,"rooms":rooms})
     }
     pub fn apply(&mut self, id: &str, action: &Action, now: u64) -> Result<Effect> {
         if !self.members.contains_key(id) {

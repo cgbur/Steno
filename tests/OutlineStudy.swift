@@ -1,0 +1,38 @@
+import SwiftUI
+
+// Isolated design comparison. The release links only the selected design.
+struct OutlineStudy: View {
+  static var sample:[Message] {
+    var t: UInt64 = 0
+    return Moment.fixtures().filter { $0.entry.speech }.enumerated().map { i, row in
+      let pause = [3,11,16,18,23,31,34,39,44,51,59].contains(i) ? 21_000 : 0
+      let brief = i.isMultiple(of:5)
+      let words = brief ? "That works." : i.isMultiple(of:3) ? "If we all leave the station together, we’ll have at least an hour before the path starts getting busy." : row.entry.text
+      t += UInt64(pause + words.utf8.count * 60)
+      return Message(entry:Entry(id:row.id,ms:t,unixMS:t,pending:false,text:words,speech:true),author:"You")
+    }
+  }
+  let rows: [Message]
+  @ViewState private var preview:UInt64?
+  var body: some View {
+    VStack(alignment:.leading,spacing:22) {
+      Text("Steno.").font(.system(size:28,weight:.bold,design:.serif).italic())
+      Spacer()
+      Text(rows.last?.entry.text ?? "")
+        .font(.system(size:34,design:.serif)).lineSpacing(4)
+      Spacer()
+      Group {
+        Text("01    Pages")
+        PassageStrip(rows:rows,preview:$preview,read:{_ in})
+        Divider()
+        Text("02    Tide")
+        QuietTide(rows:rows,preview:$preview,read:{_ in})
+        Divider()
+        Text("03    Score")
+        QuietScore(rows:rows,preview:$preview,read:{_ in})
+      }.font(.system(size:13,weight:.medium)).foregroundStyle(.secondary)
+      Spacer()
+    }.padding(.horizontal,78).padding(.vertical,40)
+      .background(ReadingPaper(speakers:SpeakerWash(rows,names:["You"])))
+  }
+}

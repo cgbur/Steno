@@ -18,6 +18,38 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+// API Gateway wraps client input in Event.body. Only an exact top-level
+// invocation can probe the table, with no input-controlled key or table name.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Invocation {
+    Gateway(Event),
+    Probe(Probe),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "check", rename_all = "camelCase", deny_unknown_fields)]
+enum Probe {
+    Workspace {},
+}
+
+fn check_workspace(result: Result<Option<Workspace>>, days: u64) -> Value {
+    let healthy = matches!(result, Ok(Some(w)) if w.owner().is_some());
+    json!({"healthy":healthy,"documents":DOCUMENTS_VERSION,"retentionDays":days})
+}
+
+fn decode_workspace(item: &HashMap<String, A>) -> Result<Workspace> {
+    let encoded = item
+        .get("data")
+        .and_then(|x| x.as_s().ok())
+        .ok_or("format")?;
+    let w: Workspace = serde_json::from_str(encoded).map_err(|_| "format")?;
+    if w.version == 0 || item.get("revision") != Some(&A::N(w.version.to_string())) {
+        return Err("revision");
+    }
+    Ok(w)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Event {
@@ -134,7 +166,7 @@ impl Server {
             code: header("X-Steno-Invite").into(),
         })
     }
-    async fn read(&self) -> Result<Workspace> {
+    async fn read(&self) -> Result<Option<Workspace>> {
         let item = self
             .db
             .get_item()
@@ -145,13 +177,7 @@ impl Server {
             .await
             .map_err(|_| "read")?
             .item;
-        match item {
-            None => Ok(Workspace::default()),
-            Some(v) => {
-                serde_json::from_str(v.get("data").and_then(|x| x.as_s().ok()).ok_or("format")?)
-                    .map_err(|_| "format")
-            }
-        }
+        item.as_ref().map(decode_workspace).transpose()
     }
     async fn save(&self, w: &mut Workspace) -> Result<bool> {
         let old = w.version;
@@ -302,7 +328,7 @@ impl Server {
             _ => return Err("route"),
         };
         for _ in 0..4 {
-            let mut w = self.read().await?;
+            let mut w = self.read().await?.unwrap_or_default();
             w.retention_days = Some(self.retention_days);
             let time = now();
             let expired = w.prune(time);
@@ -424,9 +450,15 @@ async fn main() -> std::result::Result<(), Error> {
             .build()?,
     };
     let server = &server;
-    run(service_fn(|e: LambdaEvent<Event>| async move {
-        let ctx = &e.payload.request_context;
-        let status = match server.handle(&e.payload).await {
+    run(service_fn(|e: LambdaEvent<Invocation>| async move {
+        let event = match e.payload {
+            Invocation::Gateway(event) => event,
+            Invocation::Probe(Probe::Workspace {}) => {
+                return Ok::<_, Error>(check_workspace(server.read().await, server.retention_days));
+            }
+        };
+        let ctx = &event.request_context;
+        let status = match server.handle(&event).await {
             Ok(()) => 200,
             Err(_)
                 if ctx.route_key == "$default"

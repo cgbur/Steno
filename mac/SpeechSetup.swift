@@ -60,10 +60,26 @@ import SwiftUI
 struct SpeechSetupView: View {
   @ObservedObject var setup: SpeechSetup
 
+  private var model: (name:String, bytes:Int64, fraction:Double) {
+    guard case .fetching(let progress) = setup.phase else { return ("",0,0) }
+    let boundary = ModelStore.detectorShare
+    if progress < boundary {
+      return ("Silero VAD",ModelStore.silero.bytes,progress / boundary)
+    }
+    return ("Cohere Transcribe Nano",ModelStore.nano.bytes,(progress-boundary)/(1-boundary))
+  }
+  private var verifying:Bool { model.fraction >= ModelStore.checkingFile - 1e-10 }
+  private var detail: String {
+    let size = ByteCountFormatter.string(fromByteCount:model.bytes,countStyle:.file)
+    if verifying { return "\(model.name) · Checking file integrity" }
+    let current = ByteCountFormatter.string(fromByteCount:Int64(Double(model.bytes)*model.fraction),countStyle:.file)
+    return "\(model.name) · \(current) of \(size)"
+  }
+
   private var status: String {
     switch setup.phase {
     case .checking: "Checking speech models…"
-    case .fetching(let value): value >= 0.99 ? "Verifying download…" : "Downloading speech models"
+    case .fetching: verifying ? "Verifying download…" : model.fraction == 0 ? "Connecting to Hugging Face…" : "Downloading speech models"
     case .failed: "Speech setup interrupted"
     case .deferred: "Download to transcribe offline"
     case .ready: ""
@@ -78,13 +94,23 @@ struct SpeechSetupView: View {
         HStack {
           Text(status).font(.system(size:14,weight:.semibold))
           Spacer()
-          if case .fetching(let value) = setup.phase, value < 0.99 {
-            Text(value,format:.percent.precision(.fractionLength(0))).monospacedDigit().foregroundStyle(.secondary)
+          if case .fetching(let value) = setup.phase, !verifying {
+            Text(value > 0 && value < 0.01 ? "<1%" : value.formatted(.percent.precision(.fractionLength(0))))
+              .monospacedDigit().foregroundStyle(.secondary)
           }
         }
         if case .fetching(let value) = setup.phase {
-          ProgressView(value:value).progressViewStyle(.linear).tint(StageInk.accent)
-          Text("529 MB from Hugging Face · Audio stays on this Mac")
+          Capsule().fill(.primary.opacity(0.08)).frame(height:5)
+            .overlay(alignment:.leading) {
+              GeometryReader { geo in
+                Capsule().fill(StageInk.accent)
+                  .frame(width:value > 0 ? max(5,geo.size.width * value) : 0)
+              }
+            }.accessibilityElement().accessibilityLabel("Overall download")
+            .accessibilityValue(Text(value,format:.percent))
+          Text(detail).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            .fixedSize(horizontal:false,vertical:true)
+          Text("529 MB from Hugging Face · Transcribes offline")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         } else if case .failed(let reason) = setup.phase {
           Text(reason).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
