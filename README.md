@@ -2,7 +2,9 @@
 
 Steno is a private transcript library for macOS. Transcribe a conversation, find the words you need and give your agent a link to that thread. Speech recognition and search run on your Mac. Keep using your usual calling app for audio.
 
-**Local developer preview.** Personal transcription, encrypted history, search, editing and copying work locally. Start with a microphone and optionally include the output of one playing app. Sources identify inputs, never individual speakers. See [One meeting, one Steno](docs/one-recorder.md) for the design and remaining limits. Developer builds include scripted examples. Packaged builds hide them and ignore demo flags. Shared delivery requires a configured workspace or the [local encrypted mailbox](docs/mailbox.md) exercise. Use **Copy thread link** to ask your agent about a conversation while it’s happening or revisit a saved decision later. The [read-only MCP helper](docs/agent.md) requires explicit approval for one thread at a time.
+**Local preview · Apple silicon, macOS 15+**
+
+Personal transcription, encrypted history, search, editing and copying work locally. Start with a microphone and optionally include the output of one playing app. Sources identify inputs, never individual speakers. See [One meeting, one Steno](docs/one-recorder.md) for the design and remaining limits. Developer builds include scripted examples. Packaged builds hide them and ignore demo flags. Shared delivery requires a configured workspace or the [local encrypted mailbox](docs/mailbox.md) exercise. Use **Copy thread link** to ask your agent about a conversation while it’s happening or revisit a saved decision later. The [read-only MCP helper](docs/agent.md) requires explicit approval for one thread at a time.
 
 The [workspace pilot](infra/README.md) is a separate opt-in test path. The default build includes no hosted credentials. To make an invite-only DMG for an existing workspace, follow [Package a workspace pilot](infra/README.md#package-a-workspace-pilot). For a local Apple silicon disk image, run `./tools/package-mac.sh`. The script verifies the mounted app, helper and checksum. Distribution with Developer ID and notarization uses `--distribute` and requires a configured signing identity and notary profile.
 
@@ -43,11 +45,11 @@ The [EN2002b recordings](https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorp
 
 Choose **Shared transcripts**. Sign in with Google on your enrolled Mac. Any member can choose **Copy invite**. Send the link privately. It works once within 24 hours and replaces your previous unused link. The recipient pastes it into Steno and chooses **Join with Google**. Both people select **Verify**, compare device codes over a separate call and choose **Codes match** only if they match.
 
-In a live Steno, type a space and **@** in the title, then select a verified workspace reader. Repeat for more people. Choosing a name only stages the recipients. **Share from now** sends the title with new eligible speech once the workspace confirms the readers. The boundary phrase can be omitted. Anyone in the audience can open **View** without contributing audio. **Stop sharing** keeps the local transcript running. Start a new sharing interval to change the audience.
+In a connected development build, use **⌘N**, type a title and add verified readers with **@** and Tab. **Start & share** begins recording. You can also tag people while recording and choose **Share full transcript** to include earlier speech. Readers can open multiple live transcripts with their mic off. ⌘K searches shared text locally. Select a timestamp to correct or redact a phrase.
 
-**Use test content.** Each sharing interval has its own encrypted workspace copy. The temporary mailbox is cleared on receipt or expires after seven days. Offline readers must reconnect in that window. Local corrections, deletions and redactions do **not** recall shared copies. Whole-history grants, merged private and shared search and collaborative redactions are [proposed work](docs/one-recorder.md).
+**Use test content.** The [one-recorder flow](docs/one-recorder.md) and [versioned relay](infra/relay/DOCUMENTS.md) run in the local test suite. Existing hosted pilots need a separate update. A workspace document lasts 30 days by default. An offline reader who misses that window can miss changes. Exports and independent copies can’t be recalled.
 
-Under **My transcripts**, choose a row’s **••• → Delete transcript** to remove one item. The header’s **••• → Delete transcripts by date** previews completed private transcripts started before local midnight on the selected day, or all completed transcripts. Check the count before confirming. Shared transcripts stay untouched.
+Under **My transcripts**, choose a row’s **••• → Delete transcript** or **Manage Stenos** in Settings. Personal cleanup defaults to off. It offers a preview, a date cutoff or an optional automatic policy for completed local transcripts. Shared copies stay untouched.
 
 ## Developer examples
 
@@ -92,7 +94,7 @@ The audio script uses installed macOS Samantha and Eddy (English US) voices and 
 
 ## Privacy and limits
 
-Microphone and optional selected-app audio are processed in memory. There is no cloud transcription fallback. Steno stores personal text, timestamps and the search index in `~/Library/Application Support/<bundle identifier>/notes.sqlite3`. Rust checks [SQLCipher](https://www.zetetic.net/sqlcipher/sqlcipher-api/) before using the database. A random 32-byte secret is kept in a [non-syncing Keychain item](https://developer.apple.com/documentation/security/ksecattrsynchronizable). An unavailable key or unreadable database blocks access. Keep the original file and key together. There is no recovery service or automatic expiry.
+Microphone and optional selected-app audio are processed in memory. There is no cloud transcription fallback. Steno stores personal text, timestamps and the search index in `~/Library/Application Support/<bundle identifier>/notes.sqlite3`. Rust checks [SQLCipher](https://www.zetetic.net/sqlcipher/sqlcipher-api/) before using the database. A random 32-byte secret is kept in a [non-syncing Keychain item](https://developer.apple.com/documentation/security/ksecattrsynchronizable). An unavailable key or unreadable database blocks access. Keep the original file and key together. There is no recovery service. Local expiry is opt-in.
 
 Redaction removes local text from the live database, previews and search. It cannot recall copies or guarantee forensic erasure. Unlocked processes, backups, OS snapshots, swap and crash reports remain relevant. A copy placed on the clipboard is plaintext. Opening a link may launch a browser.
 

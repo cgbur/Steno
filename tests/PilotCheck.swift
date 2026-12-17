@@ -87,6 +87,7 @@ import CryptoKit
     try pilot.receiveFixture(JSONSerialization.data(withJSONObject:frame))
   }
 
+  private let senderKey = SymmetricKey(size:.bits256)
   private let readerKey = SymmetricKey(size:.bits256)
   private func startClients(_ folder:URL) throws {
     engine.executableURL = URL(fileURLWithPath:FileManager.default.currentDirectoryPath)
@@ -94,7 +95,7 @@ import CryptoKit
     engine.standardInput = requests
     engine.standardOutput = replies
     try engine.run()
-    sender.useFixture(try PilotVault(api:"fixture",file:folder.appendingPathComponent("a"),key:SymmetricKey(size:.bits256)))
+    sender.useFixture(try PilotVault(api:"fixture",file:folder.appendingPathComponent("a"),key:senderKey))
     reader.useFixture(try PilotVault(api:"fixture",file:folder.appendingPathComponent("b"),key:readerKey))
     sender.transport = { [weak self] op in self?.outbox.append(["socket":"a","command":op]) }
     reader.transport = { [weak self] op in self?.outbox.append(["socket":"b","command":op]) }
@@ -116,32 +117,96 @@ import CryptoKit
     sender.verify(sender.roster!.member(peer)!)
     reader.verify(reader.roster!.member(me)!)
     try flush()
-    let prior = st_ms()
-    sender.beginHosted([peer],title:"Field review",local:8)
+    precondition(sender.roster?.documents == 1 && reader.roster?.retentionDays == 30)
+    let now = UInt64(Date().timeIntervalSince1970 * 1000)
+    func record(_ n:UInt64, parent:UInt64 = 8, removed:Bool = false, kind:String = "phrase") -> Record {
+      Record(id:n,parent:parent,kind:kind,text:"Private phrase \(n)",source:"Meeting audio",
+        unixMS:now-100000+n,ms:n,removed:removed,preview:nil,people:nil,markCount:nil,bookmarked:nil)
+    }
+    sender.canShareLocal = { id,text in text == "Private phrase \(id)" }
+    let history = (10...19).reversed().map { record(UInt64($0)) }
+      + [record(20,parent:9),record(21,removed:true),record(22,kind:"note")]
+    sender.beginHosted([peer],title:"Field review",local:8,history:history)
     precondition(sender.broadcasting == nil)
+    sender.publishLocal(8,text:"Private phrase 23",onset:st_ms(),source:"Microphone",recordID:23)
+    sender.publishLocal(7,text:"Private phrase 24",onset:st_ms(),source:"Microphone")
     try flush()
     precondition(sender.broadcasting == 8 && !sender.mic.active && !reader.mic.active)
     precondition(reader.roster?.rooms.count == 1 && reader.roster?.joined == nil)
-    let boundary = st_ms()
-    sender.publishLocal(8,text:"Private phrase",onset:boundary+100,source:"Meeting audio")
-    let now = boundary+1000
-    sender.publishLocal(8,text:"Private phrase",onset:prior,source:"Microphone")
-    sender.publishLocal(7,text:"Private phrase",onset:now,source:"Microphone")
-    precondition(outbox.isEmpty)
-    sender.publishLocal(8,text:"Private phrase two",onset:now+400,source:"Meeting audio")
-    sender.publishLocal(8,text:"Private phrase one",onset:now,source:"Microphone")
-    try flush()
+    let live = reader.roster!.rooms[0]
+    precondition(live.recorder == me && sender.awaiting.isEmpty)
     let lines = reader.vault!.store.lines.values
-    let snapshot = try SharedSnapshot(reader,room:reader.roster!.rooms[0].id,live:true)
+    let snapshot = try SharedSnapshot(reader,room:live.id,live:true)
     _ = try snapshot.payload()
-    precondition(lines.count == 2 && lines.allSatisfy { $0.title == "Field review" })
+    precondition(lines.count == 11 && lines.allSatisfy { $0.title == "Field review" && $0.revision == 1 })
     precondition(Set(lines.compactMap(\.source)) == ["Meeting audio","Microphone"])
-    sender.endBroadcast(8)
-    sender.publishLocal(8,text:"Private phrase",onset:now+500,source:"Microphone")
+    let first = lines.min { $0.date < $1.date }!
+    precondition(first.text == "Private phrase 10" && first.order == history[9].unixMS)
+    precondition(reader.vault?.store.localRecordIDs == nil)
+    reader.enter(live,withMic:true)
     try flush()
-    precondition(reader.vault!.store.lines.count == 2 && reader.roster?.rooms.isEmpty == true)
-    precondition(sender.broadcasting == nil && !reader.mic.active && (try? snapshot.payload()) == nil)
-    print("One recorder passed encrypted delivery to a passive reader, private cutoff, unrelated session and stop")
+    let joined = reader.roster!.joined!
+    precondition(!reader.takeMicRequest(for:joined))
+    reader.contribute(joined)
+    precondition(!reader.mic.active && !reader.canUnmute(joined))
+    let readerLogin = ["op":"connect","socket":"b","name":"Leo","key":reader.vault!.publicKey]
+    try roundTrip(["op":"disconnect","socket":"b"])
+    reader.stop()
+    for i:UInt64 in 25...30 {
+      sender.publishLocal(8,text:"Private phrase \(i)",onset:st_ms(),source:"Microphone",recordID:i)
+    }
+    sender.endBroadcast(8)
+    sender.publishLocal(8,text:"Private phrase 31",onset:st_ms(),source:"Microphone")
+    precondition(sender.leaving && sender.awaiting.count == 6 && outbox.count == 1)
+    try flush()
+    precondition(sender.broadcasting == nil && sender.awaiting.isEmpty && sender.roster!.rooms.isEmpty)
+    precondition(sender.vault?.store.lines.count == 17)
+    reader.useFixture(try PilotVault(api:"fixture",file:folder.appendingPathComponent("b"),key:readerKey))
+    try roundTrip(readerLogin)
+    try flush()
+    precondition(reader.vault?.store.lines.count == 17 && (try? snapshot.payload()) == nil)
+    var changedRooms: [String] = []
+    sender.didChangeDocument = { changedRooms.append($0) }
+    var updates: [(UInt64,String?)] = []
+    sender.didReviseLocal = { updates.append(($0,$1)); return true }
+    // Both clients submit the same base before seeing each other's change.
+    reader.correct(first,text:"Correction")
+    sender.correct(first,text:"Stale")
+    precondition(outbox.count == 2)
+    try flush()
+    precondition(sender.issue.contains("changed") && sender.awaiting.isEmpty)
+    precondition(sender.vault!.store.lines[first.id]?.text == "Correction")
+    precondition(updates.count == 1 && updates[0].0 == 10 && updates[0].1 == "Correction")
+    let senderLogin = ["op":"connect","socket":"a","name":"Maya","key":sender.vault!.publicKey]
+    try roundTrip(["op":"disconnect","socket":"a"])
+    sender.stop()
+    reader.redact(reader.vault!.store.lines[first.id]!)
+    try flush()
+    precondition(reader.vault!.store.lines[first.id] == nil)
+    sender.useFixture(try PilotVault(api:"fixture",file:folder.appendingPathComponent("a"),key:senderKey))
+    try roundTrip(senderLogin)
+    try flush()
+    precondition(sender.vault!.store.lines[first.id] == nil && sender.vault!.store.lines.count == 16)
+    precondition(updates.count == 2 && updates[1].0 == 10 && updates[1].1 == nil)
+    precondition(sender.vault!.store.pendingLocal?.isEmpty == true)
+    precondition(changedRooms == [live.id,live.id])
+    // One recorder stays live while the other independently shares to the
+    // same readers. Stop before approval still drains the requested backfill.
+    reader.beginHosted([me],title:"Unrelated recording",local:9)
+    try flush()
+    sender.canShareLocal = { id,_ in id != 32 }
+    sender.beginHosted([peer],title:"Closing",local:11,history:[31,32,33].map { record($0,parent:11) })
+    sender.endBroadcast(11)
+    sender.publishLocal(11,text:"Private phrase 34",onset:st_ms(),source:"Microphone",recordID:34)
+    try flush()
+    precondition(sender.issue.contains("Skipped") && sender.awaiting.isEmpty)
+    precondition(reader.broadcasting == 9 && sender.roster?.joined == nil)
+    let closing = reader.vault!.store.lines.values.filter { $0.title == "Closing" }
+    precondition(Set(closing.map(\.text)) == ["Private phrase 31","Private phrase 33"])
+    reader.endBroadcast(9)
+    try flush()
+    precondition(sender.roster?.rooms.isEmpty == true)
+    print("One recorder passed private backfill, consent, ordered Stop, reconnect, edits, conflict and offline redaction")
   }
 
   func run() throws {

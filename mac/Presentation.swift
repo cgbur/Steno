@@ -21,6 +21,7 @@ enum Appearance: String, CaseIterable {
 struct Preferences: View {
   @ObservedObject var mic: Microphone
   @AppStorage("appearance") var appearance = Appearance.auto
+  var manageHistory: (() -> Void)? = nil
   let dismiss: () -> Void
   @ViewState private var copied = false
   private var helper: String {
@@ -35,6 +36,15 @@ struct Preferences: View {
       Text("Encrypted on this Mac · No audio saved")
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       Divider()
+      if let manageHistory {
+        HStack {
+          Text("Keep on this Mac").fontWeight(.medium)
+          Spacer()
+          Text(PersonalRetention.current().label).foregroundStyle(.secondary)
+          Button("Manage…",action:manageHistory)
+        }
+        Divider()
+      }
       if FileManager.default.isExecutableFile(atPath: helper) {
         HStack {
           Text("Agent connection").fontWeight(.medium)
@@ -70,7 +80,7 @@ struct Message: Identifiable {
   var sourceID: String? = nil
   var id: UInt64 { entry.id }
   var canRedact: Bool {
-    (author == "You" || sourceID?.hasPrefix("local-meeting:") == true) && !entry.pending && fixture != .join && fixture != .removed
+    (author == "You" || sourceID?.hasPrefix("local-meeting:") == true || sourceID?.hasPrefix("shared-phrase:") == true) && !entry.pending && fixture != .join && fixture != .removed
   }
   var date: Date { Date(timeIntervalSince1970: Double(entry.unixMS) / 1000) }
 

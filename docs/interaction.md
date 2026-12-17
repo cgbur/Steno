@@ -10,11 +10,11 @@ Steno works alongside an existing call. Start a transcript, find a passage, then
 
 **Connected pilot.** [One deployment serves one workspace](../infra/README.md). Use the sidebar to switch between your private library and the configured workspace. Sign in and verify devices before sharing. The picker searches the authenticated roster locally.
 
-In the [one-recorder pilot](one-recorder.md), ⌘N immediately starts a private microphone transcript. Selecting a group can prefill staged readers. Type @ at the end of the title to stage another verified person. Only **Share from now** authorizes a new encrypted stream. **View** on the receiving Mac does not request or activate its mic. **Stop sharing** ends the stream. A later share uses a new delivery room.
+In the [one-recorder pilot](one-recorder.md), ⌘N opens a single optional title field. Tab completes a verified @mention. Confirm the audience with **Start & share** or share later using **Share full transcript**. Earlier speech is included. **View** never requests the reader’s mic. **Stop sharing** ends publication. Sharing again uses a new document.
 
 ## Personal history
 
-Start appends a transcript after the microphone starts successfully. Mute drains the current microphone phrase. Selected app audio continues independently. Unmute continues the same entry. Stop closes it. A small waveform appears until the first phrase arrives. Each new phrase leaves a mark on the history strip. The background takes on the colors of recent audio sources. Reduce Motion makes these changes immediate and keeps the background static. Hover a mark to preview earlier speech. Click to read the passage in context. Existing standalone notes and typed entries remain accessible.
+Return starts capture after the required permissions and model setup. Pause drains both inputs. Resume continues the same entry. Stop closes it. A small waveform appears until the first phrase arrives. Each new phrase leaves a mark on the history strip. The background takes on the colors of recent audio sources. Reduce Motion makes these changes immediate and keeps the background static. Hover a mark to preview earlier speech. Click to read the passage in context. Existing standalone notes and typed entries remain accessible.
 
 Click the time to inspect, correct or redact a phrase. Consecutive phrases share a selectable native text view. Manual scrolling pauses follow. Copy Transcript reads all pages in capture order, including earlier typed notes. Removed entries, unfinished speech and join notices are omitted. The clipboard receives plaintext on request.
 

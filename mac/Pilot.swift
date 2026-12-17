@@ -12,19 +12,151 @@ import SwiftUI
   private var pendingHost: (room:PilotRoom,title:String,local:UInt64)?
   private var hostTimer: Task<Void,Never>?
   private var hostedTitle: String?
-  private var cutoff: UInt64 = 0
   @Published private(set) var broadcasting: UInt64?
 
+  @Published private(set) var documentRevision: UInt64 = 0
+  var didReviseLocal: ((UInt64,String?) -> Bool)?
+  var didChangeDocument: ((String) -> Void)?
+  var canShareLocal: ((UInt64,String) -> Bool)?
+  private var subscribed = false
+  private var pendingHistory: [(PilotLine,UInt64?)] = []
+  private var closingHost = false
+
+  // One in-flight mutation means Stop can wait for the last committed
+  // projection, even when the relay processes different requests concurrently.
+  private struct Mutation {
+    let line: PilotLine
+    let recordID: UInt64?
+    let edit: String?
+    let redact: Bool
+    var ref: String { line.room + "." + line.id }
+  }
+  private var mutations: ArraySlice<Mutation> = []
+  private var receiptTimeout: Task<Void,Never>?
+  private var sending: Mutation? { mutations.first }
+
+  private func clearDocuments() {
+    receiptTimeout?.cancel()
+    receiptTimeout = nil
+    for op in mutations { awaiting.remove(op.ref) }
+    mutations = []
+  }
+
+  private func enqueue(_ line: PilotLine, recordID:UInt64? = nil, edit:String? = nil, redact:Bool = false) {
+    let op = Mutation(line:line,recordID:recordID,edit:edit,redact:redact)
+    guard !awaiting.contains(op.ref) else { issue = "Waiting for the current change."; return }
+    awaiting.insert(op.ref)
+    mutations.append(op)
+    if mutations.count == 1 { sendNext() }
+  }
+
+  func correct(_ line:PilotLine, text:String) {
+    let words = text.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard line.revision != nil, !words.isEmpty, words != line.text else { return }
+    enqueue(line,edit:words)
+  }
+
+  func redact(_ line:PilotLine) {
+    guard line.revision != nil else { return }
+    enqueue(line,redact:true)
+  }
+
+  // Backfill can take minutes. Re-check the original row both when it
+  // reaches the queue head and after any socket pacing delay. A stale snapshot
+  // is never authority to publish an edited, purged or redacted phrase.
+  private func staleSource(_ op: Mutation) -> Bool {
+    guard let id = op.recordID else { return false }
+    if let store = vault?.store,
+       store.pendingLocal?.contains(where:{ store.localRecordIDs?[$0] == id }) == true {
+      return true
+    }
+    return canShareLocal?(id,op.line.text) != true
+  }
+
+  private func sendNext() {
+    while let op = sending {
+      if staleSource(op) {
+        issue = "Skipped a phrase that changed or was removed before sharing."
+        awaiting.remove(op.ref)
+        mutations.removeFirst()
+        continue
+      }
+      do {
+        guard let roster, let command = try vault?.documentCommand(op.line,roster:roster,
+          edit:op.edit,redact:op.redact) else { throw PilotError.invalid }
+        if let record = op.recordID { try vault?.linkDocument(op.line,recordID:record) }
+        receiptTimeout = Task { [weak self] in
+          try? await Task.sleep(for:.seconds(15))
+          guard !Task.isCancelled, let self, self.sending?.ref == op.ref else { return }
+          self.stop()
+          self.issue = "Delivery wasn’t confirmed. Reconnect to check the shared transcript."
+        }
+        send(command)
+        return
+      } catch {
+        issue = op.line.revision == nil ? "A phrase couldn’t be shared. It remains on this Mac."
+                                      : "The phrase changed or couldn’t be updated. Review it and try again."
+        awaiting.remove(op.ref)
+        mutations.removeFirst()
+      }
+    }
+    mutations = []
+    if leaving && awaiting.isEmpty, let room = roster?.joined { finishLeave(room) }
+  }
+
+  private func completeMutation() {
+    guard let op = sending else { return }
+    receiptTimeout?.cancel()
+    receiptTimeout = nil
+    awaiting.remove(op.ref)
+    mutations.removeFirst()
+    sendNext()
+  }
+
+  func restoreLocalEdits() {
+    guard let didReviseLocal, let pending = vault?.store.pendingLocal else { return }
+    for ref in pending {
+      guard let record = vault?.store.localRecordIDs?[ref],
+            let id = ref.split(separator:".").last else { continue }
+      let text = vault?.store.lines[String(id)]?.text
+      guard text != nil || vault?.store.tombstones?[ref] != nil else { continue }
+      do {
+        guard didReviseLocal(record,text) else { throw PilotError.invalid }
+        try vault?.finishLocal(ref)
+      } catch { issue = "The local copy needs to sync. Reconnect to retry." }
+    }
+  }
+
+  private func receiveDocument(_ phrase: DocumentPhrase) {
+    guard let roster else { return }
+    do {
+      if try vault?.apply(phrase,roster:roster) == true {
+        documentRevision &+= 1
+        if phrase.revision > 1 { didChangeDocument?(phrase.room) }
+        restoreLocalEdits()
+      }
+      if let op = sending, op.line.room == phrase.room, op.line.id == phrase.id,
+         phrase.editor == roster.me, phrase.revision == (op.line.revision ?? 0) + 1 {
+        completeMutation()
+      }
+    } catch PilotError.unverified {
+      for id in [phrase.recorder,phrase.editor] where id != roster.me {
+        if let member = roster.member(id), vault?.verified(member) != true { pendingSenders.insert(id) }
+      }
+    } catch { issue = "A shared phrase couldn’t be verified or saved." }
+  }
+
   private func clearHost() {
+    pendingHistory = []
+    closingHost = false
     hostTimer?.cancel()
     hostTimer = nil
     pendingHost = nil
     hostedTitle = nil
     broadcasting = nil
-    cutoff = 0
   }
 
-  func beginHosted(_ tags:Set<String>, title:String, local:UInt64) {
+  func beginHosted(_ tags:Set<String>, title:String, local:UInt64, history:[Record] = []) {
     guard let roster, roster.joined == nil, entering == nil, !tags.isEmpty,
           !mic.active, !mic.finishing, broadcasting == nil, !leaving, !tags.contains(roster.me),
           tags.allSatisfy({ id in roster.member(id).map { vault?.verified($0) == true } == true }) else {
@@ -32,13 +164,19 @@ import SwiftUI
       return
     }
     let audience = tags.union([roster.me])
-    guard !roster.rooms.contains(where:{ Set($0.readers) == audience }) else {
-      issue = "A Steno for these readers is already live. Open it to read along."
+    guard roster.documents == 1 else {
+      issue = "Update the workspace to share a recording."
       return
     }
     issue = ""
-    let room = PilotRoom(room:freshCode(),readers:audience.sorted(),joined:[])
-    pendingHost = (room,String(title.prefix(96)),local)
+    let room = PilotRoom(room:freshCode(),readers:audience.sorted(),joined:[],recorder:roster.me)
+    let heading = String(title.prefix(96))
+    pendingHost = (room,heading,local)
+    pendingHistory = history.filter { $0.parent == local && $0.kind == "phrase" && !$0.removed }
+      .sorted { ($0.unixMS,$0.id) < ($1.unixMS,$1.id) }.map { record in
+        (PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:record.text,date:record.date,
+                   readers:room.readers,source:record.source,title:heading),record.id)
+      }
     entering = room
     wantsMic = false
     hostTimer = Task { [weak self] in
@@ -47,7 +185,7 @@ import SwiftUI
       self.stop()
       self.issue = "No response from the workspace. Sign in and try again."
     }
-    send(["action":"start","room":room.id,"readers":room.readers])
+    send(["action":"record","room":room.id,"readers":room.readers])
   }
 
   private func confirmHost(_ next:PilotRoster) {
@@ -56,7 +194,7 @@ import SwiftUI
     pendingHost = nil
     entering = nil
     guard actual.id == request.room.id, actual.readers == request.room.readers,
-          actual.joined == [next.me], !leaving,
+          actual.recorder == request.room.recorder, actual.joined == [next.me], !leaving,
           actual.readers.allSatisfy({ id in id == next.me || next.member(id).map { vault?.verified($0) == true } == true }) else {
       issue = "Readers changed. Sharing did not start."
       leave(actual)
@@ -64,21 +202,37 @@ import SwiftUI
     }
     hostedTitle = request.title
     approvedRoom = actual
-    // The detector retains 256 ms of leading context. Discard the whole
-    // boundary phrase rather than transmit audio context from before approval.
-    cutoff = st_ms() + 512
     broadcasting = request.local
+    for (line,id) in pendingHistory { enqueue(line,recordID:id) }
+    pendingHistory = []
+    if closingHost { leave(actual) }
   }
 
-  func publishLocal(_ id:UInt64, text:String, onset:UInt64, source:String) {
-    guard broadcasting == id, !leaving, onset > cutoff, !text.isEmpty else { return }
-    publish(text,onset:onset,source:source)
+  func publishLocal(_ id:UInt64, text:String, onset:UInt64, source:String, recordID:UInt64? = nil) {
+    guard !leaving, !closingHost, !text.isEmpty else { return }
+    guard let roster, roster.documents == 1 else { return }
+    let room: PilotRoom
+    let title: String?
+    if let request = pendingHost, request.local == id {
+      room = request.room
+      title = request.title
+    } else if broadcasting == id, let current = approvedRoom {
+      room = current
+      title = hostedTitle
+    } else { return }
+    guard room.recorder == roster.me else { return }
+    let now = st_ms()
+    let date = Date().addingTimeInterval(-Double(now - min(now,onset))/1000)
+    let line = PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:text,date:date,
+                         readers:room.readers,source:source,title:title)
+    if pendingHost != nil { pendingHistory.append((line,recordID)) }
+    else { enqueue(line,recordID:recordID) }
   }
 
   func endBroadcast(_ id:UInt64) {
     if pendingHost?.local == id {
-      // A late roster must not start sharing after Stop.
-      stop()
+      // Explicitly requested backfill must finish even on immediate Stop.
+      closingHost = true
     } else if broadcasting == id, let room = roster?.joined {
       leave(room)
     }
@@ -147,6 +301,9 @@ import SwiftUI
       // Gateway may dispatch independent Lambda calls in any order. Wait for
       // the server to persist the final envelopes before closing the room.
       if self.awaiting.isEmpty { self.finishLeave(room); return }
+      // Document writes have their own per-request deadline. A long backfill
+      // legitimately takes more than ten seconds.
+      if sending != nil { return }
       self.leaveTimeout = Task { [weak self] in
         try? await Task.sleep(for:.seconds(10))
         guard !Task.isCancelled, let self, self.generation == attempt else { return }
@@ -157,6 +314,7 @@ import SwiftUI
   }
   func finishLeave(_ room:PilotRoom) {
     guard roster?.joined?.id == room.id, !mic.active, !mic.finishing else { return }
+    guard sending == nil else { return }
     resetLeave()
     if !awaiting.isEmpty {
       issue = "Some phrases were saved locally without delivery confirmation."
@@ -193,6 +351,8 @@ import SwiftUI
     reviewInvite = nil
     if !awaiting.isEmpty { issue = "Some phrases were saved locally without delivery confirmation." }
     awaiting.removeAll()
+    clearDocuments()
+    subscribed = false
   }
   func connect(_ config: PilotConfig, invite: String) {
     stop()
@@ -255,7 +415,19 @@ import SwiftUI
     let attempt = generation
     queue = Task { [weak self] in
       await prior?.value
+      if let action = command["action"] as? String, action == "phrase" || action == "documents" {
+        try? await Task.sleep(nanoseconds:200_000_000)
+      }
       guard let self, self.generation == attempt else { return }
+      if command["action"] as? String == "phrase" {
+        guard let op = self.sending, op.line.room == command["room"] as? String,
+              op.line.id == command["id"] as? String else { return }
+        if self.staleSource(op) {
+          self.issue = "Skipped a phrase that changed or was removed before sharing."
+          self.completeMutation()
+          return
+        }
+      }
       do { try await socket.send(.string(String(decoding:data,as:UTF8.self))) }
       catch { if self.generation == attempt { self.issue = "Connection lost."; self.stop() } }
     }
@@ -281,6 +453,7 @@ import SwiftUI
       pendingSenders.remove(member.id)
       issue = ""
       send(["action":"sync"])
+      if subscribed { send(["action":"documents"]) }
     } catch { issue = "This device could not be verified." }
   }
   private func accept(_ data: Data) throws {
@@ -292,6 +465,7 @@ import SwiftUI
       if let old = roster, next.version < old.version {return}
       try vault?.identify(next)
       if let room = approvedRoom, room.readers != next.joined?.readers || room.id != next.joined?.id ||
+        room.recorder != next.joined?.recorder ||
         !room.readers.allSatisfy({ $0 == next.me || next.member($0).map { vault?.verified($0) == true } == true }) {
         approvedRoom = nil
         clearHost()
@@ -304,14 +478,36 @@ import SwiftUI
       }
       if roster?.joined?.id != next.joined?.id {
         resetLeave()
-        if !awaiting.isEmpty { issue = "Some phrases were saved locally without delivery confirmation." }
-        awaiting.removeAll()
+        let legacy = awaiting.filter { !$0.contains(".") }
+        if !legacy.isEmpty { issue = "Some phrases were saved locally without delivery confirmation." }
+        awaiting.subtract(legacy)
       }
       if vault?.api == bootstrap?.api { bootstrap = nil }
       if !pendingSenders.isEmpty { pendingSenders.formIntersection(next.members.map(\.id)) }
       roster = next
       connecting = false
+      if next.documents == 1 && !subscribed {
+        subscribed = true
+        restoreLocalEdits()
+        send(["action":"documents"])
+      }
       confirmHost(next)
+    case "documents","phrase":
+      guard subscribed else { throw PilotError.invalid }
+      let items = raw["phrases"] as? [Any] ?? raw["phrase"].map { [$0] } ?? []
+      for item in items {
+        guard JSONSerialization.isValidJSONObject(item),
+              let phrase = try? decoder.decode(DocumentPhrase.self,from:JSONSerialization.data(withJSONObject:item))
+        else { issue = "A shared phrase was unreadable."; continue }
+        receiveDocument(phrase)
+      }
+      if let next = raw["next"] as? String, !next.isEmpty { send(["action":"documents","after":next]) }
+    case "conflict":
+      if let op = sending, raw["id"] as? String == op.line.id, raw["room"] as? String == op.line.room {
+        issue = "This phrase changed or expired. Check the latest version and try again."
+        completeMutation()
+        send(["action":"documents"])
+      }
     case "invited":
       if let code = pendingInvite, let api = vault?.api, raw["digest"] as? String == fingerprint(code) {
         inviteFeedback?.cancel()
@@ -365,7 +561,7 @@ import SwiftUI
         #endif
       }
     default:
-      if broadcasting != nil || pendingHost != nil {
+      if broadcasting != nil || pendingHost != nil || sending != nil {
         stop()
         issue = "Sharing stopped. Reconnect to the workspace."
         return
@@ -399,26 +595,26 @@ import SwiftUI
   func enter(_ room: PilotRoom, withMic: Bool) {
     guard entering == nil, let roster, roster.joined == nil,
           roster.rooms.contains(where:{ $0.id == room.id && $0.readers == room.readers }) else { return }
-    wantsMic = withMic
+    wantsMic = withMic && room.recorder == nil
     entering = room
     send(["action":"join","room":room.id])
   }
 
   func takeMicRequest(for room: PilotRoom) -> Bool {
     defer { entering = nil; wantsMic = false }
-    return wantsMic && entering?.id == room.id && entering?.readers == room.readers
+    return room.recorder == nil && roster?.joined?.recorder == nil && wantsMic && entering?.id == room.id && entering?.readers == room.readers
       && roster?.joined?.id == room.id && roster?.joined?.readers == room.readers
   }
 
   // Approval is scoped to this join. Mute stops capture without changing readers.
   func canUnmute(_ room: PilotRoom) -> Bool {
-    guard !leaving, let approvedRoom, let current = roster?.joined else { return false }
+    guard !leaving, let approvedRoom, let current = roster?.joined, current.recorder == nil else { return false }
     return approvedRoom.id == room.id && current.id == room.id
       && approvedRoom.readers == room.readers && current.readers == room.readers
   }
 
   func contribute(_ room: PilotRoom) {
-    guard broadcasting == nil, !leaving, let roster, room.id == roster.joined?.id, room.readers == roster.joined?.readers else { return }
+    guard broadcasting == nil, !leaving, let roster, roster.joined?.recorder == nil, room.id == roster.joined?.id, room.readers == roster.joined?.readers else { return }
     guard room.readers.count >= 2, room.readers.allSatisfy({ id in
       id == roster.me || roster.member(id).map { vault?.verified($0) == true } == true
     }) else { issue = "Verify every reader before sharing your speech."; return }

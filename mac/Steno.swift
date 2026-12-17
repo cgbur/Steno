@@ -134,6 +134,7 @@ struct SessionView: View {
   @ViewState private var sources: [MeetingSource] = []
   @ViewState private var initialTags = Set<String>()
   @ViewState private var startProblem = ""
+  @ViewState private var requestedDocument: String?
   @ViewState private var workspaceSelection: ReaderGroup?
   @ViewState private var browsingWorkspace = false
   @ViewState private var workspaces: WorkspaceDirectory
@@ -157,7 +158,7 @@ struct SessionView: View {
   @ViewState private var draft = StenoDraft()
   @ViewState private var pausing = false
   private var readers: [PilotMember] {
-    guard let roster = pilot.roster else { return [] }
+    guard let roster = pilot.roster, roster.documents == 1 else { return [] }
     return roster.members.filter { $0.id != roster.me && pilot.vault?.verified($0) == true }
   }
   func newSteno(_ ids: Set<String> = []) {
@@ -213,8 +214,9 @@ struct SessionView: View {
     mic.didFinish = {}
     mic.finalized = { [weak book,weak pilot] text,onset in
       guard let book, let id = book.active else { return }
-      book.meetingPhrase(text,onset,source:"Microphone")
-      if book.ready { pilot?.publishLocal(id,text:text,onset:onset,source:"Microphone") }
+      if let row = book.meetingPhrase(text,onset,source:"Microphone"), book.ready {
+        pilot?.publishLocal(id,text:text,onset:onset,source:"Microphone",recordID:row)
+      }
     }
     mic.start()
   }
@@ -232,8 +234,9 @@ struct SessionView: View {
   private static func includeAudio(_ source:MeetingSource,in localTrack:MeetingTrack,book:Notebook,pilot:Pilot?,id:UInt64) {
     localTrack.start(source) { [weak book,weak pilot] text,onset in
       guard let book, book.active == id else { return }
-      book.meetingPhrase(text,onset,source:"Meeting audio")
-      if book.ready { pilot?.publishLocal(id,text:text,onset:onset,source:"Meeting audio") }
+      if let row = book.meetingPhrase(text,onset,source:"Meeting audio"), book.ready {
+        pilot?.publishLocal(id,text:text,onset:onset,source:"Meeting audio",recordID:row)
+      }
     }
   }
 
@@ -274,11 +277,12 @@ struct SessionView: View {
     }
   }
   private var canCompose: Bool {
-    speechSetup.ready && pilot.roster != nil && pilot.roster?.joined == nil && pilot.entering == nil && !privateBusy
+    speechSetup.ready && pilot.roster?.documents == 1 && pilot.roster?.joined == nil && pilot.entering == nil && !privateBusy
   }
 
-  private func showShared(_ group:ReaderGroup? = nil, browse:Bool = true, compose:Bool = false) {
+  private func showShared(_ group:ReaderGroup? = nil, browse:Bool = true, compose:Bool = false, document:String? = nil) {
     guard !privateBusy, let profile = workspaces.selected else { return }
+    requestedDocument = document
     workspaces.select(profile)
     if !compose || !workspace { workspaceSelection = group }
     browsingWorkspace = browse
@@ -451,14 +455,39 @@ struct SessionView: View {
     DispatchQueue.main.async { book.reveal(record) }
   }
 
+  @ViewState private var removeRequest: Correction?
+
+  // Never fan an edit out to distinct audiences. If a phrase has been
+  // published into several transcripts, select the intended shared copy there.
+  private func changeFor(_ message:Message, parent:UInt64?) -> Correction {
+    var change = Correction(room:room,message:message,parent:parent)
+    guard room == .solo, parent != nil, let vault = pilot.vault,
+          let links = vault.store.localRecordIDs else { return change }
+    let matches = links.compactMap { ref,record -> PilotLine? in
+      guard record == message.id, let suffix = ref.split(separator:".").last,
+            let line = vault.store.lines[String(suffix)], line.revision != nil,
+            line.sender == vault.store.me, line.room + "." + line.id == ref,
+            let expires = line.expires, expires > UInt64(Date().timeIntervalSince1970) else { return nil }
+      return line
+    }
+    if matches.count == 1, matches[0].text == message.entry.text { change.sharedLine = matches[0] }
+    return change
+  }
+
+  private func confirmRemoval(_ message:Message, _ parent:UInt64) {
+    guard message.canRedact else { return }
+    removeRequest = changeFor(message,parent:parent)
+  }
+
   func edit(_ message: Message, parent: UInt64? = nil) {
     guard message.canRedact else { return }
-    correction = Correction(room: room, message: message, parent: parent)
+    correction = changeFor(message,parent:parent)
   }
 
   func save(_ change: Correction, _ text: String) {
     let owner = change.room
     let id = change.id
+    if let line = change.sharedLine { pilot.correct(line,text:text); return }
     if owner == .solo { book.edit(id, parent: change.parent, text: text); return }
     guard let index = conversations[owner]?.firstIndex(where: { $0.id == id }),
           let replacement = conversations[owner]?[index].corrected(text) else { return }
@@ -675,7 +704,7 @@ struct SessionView: View {
       AccessIndicator(access: access)
       if !demo && book.ready && !privateBusy && !book.items.isEmpty {
         Menu {
-          Button("Delete transcripts by date…") { cleaning = true }
+          Button("Manage Stenos…") { cleaning = true }
         } label: { Image(systemName:"ellipsis.circle").font(.title3) }
           .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Manage transcripts")
           .accessibilityLabel("Manage transcripts")
@@ -894,7 +923,7 @@ struct SessionView: View {
         }
       } else if book.ready {
         NotesView(book: book, people: { item in tagging = item; panel = .people }, share: reviewLink,
-                  wide: wide, edit: edit)
+                  wide: wide, edit: edit, removePhrase:confirmRemoval)
         if book.active != nil {
           HStack {
             Button { browsingPrivate = false } label: {
@@ -938,12 +967,15 @@ struct SessionView: View {
           } else if panel == .agent, let sharing {
             ThreadLinkConsent(source: .finished(sharing), access: access) { self.panel = nil }
           } else if panel == .settings {
-            Preferences(mic: workspace ? pilot.mic : mic) { self.panel = nil }
+            Preferences(mic:mic,manageHistory:book.ready && !privateBusy && !demo ? {
+              self.panel = nil
+              cleaning = true
+            } : nil) { self.panel = nil }
           } else if panel == .search || panel == .switcher {
             SearchPane(panel: $panel, room: workspace ? .solo : room,
                        workspaceName: !privateBusy && (!demo || workspace) ? workspaces.selected?.name : nil,
                        roster: pilot.roster, sharedLines: Array(pilot.vault?.store.lines.values ?? [:].values),
-                       sharedFirst: workspace, openShared: { showShared($0) }, select: select,
+                       sharedFirst: workspace, openShared: { showShared($0) }, openDocument: { showShared(document:$0) }, select: select,
                        library: conversations.filter { $0.key != .solo }, audiences: audiences,
                        notes: book, reveal: reveal, link: reviewLink, directory: openPeople) { hit in
               select(hit.room)
@@ -988,6 +1020,7 @@ struct SessionView: View {
 
   var body: some View {
     libraryScreen.environmentObject(access).frame(minWidth: 740, minHeight: 540)
+      .modifier(HistoryRetention(book:book,blocked:cleaning || panel != nil || privateBusy || demo || correction != nil))
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
       .overlay { overlay }
       .tint(StageInk.accent)
@@ -1016,9 +1049,32 @@ struct SessionView: View {
       }
       .sheet(isPresented:$cleaning) { HistoryCleanup(book:book) }
       .sheet(item: $correction) { change in
-        CorrectionSheet(correction: change) { save(change, $0) }
+        CorrectionSheet(correction:change,maxBytes:change.sharedLine == nil ? nil : 1024,
+                        shared:change.sharedLine != nil) { save(change, $0) }
+      }
+      .alert(removeRequest?.sharedLine == nil ? "Remove from this Mac?" : "Redact for everyone?",
+             isPresented:Binding(get:{ removeRequest != nil },set:{ if !$0 { removeRequest = nil } }),
+             presenting:removeRequest) { change in
+        Button("Redact",role:.destructive) {
+          if let line = change.sharedLine { pilot.redact(line) }
+          else { book.redact(change.id,parent:change.parent) }
+        }
+        Button("Cancel",role:.cancel) {}
+      } message: { change in
+        Text(change.sharedLine == nil ? "This removes the local phrase only. Shared copies stay unchanged." :
+             "Readers lose this phrase when they sync. Exported copies can’t be recalled.")
       }
       .onAppear {
+        pilot.canShareLocal = { id,text in
+          (try? HistoryDB.call("matchesPhrase",id:id,text:text).id) == id
+        }
+        pilot.didChangeDocument = { [weak access = access] room in
+          if access?.sharedRoom == room { access?.revoke() }
+        }
+        pilot.didReviseLocal = { [weak book = book,weak access = access] id, text in
+          if access?.sharedRoom == nil { access?.revoke() }
+          return book?.applyRevision(id,text:text) == true
+        }
         // Window shortcuts also work when no SwiftUI control has focus.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
           guard event.window == NSApp.keyWindow, event.window?.sheetParent == nil,
@@ -1088,6 +1144,7 @@ struct SessionView: View {
         if access.sharedRoom == nil, let id = access.transcript, !book.items.contains(where: { $0.id == id }) { access.revoke() }
       }
       .onChange(of: book.ready) { _, ready in
+        if ready { pilot.restoreLocalEdits() }
         if !ready { if pilot.broadcasting != nil || pilot.entering != nil { pilot.stop() }; localTrack.finish {}; if access.sharedRoom == nil { access.revoke() } }
       }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -1113,6 +1170,7 @@ struct SessionView: View {
               switchWorkspace:BuildFeatures.examples ? { pickingWorkspace = true } : nil,
               compose:canCompose ? { newSteno() } : nil,
               openWorkspace: { choice, browse in showShared(choice,browse:browse) },
+              openDocument: { showShared(document:$0) },
               directory: DemoAudience.Reader.allCases, joined: simulations.sorted { $0.title < $1.title },
               personal: book.items.filter { $0.kind == "session" && $0.id != book.active }, reveal: reveal, hasTranscript: book.active != nil,
               stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: select, browse: browse, person: person, panel: $panel)
@@ -1121,7 +1179,7 @@ struct SessionView: View {
         VStack(spacing:0) {
           if !speechSetup.ready { SpeechSetupView(setup:speechSetup).padding(.top,24) }
           PilotView(config:profile.config,pilot:pilot,zoom:CGFloat(zoom),compose:$composingShared,name:profile.name,
-                  backRequest:sharedBack,canRecord:speechSetup.ready,create:{ newSteno($0) },selection:$workspaceSelection,browsing:$browsingWorkspace) {
+                  backRequest:sharedBack,canRecord:speechSetup.ready && pilot.roster?.documents == 1,openDocument:requestedDocument,create:{ newSteno($0) },selection:$workspaceSelection,browsing:$browsingWorkspace) {
           workspaces.useLocally(); select(.solo)
           }.id(sharedPage)
         }
@@ -1170,7 +1228,7 @@ extension SessionView {
           .disabled(ending || mic.finishing)
       } reading: {
         NotesView(book:book,people:{ tagging = $0; panel = .people },share:reviewLink,
-                  wide:true, edit:edit,activeOnly:true)
+                  wide:true, edit:edit,activeOnly:true,removePhrase:confirmRemoval)
           .environment(\.readingSize,20 + CGFloat(zoom)*1.5)
       }
   }

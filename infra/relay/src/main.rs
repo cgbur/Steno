@@ -1,3 +1,4 @@
+mod document_store;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -46,6 +47,7 @@ struct Server {
     api: String,
     client: String,
     bootstrap: String,
+    retention_days: u64,
     http: reqwest::Client,
 }
 fn now() -> u64 {
@@ -220,7 +222,7 @@ impl Server {
                     "data",
                     A::S(serde_json::to_string(p).map_err(|_| "format")?),
                 )
-                .item("expires", A::N((p.created + 7 * 86400).to_string()))
+                .item("expires", A::N((p.created + MAIL_LIFETIME).to_string()))
                 .condition_expression("attribute_not_exists(pk)")
                 .build()
                 .map_err(|_| "put")?;
@@ -264,7 +266,7 @@ impl Server {
             if packet.recipient != id {
                 return Err("owner");
             }
-            if packet.created + 7 * 86400 > now() {
+            if packet.created + MAIL_LIFETIME > now() {
                 rows.push(packet)
             } else {
                 self.remove(id, &packet.id).await?
@@ -301,6 +303,7 @@ impl Server {
         };
         for _ in 0..4 {
             let mut w = self.read().await?;
+            w.retention_days = Some(self.retention_days);
             let time = now();
             let expired = w.prune(time);
             if let Some(a) = &admit {
@@ -310,16 +313,45 @@ impl Server {
                     return Ok(());
                 }
             } else if let Some(action) = &action {
-                let id = w.actor(s, time)?;
                 if expired {
                     if self.save(&mut w).await? {
                         self.notify(&w, s).await;
                     }
                     continue;
                 }
+                let id = w.actor(s, time)?;
                 match w.apply(&id, action, time)? {
+                    Effect::Record(doc) => {
+                        if !self.open_room(&mut w, &doc.room, Some(&doc)).await? {
+                            continue;
+                        }
+                        self.notify(&w, "").await;
+                    }
+                    Effect::Documents { after, subscribed } => {
+                        if subscribed {
+                            if !self.save(&mut w).await? {
+                                continue;
+                            }
+                            self.post(s, w.view(&id)).await?;
+                        }
+                        self.documents(&w, &id, s, after).await?
+                    }
+                    Effect::Phrase => {
+                        let Action::Phrase(c) = action else {
+                            return Err("invalid");
+                        };
+                        if !self.revise(&w, &id, s, c).await? {
+                            continue;
+                        }
+                    }
                     Effect::Notify => {
-                        if !self.save(&mut w).await? {
+                        let saved = match action {
+                            Action::Start { room, .. } => {
+                                self.open_room(&mut w, room, None).await?
+                            }
+                            _ => self.save(&mut w).await?,
+                        };
+                        if !saved {
                             continue;
                         }
                         self.notify(&w, "").await;
@@ -370,7 +402,16 @@ async fn main() -> std::result::Result<(), Error> {
     let cfg = aws_sdk_apigatewaymanagement::config::Builder::from(&config)
         .endpoint_url(endpoint)
         .build();
+    let retention_days = match env("STENO_RETENTION_DAYS") {
+        Ok(value) => value.parse::<u64>()?,
+        Err(std::env::VarError::NotPresent) => DEFAULT_DAYS,
+        Err(e) => return Err(e.into()),
+    };
+    if !(1..=365).contains(&retention_days) {
+        return Err("invalid retention days".into());
+    }
     let server = Server {
+        retention_days,
         db: Db::new(&config),
         gateway: Gateway::from_conf(cfg),
         api,

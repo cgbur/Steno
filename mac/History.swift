@@ -104,12 +104,16 @@ enum HistoryDB {
 
   // Copy the whole transcript without expanding history or changing the scroll position.
   static func transcript(_ id: UInt64) throws -> [Message] {
+    try records(id).map(\.message)
+  }
+
+  static func records(_ id: UInt64) throws -> [Record] {
     guard id > 0 else { throw HistoryError.invalid }
-    var result: [Message] = []
+    var result: [Record] = []
     var cursor: UInt64?
     while true {
       guard let rows = try call("page", id: id, before: cursor).rows else { throw HistoryError.invalid }
-      result += rows.map(\.message)
+      result += rows
       guard rows.count == 51 else { return Array(result.reversed()) }
       cursor = rows.last?.id
     }
@@ -326,16 +330,16 @@ final class Notebook: ObservableObject {
 
   // Both streams share the meeting clock. Ignore late callbacks after Stop.
   // Insert by onset, even when a decoder finishes outside the newest page.
-  func meetingPhrase(_ text: String, _ onset: UInt64, source: String) {
-    guard ready, let parent = active, let origin else { return }
+  @discardableResult func meetingPhrase(_ text: String, _ onset: UInt64, source: String) -> UInt64? {
+    guard ready, let parent = active, let origin else { return nil }
     let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !body.isEmpty else { return }
+    guard !body.isEmpty else { return nil }
     let offset = onset - min(onset, origin)
     let ms = accumulated + offset
     let wall = captureWall + offset
-    guard let id = write("phrase", id: parent, text: body, ms: ms, wall: wall, source: source) else { return }
+    guard let id = write("phrase", id: parent, text: body, ms: ms, wall: wall, source: source) else { return nil }
     if source == "Microphone" && waitingMarks.remove(onset) != nil {
-      guard write("mark",id:id) != nil else { return }
+      guard write("mark",id:id) != nil else { return nil }
       loadMarks(parent)
     }
     let record = Record(id: id, parent: parent, kind: "phrase", text: body, source: source,
@@ -344,6 +348,18 @@ final class Notebook: ObservableObject {
     let position = index ?? children[parent]?.count ?? 0
     children[parent, default: []].insert(record, at: position)
     reload()
+    return id
+  }
+
+  func applyRevision(_ id:UInt64, text:String?) -> Bool {
+    guard ready else { return false }
+    do {
+      let reply = try HistoryDB.call(text == nil ? "syncRedaction" : "syncCorrection", id:id, text:text ?? "")
+      guard let parent = reply.id else { return true }
+      if children[parent] != nil { reload(parent,refreshAll:true); loadMarks(parent) }
+      reload(refreshAll:true)
+      return ready
+    } catch { return false }
   }
 
   func append(_ text: String, ms: UInt64) {

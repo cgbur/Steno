@@ -236,3 +236,307 @@ fn retry_only_confirmed_roster_conflicts() {
     ])));
     assert!(!roster_conflict(&cancelled(&[])));
 }
+
+// Keep these at the model boundary. No cloud credentials, clocks, or hardware.
+pub(super) fn document() -> (Workspace, Document, Change) {
+    let mut w = setup();
+    let a = digest("A");
+    let b = digest("B");
+    w.disconnect("a");
+    w.connect("again", &user("A"), "", 10).unwrap();
+    w.apply(&a, &Action::Documents { after: None }, 10).unwrap();
+    let room = digest("doc");
+    let op =
+        serde_json::from_value(json!({"action":"record","room":room,"readers":[a,b]})).unwrap();
+    let Effect::Record(doc) = w.apply(&a, &op, 11).unwrap() else {
+        panic!()
+    };
+    let change = Change {
+        id: digest("phrase"),
+        room,
+        base: 0,
+        deleted: false,
+        order: 1_776_112_000_000,
+        boxes: [(a, BASE64.encode(&[1; 48])), (b, BASE64.encode(&[2; 64]))].into(),
+    };
+    (w, doc, change)
+}
+
+#[test]
+fn opt_in_room_isolation_and_independent_recordings() {
+    let (mut w, d, c) = document();
+    let (a, b, other) = (digest("A"), digest("B"), digest("C"));
+    assert_eq!(w.view(&a)["documents"], 1);
+    assert_eq!(w.view(&a)["retentionDays"], 30);
+    assert_eq!(w.view(&a)["rooms"][0]["recorder"], a);
+    assert_eq!(w.view(&b)["rooms"], json!([]));
+    w.apply(&b, &Action::Documents { after: None }, 12).unwrap();
+    w.apply(&other, &Action::Documents { after: None }, 12)
+        .unwrap();
+    assert_eq!(w.view(&other)["rooms"], json!([]));
+    assert_eq!(w.view(&b)["rooms"][0]["room"], d.room);
+    assert!(d.advance(&w, &b, &c, None, 12).is_err());
+    assert!(d.advance(&w, &other, &c, None, 12).is_err());
+    assert!(w
+        .apply(
+            &a,
+            &Action::Send {
+                room: d.room.clone(),
+                id: c.id.clone(),
+                boxes: [(b.clone(), c.boxes[&b].clone())].into()
+            },
+            12
+        )
+        .is_err());
+    w.apply(
+        &b,
+        &Action::Record {
+            room: digest("different"),
+            readers: vec![a.clone(), b.clone()],
+        },
+        12,
+    )
+    .unwrap();
+    assert_eq!(w.view(&a)["rooms"].as_array().unwrap().len(), 2);
+    assert!(w
+        .apply(
+            &b,
+            &Action::Join {
+                room: d.room.clone()
+            },
+            13
+        )
+        .is_err());
+    assert!(d.advance(&w, &a, &c, None, 14).is_ok());
+}
+
+#[test]
+fn recorder_departure_ends_recording_while_readers_can_still_revise() {
+    let (mut w, d, c) = document();
+    let (a, b) = (digest("A"), digest("B"));
+    let first = d.advance(&w, &a, &c, None, 11).unwrap();
+    w.apply(&b, &Action::Documents { after: None }, 12).unwrap();
+    w.apply(
+        &b,
+        &Action::Join {
+            room: d.room.clone(),
+        },
+        12,
+    )
+    .unwrap();
+    for disconnect in [false, true] {
+        let mut next = w.clone();
+        if disconnect {
+            assert!(next.disconnect("again"));
+        } else {
+            next.apply(
+                &a,
+                &Action::Leave {
+                    room: d.room.clone(),
+                },
+                13,
+            )
+            .unwrap();
+        }
+        assert_eq!(next.view(&b)["rooms"], json!([]));
+        assert!(next
+            .apply(
+                &a,
+                &Action::Join {
+                    room: d.room.clone()
+                },
+                14
+            )
+            .is_err());
+        assert!(d.advance(&next, &a, &c, None, 14).is_err());
+        let mut edit = c.clone();
+        edit.base = 1;
+        assert!(d.advance(&next, &b, &edit, Some(&first), 14).is_ok());
+    }
+}
+
+#[test]
+fn after_leave_reader_cas_and_final_redaction() {
+    let (mut w, d, mut c) = document();
+    let (a, b, other) = (digest("A"), digest("B"), digest("C"));
+    let first = d.advance(&w, &a, &c, None, 14).unwrap();
+    let delivered = d.projections(&a, &c, &first);
+    assert_eq!(first.revision, 1);
+    assert_eq!(delivered[&b].sealed, c.boxes[&b]);
+    assert!(delivered[&b].frame()["phrase"].get("deleted").is_none());
+    assert_ne!(delivered[&b].sealed, delivered[&a].sealed);
+    assert_eq!(delivered[&b].expires, 11 + 30 * 86400);
+    w.apply(
+        &a,
+        &Action::Leave {
+            room: d.room.clone(),
+        },
+        15,
+    )
+    .unwrap();
+    assert_eq!(w.view(&a)["rooms"], json!([]));
+    assert!(d.advance(&w, &a, &c, None, 16).is_err());
+    assert!(d.advance(&w, &a, &c, Some(&first), 16).is_err());
+    c.base = 1;
+    let updated = d.advance(&w, &b, &c, Some(&first), 16).unwrap();
+    assert_eq!(updated.revision, 2);
+    assert!(d.advance(&w, &a, &c, Some(&updated), 17).is_err());
+    assert!(d.advance(&w, &other, &c, Some(&first), 17).is_err());
+    c.order += 1;
+    assert!(d.advance(&w, &a, &c, Some(&first), 17).is_err());
+    c.order -= 1;
+    c.base = 2;
+    let boxes = std::mem::take(&mut c.boxes);
+    assert!(d.advance(&w, &a, &c, Some(&updated), 18).is_err());
+    c.deleted = true;
+    assert!(d.advance(&w, &a, &c, Some(&updated), 18).is_err());
+    c.boxes.insert(a.clone(), BASE64.encode(&[11; 40]));
+    assert!(d.advance(&w, &a, &c, Some(&updated), 18).is_err());
+    c.boxes.insert(b.clone(), BASE64.encode(&[12; 40]));
+    let redacted = d.advance(&w, &a, &c, Some(&updated), 18).unwrap();
+    assert_eq!(redacted.revision, 3);
+    let tombstones = d.projections(&a, &c, &redacted);
+    for (id, entry) in &tombstones {
+        assert_eq!(entry.cursor(), delivered[id].cursor());
+        assert_eq!(entry.expires, delivered[id].expires);
+        assert_eq!(entry.frame()["phrase"]["deleted"], true);
+        assert_eq!(entry.frame()["phrase"]["sealed"], c.boxes[id]);
+        assert_ne!(entry.sealed, delivered[id].sealed);
+    }
+    c.boxes = boxes;
+    c.deleted = false;
+    for base in [0, 1, 2, 3] {
+        c.base = base;
+        assert!(d.advance(&w, &b, &c, Some(&redacted), 19).is_err());
+    }
+}
+
+#[test]
+fn readmission_does_not_restore_access() {
+    let (mut w, d, mut c) = document();
+    let (a, b) = (digest("A"), digest("B"));
+    let head = d.advance(&w, &a, &c, None, 13).unwrap();
+    let original = w.inbox(&b).unwrap();
+    w.connect("replacement", &user("B"), "", 14).unwrap();
+    assert_eq!(original, w.inbox(&b).unwrap());
+    w.apply(&a, &Action::Revoke { id: b.clone() }, 15).unwrap();
+    assert!(!d.authorized(&w, &b));
+    w.apply(&a, &invite(&user("B")), 16).unwrap();
+    w.connect("other", &user("B"), "", 17).unwrap();
+    assert_ne!(w.inbox(&b).unwrap(), original);
+    c.base = 1;
+    assert!(d.advance(&w, &b, &c, Some(&head), 19).is_err());
+    assert!(d.advance(&w, &a, &c, Some(&head), 19).is_err());
+    c.deleted = true;
+    c.boxes.insert(a.clone(), BASE64.encode(&[11; 40]));
+    c.boxes.insert(b.clone(), BASE64.encode(&[12; 40]));
+    assert!(d.advance(&w, &a, &c, Some(&head), 19).unwrap().redacted);
+    assert!(d.advance(&w, &b, &c, Some(&head), 19).is_err());
+}
+
+#[test]
+fn document_expiry_ends_presence_independently_of_auth_and_mail() {
+    let (mut w, d, c) = document();
+    let a = digest("A");
+    let mut auth = user("A");
+    auth.until = d.expires + 300;
+    w.connect("refreshed", &auth, "", 14).unwrap();
+    w.apply(&a, &Action::Documents { after: None }, 15).unwrap();
+    w.retention_days = Some(1);
+    w.prune(d.expires - 1);
+    assert_eq!(w.view(&a)["rooms"][0]["room"], d.room);
+    assert!(w.prune(d.expires));
+    assert_eq!(w.view(&a)["rooms"], json!([]));
+    assert_eq!(w.actor("refreshed", d.expires).unwrap(), a);
+    assert!(d.advance(&w, &a, &c, None, d.expires).is_err());
+    assert_eq!(MAIL_LIFETIME, 7 * 86400);
+    assert!(w.disconnect("refreshed"));
+    assert!(!w.subscribed(&a));
+}
+
+#[test]
+fn malformed_policy_and_order_cannot_create_documents_or_entries() {
+    let (mut w, d, mut c) = document();
+    let a = digest("A");
+    for order in [0, 253_402_300_800_000, u64::MAX] {
+        c.order = order;
+        assert!(d.advance(&w, &a, &c, None, 14).is_err());
+    }
+    w.apply(
+        &a,
+        &Action::Leave {
+            room: d.room.clone(),
+        },
+        14,
+    )
+    .unwrap();
+    for days in [0, 366, u64::MAX] {
+        w.retention_days = Some(days);
+        assert!(w
+            .apply(
+                &a,
+                &Action::Record {
+                    room: digest("policy"),
+                    readers: vec![a.clone(), digest("B")]
+                },
+                15
+            )
+            .is_err());
+        assert_eq!(w.view(&a)["rooms"], json!([]));
+    }
+}
+
+#[test]
+fn only_valid_envelopes_and_unexpired_rows() {
+    let (mut w, d, c) = document();
+    let a = digest("A");
+    let mut bad = c.clone();
+    bad.boxes.remove(&a);
+    assert!(d.advance(&w, &a, &bad, None, 22).is_err());
+    for value in [
+        "too short".to_owned(),
+        BASE64.encode(&[0; 27]),
+        BASE64.encode(&[0; 4096]),
+    ] {
+        bad.boxes.insert(a.clone(), value);
+        assert!(d.advance(&w, &a, &bad, None, 22).is_err());
+    }
+    bad.boxes.clear();
+    assert!(d.advance(&w, &a, &bad, None, 22).is_err());
+    let head = d.advance(&w, &a, &c, None, 22).unwrap();
+    assert!(d.advance(&w, &a, &c, None, d.expires).is_err());
+    bad.base = 1;
+    assert!(d.advance(&w, &a, &bad, Some(&head), d.expires).is_err());
+    let cursor = d.projections(&a, &c, &head)[&a].cursor();
+    assert!(valid_cursor(&cursor));
+    for invalid in ["", "pk=workspace", &cursor[1..], &format!("{cursor}#more")] {
+        assert!(w
+            .apply(
+                &a,
+                &Action::Documents {
+                    after: Some(invalid.into())
+                },
+                20
+            )
+            .is_err());
+    }
+    assert!(parse(r#"{"action":"documents","recipient":"another user"}"#).is_err());
+    assert!(parse(r#"{"action":"phrase","text":"not encrypted","room":"x","id":"y","base":0,"order":1,"boxes":{}}"#).is_err());
+    w.retention_days = Some(3);
+    assert_eq!(d.expires, 11 + 30 * 86400);
+    w.disconnect("again");
+    let Effect::Record(second) = w
+        .apply(
+            &digest("B"),
+            &Action::Record {
+                room: digest("second"),
+                readers: vec![a, digest("B")],
+            },
+            20,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(second.expires, 20 + 3 * 86400);
+}

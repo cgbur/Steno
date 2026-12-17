@@ -30,6 +30,8 @@ enum SessionCheck {
     }
     try! WorkspaceDirectory.check()
     try! PilotVault.check()
+    try! DocumentCheck.run()
+    try! RetentionCheck.run()
     try! PilotCheck().run()
     try! PilotCheck().oneRecorder()
     precondition(StenoHeadline.split("Brief @ma").query == "ma")
@@ -332,12 +334,41 @@ extension SessionView {
       precondition((try? snapshot.payload()) == nil)
       await SessionCheck.render("workspace-signin",compact:true)
       workspace = false
+      let incomingDocs = try! ReadingFixture(pilot,folder:folder)
+      showShared()
+      await SessionCheck.render("reader-overview")
+      showShared(document:incomingDocs.room.id)
+      await SessionCheck.render("reader-page",dark:true)
+      precondition(pilot.roster?.joined == nil && !mic.active && !pilot.mic.active)
+      let passiveText = SessionCheck.transcript(in:SessionCheck.window.contentView)!
+      precondition(passiveText.frame.width > 480 && passiveText.string.contains("wayfinding"))
+      let selectedPhrase = incomingDocs.sample!
+      let originalSnapshot = try! SharedSnapshot(pilot,room:incomingDocs.room.id,live:true)
+      try! access.copyLink(.shared(originalSnapshot))
+      SessionCheck.searchQuery = "wayfinding"
+      panel = .switcher
+      await SessionCheck.render("reader-search")
+      precondition(SessionCheck.foundTitles.contains("The riverside trail"))
+      try! incomingDocs.deliver(selectedPhrase,edit:"The ranger suggested a marker at the first bend.")
+      await SessionCheck.render("reader-search-revised")
+      precondition(access.sharedRoom == nil && !SessionCheck.foundTitles.contains("The riverside trail"))
+      try! incomingDocs.deliver(incomingDocs.writer.store.lines[selectedPhrase.id]!,remove:true)
+      precondition(pilot.vault!.isRedacted(room:incomingDocs.room.id,id:selectedPhrase.id))
+      let currentPayload = String(decoding:try! originalSnapshot.payload(),as:UTF8.self)
+      precondition(!currentPayload.contains("marker at") && !currentPayload.contains("wayfinding"))
+      panel = nil
+      SessionCheck.searchQuery = ""
+      pilot.stop()
+      select(.solo)
+      print("Passive reader saw two live Stenos, searched text locally and revoked the agent link on revision")
       let staging = folder.appendingPathComponent("mentions")
       try! FileManager.default.createDirectory(at:staging,withIntermediateDirectories:true)
       try! PilotCheck.stage(pilot,folder:staging)
       let readyRoster = pilot.roster!
       var idle = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(readyRoster)) as! [String:Any]
       idle["type"] = "workspace"
+      idle["documents"] = 1
+      pilot.transport = { command in precondition(command["action"] as? String == "documents") }
       idle["version"] = 2
       idle["rooms"] = []
       try! pilot.receiveFixture(JSONSerialization.data(withJSONObject:idle))
@@ -354,13 +385,42 @@ extension SessionView {
       startDraft()
       precondition(book.active != nil && panel == nil && pilot.entering == nil && !pilot.mic.active)
       liveTitle = "Station reading @le"
-      mic.commit("Let’s use the room that looks out over the platform.",st_ms())
+      let platform = st_ms()
+      mic.update(.speech,platform)
+      mic.commit("Let’s use the room that looks out over the platform.",platform)
       await SessionCheck.render("meeting-mentions",short:true)
       precondition(pilot.broadcasting == nil)
       stopTranscript()
       precondition(book.items.first?.text == "Station reading")
       book.remove(book.items.first!.id)
       pilot.stop()
+      let hosted = try! RecordingFixture(pilot,folder:folder)
+      newSteno()
+      draft.text = "A walk along the river @map"
+      precondition(draftKey(48) && draft.tags == [hosted.reader.id])
+      startDraft()
+      let recordingID = book.active!
+      let instant = st_ms()
+      mic.update(.speech,instant)
+      mic.commit("Meet at the stone bridge.",instant)
+      try! hosted.acknowledge()
+      let sent = try! hosted.submitFromRecorder()
+      precondition(sent.text == "Meet at the stone bridge." && sent.title == "A walk along the river")
+      let recorded = book.children[recordingID]!.first!
+      let sharedChange = changeFor(recorded.message,parent:recordingID)
+      precondition(sharedChange.sharedLine?.id == sent.id && pilot.broadcasting == recordingID)
+      save(sharedChange,"Meet at the wooden bridge.")
+      let updated = try! hosted.submitFromRecorder()
+      precondition(updated.revision == 2 && book.children[recordingID]?.first?.text == updated.text)
+      await SessionCheck.render("recorder-view")
+      try! hosted.remove(updated)
+      precondition(book.children[recordingID]?.first?.removed == true)
+      let cleaned = try! HistoryDB.records(recordingID)
+      precondition(cleaned.count == 1 && cleaned[0].removed && cleaned[0].text.isEmpty)
+      stopTranscript()
+      pilot.stop()
+      book.remove(recordingID)
+      print("Host quick start, live correction and remote redaction into encrypted local history passed")
       try! FileManager.default.removeItem(at:folder)
       precondition(book.saveNote("Standalone route map"))
       precondition(primaryAction == .startMic && actions.contains(.startMic))

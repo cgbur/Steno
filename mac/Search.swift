@@ -110,6 +110,7 @@ struct SearchPane: View {
   let sharedLines: [PilotLine]
   let sharedFirst: Bool
   let openShared: (ReaderGroup?) -> Void
+  let openDocument: (String) -> Void
   let select: (Room) -> Void
   let library: [Room: [Message]]
   let audiences: [Room:DemoAudience]
@@ -137,9 +138,11 @@ struct SearchPane: View {
     let detail: String
     var names: [String] = []
     var readers: Set<DemoAudience.Reader>?
-    struct Key: Hashable { let room: Room; let record: UInt64?; let readers: Set<DemoAudience.Reader>?; let group:ReaderGroup? }
+    struct Key: Hashable { let room: Room; let record: UInt64?; let readers: Set<DemoAudience.Reader>?; let group:ReaderGroup?; let document:String? }
     var group: ReaderGroup?
-    var id: Key { Key(room: room, record: local?.id, readers: readers, group:group) }
+    var document: String?
+    var excerpt: String?
+    var id: Key { Key(room: room, record: local?.id, readers: readers, group:group,document:document) }
   }
 
   var destinations: [ResultItem] {
@@ -156,6 +159,20 @@ struct SearchPane: View {
       var shared = [ResultItem(room:.solo,local:nil,title:"Shared transcripts",detail:workspaceName,
                                group:ReaderGroup([],excluding:""))]
       if let roster {
+        let authorized = sharedLines.filter { $0.revision != nil && $0.readers.contains(roster.me) }
+        let grouped = Dictionary(grouping:authorized,by:\.room)
+        let live = roster.rooms.filter { $0.recorder != nil && $0.readers.contains(roster.me) }
+        let latest = grouped.compactMapValues { $0.map(\.date).max() }
+        let ids = live.map(\.id) + latest.keys.filter { id in !live.contains { $0.id == id } }.sorted { latest[$0]! > latest[$1]! }
+        for id in ids {
+          let rows = (grouped[id] ?? []).sorted { $0.date < $1.date }
+          let active = live.first { $0.id == id }
+          let names = (active?.readers ?? rows.first?.readers ?? []).filter { $0 != roster.me }.compactMap(roster.displayName)
+          let title = rows.first?.title ?? ""
+          let match = query.isEmpty ? nil : rows.first { $0.text.localizedStandardContains(query) }?.text
+          shared.append(ResultItem(room:.solo,local:nil,title:title.isEmpty ? rows.first?.text ?? "Live Steno" : title,
+            detail:active == nil ? "Shared" : "Live",names:names,document:id,excerpt:match))
+        }
         let people = ReaderGroup.people(sharedLines,roster:roster).map { ReaderGroup([$0.id],excluding:roster.me) }
         for group in people + ReaderGroup.recent(sharedLines,roster:roster) {
           let names = group.names(roster)
@@ -186,7 +203,7 @@ struct SearchPane: View {
       let title = Fuzzy.score(query, in: option.title)
       let searchNames = option.group?.id.compactMap { roster?.member($0) }.flatMap(\.searchNames) ?? option.names
       let names = PeopleIndex.score(query, names: searchNames)
-      if title == 0 { return (option, 0) }
+      if title == 0 || option.excerpt != nil { return (option, 0) }
       if let names { return (option, 1 + names) }
       // Allow a topic plus a person's name, without matching fragments
       // scattered across names, dates, and incidental UI labels.
@@ -213,6 +230,7 @@ struct SearchPane: View {
   }
 
   func choose(_ item: ResultItem) {
+    if let id = item.document { openDocument(id); close(); return }
     if let group = item.group { openShared(group.id.isEmpty ? nil : group); close(); return }
     if let readers = item.readers { directory(readers); return }
     if let record = item.local { reveal(record) } else { select(item.room) }
@@ -243,7 +261,8 @@ struct SearchPane: View {
                   }
                   VStack(alignment: .leading, spacing: 3) {
                     Text(target.title).fontWeight(.medium).lineLimit(1)
-                    if target.group == nil && !target.names.isEmpty {
+                    if let excerpt = target.excerpt { Text(excerpt).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+                    else if target.group == nil && !target.names.isEmpty {
                       Text(verbatim: target.names.joined(separator: ", ")).font(.callout)
                         .foregroundStyle(.secondary).lineLimit(1)
                     }

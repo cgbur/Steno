@@ -4,7 +4,7 @@ A thread link points to speech you choose in one transcript. Paste the link alon
 
 In the [offline delivery demo](mailbox.md), use **Copy thread link** after opening the recipient’s copy. The helper reports `offline-demo` and returns the received sample speech with fictional speaker names. Closing the demo ends access early. The link never gives the helper access to the mailbox.
 
-A tagged reader can authorize a live workspace transcript without contributing audio. A source such as **Meeting audio** describes an input. Never infer that a tagged person spoke. The pilot’s personal and shared copies have separate grants. Private corrections do not propagate into a delivered copy.
+A tagged reader can authorize a live workspace transcript without contributing audio. A source such as **Meeting audio** describes an input. Never infer that a tagged person spoke. The pilot’s personal and shared copies have separate grants. Changes marked as local stay on this Mac. A synchronized correction or redaction revokes the corresponding shared link. Approve a fresh snapshot for the new revision.
 
 ## Connect once
 

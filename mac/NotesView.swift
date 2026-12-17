@@ -60,6 +60,7 @@ struct NotesView: View {
   let wide: Bool
   let edit: (Message, UInt64?) -> Void
   var activeOnly = false
+  var removePhrase: ((Message,UInt64) -> Void)? = nil
   @ViewState private var renaming: Record?
   @ViewState private var deleting: Record?
   @ViewState private var title = ""
@@ -168,7 +169,10 @@ struct NotesView: View {
           if !activeOnly { Text("No speech").foregroundStyle(.secondary) }
         } else {
           TranscriptPage(blocks: blocks, wide: wide, highlight: selected, solo: true,
-            edit: { edit($0, item.id) }, redact: { book.redact($0.id, parent: item.id) },
+            edit: { edit($0, item.id) }, redact: { message in
+              if let removePhrase { removePhrase(message,item.id) }
+              else { book.redact(message.id,parent:item.id) }
+            },
             selecting: { following = false }).environment(\.liveNames, ["You"])
               .padding(.horizontal,activeOnly ? 0 : 10)
         }

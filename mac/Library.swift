@@ -125,6 +125,7 @@ struct Sidebar: View {
   let switchWorkspace: (() -> Void)?
   let compose: (() -> Void)?
   let openWorkspace: (ReaderGroup?,Bool) -> Void
+  let openDocument: (String) -> Void
   let directory: [DemoAudience.Reader]
   let joined: [Room]
   let personal: [Record]
@@ -214,7 +215,7 @@ struct Sidebar: View {
       if workspaceName != nil && joined.isEmpty {
         HStack(spacing:2) {
           Button { openWorkspace(nil,true) } label: {
-            Label("Shared transcripts",systemImage:"person.2")
+            Label("Shared",systemImage:"person.2")
               .lineLimit(1).fontWeight(workspace && workspaceSelection == nil ? .semibold : .regular)
               .padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:32,alignment:.leading)
               .contentShape(Rectangle())
@@ -233,6 +234,18 @@ struct Sidebar: View {
         VStack(alignment: .leading, spacing: 4) {
           if let roster = pilot.roster, !hasTranscript && !mic.active && !mic.finishing && joined.isEmpty {
 
+            let incoming = roster.rooms.filter { $0.recorder != nil && $0.recorder != roster.me && $0.readers.contains(roster.me) }
+            if !incoming.isEmpty { heading("Live") }
+            ForEach(incoming) { recording in
+              let label = pilot.vault?.store.lines.values.first(where:{ $0.room == recording.id })?.title ?? ""
+              Button { openDocument(recording.id) } label: {
+                HStack(spacing:8) {
+                  Circle().fill(StageInk.accent).frame(width:7,height:7)
+                  Text(label.isEmpty ? roster.displayName(recording.recorder ?? "") ?? "Live Steno" : label)
+                    .lineLimit(1).fontWeight(.medium)
+                }.padding(.horizontal,10).frame(maxWidth:.infinity,minHeight:34,alignment:.leading).contentShape(Rectangle())
+              }.buttonStyle(.plain).help("View live transcript")
+            }
             if roster.members.count > 1 { heading("People") }
             ForEach(ReaderGroup.people(Array(pilot.vault?.store.lines.values ?? [:].values),roster:roster).prefix(10)) { member in
               workspaceRow(ReaderGroup([member.id],excluding:roster.me), roster:roster)

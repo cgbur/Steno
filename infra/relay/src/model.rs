@@ -4,6 +4,11 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "documents.rs"]
+mod documents;
+pub use documents::*;
+
+pub const MAIL_LIFETIME: u64 = 7 * 86400;
 const INVITE_LIFETIME: u64 = 24 * 60 * 60;
 
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -16,6 +21,8 @@ fn valid_id(s: &str) -> bool {
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Workspace {
     pub version: u64,
+    #[serde(skip)]
+    pub retention_days: Option<u64>,
     owner: String,
     // Earlier records had a single owner-issued link with a 15-minute expiry.
     #[serde(rename = "invite", skip_serializing_if = "Option::is_none")]
@@ -32,15 +39,32 @@ struct Member {
     key: String,
     socket: String,
     until: u64,
+    #[serde(default)]
+    documents: bool,
+    // Stable across reconnects, rotated on removal and readmission.
+    #[serde(default)]
+    incarnation: String,
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Room {
     readers: BTreeSet<String>,
     joined: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recorder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
+    Documents {
+        after: Option<String>,
+    },
+    Record {
+        room: String,
+        readers: Vec<String>,
+    },
+    Phrase(Change),
     Sync {
         after: Option<String>,
     },
@@ -77,6 +101,12 @@ pub struct Admission {
     pub code: String,
 }
 pub enum Effect {
+    Documents {
+        after: Option<String>,
+        subscribed: bool,
+    },
+    Record(Document),
+    Phrase,
     Notify,
     Sync(Option<String>),
     Send(Vec<Packet>),
@@ -119,7 +149,9 @@ impl Workspace {
         {
             return Err("identity");
         }
+        let incarnation;
         if let Some(m) = self.members.get_mut(&a.id) {
+            incarnation = m.incarnation.clone();
             if m.key != a.key {
                 return Err("changed key");
             }
@@ -127,6 +159,7 @@ impl Workspace {
                 self.leave_all(&a.id)
             }
         } else {
+            incarnation = digest(&format!("admission:{socket}:{now}:{}", self.version));
             let hash = digest(&a.code);
             if !valid_id(&a.code)
                 || self.members.len() >= 8
@@ -155,6 +188,8 @@ impl Workspace {
                 key: a.key.clone(),
                 socket: socket.into(),
                 until: a.until,
+                documents: false,
+                incarnation,
             },
         );
         Ok(())
@@ -169,7 +204,7 @@ impl Workspace {
     fn leave_all(&mut self, id: &str) {
         self.rooms.retain(|_, r| {
             r.joined.remove(id);
-            !r.joined.is_empty()
+            !r.joined.is_empty() && r.recorder.as_deref() != Some(id)
         });
     }
     pub fn disconnect(&mut self, socket: &str) -> bool {
@@ -179,6 +214,7 @@ impl Workspace {
             .find(|(_, m)| !socket.is_empty() && m.socket == socket)
         {
             m.socket.clear();
+            m.documents = false;
             let id = id.clone();
             self.leave_all(&id);
             true
@@ -196,7 +232,10 @@ impl Workspace {
         for s in &expired {
             self.disconnect(s);
         }
-        !expired.is_empty()
+        let old_len = self.rooms.len();
+        self.rooms
+            .retain(|_, room| room.expires.is_none_or(|until| until > now));
+        !expired.is_empty() || old_len != self.rooms.len()
     }
     pub fn live(&self, now: u64) -> impl Iterator<Item = (&String, &str)> {
         self.members
@@ -213,16 +252,39 @@ impl Workspace {
         let rooms: Vec<_> = self
             .rooms
             .iter()
-            .filter(|(_, r)| r.readers.contains(id))
-            .map(|(room, r)| json!({"room":room,"readers":r.readers,"joined":r.joined}))
+            .filter(|(_, r)| {
+                r.readers.contains(id) && (r.recorder.is_none() || self.subscribed(id))
+            })
+            .map(|(room, r)| {
+                let mut value = json!({"room":room,"readers":r.readers,"joined":r.joined});
+                if let Some(recorder) = &r.recorder {
+                    value["recorder"] = json!(recorder);
+                }
+                value
+            })
             .collect();
-        json!({"type":"workspace","version":self.version,"me":id,"owner":self.owner==id,"members":members,"rooms":rooms})
+        json!({"type":"workspace","documents":1,"retentionDays":self.retention_days.unwrap_or(DEFAULT_DAYS),"version":self.version,"me":id,"owner":self.owner==id,"members":members,"rooms":rooms})
     }
     pub fn apply(&mut self, id: &str, action: &Action, now: u64) -> Result<Effect> {
         if !self.members.contains_key(id) {
             return Err("forbidden");
         }
         match action {
+            Action::Documents { after } if after.as_deref().is_none_or(valid_cursor) => {
+                let member = self.members.get_mut(id).ok_or("forbidden")?;
+                let subscribed = !member.documents;
+                member.documents = true;
+                return Ok(Effect::Documents {
+                    after: after.clone(),
+                    subscribed,
+                });
+            }
+            Action::Record { room, readers } => {
+                return self.record(id, room, readers, now).map(Effect::Record)
+            }
+            Action::Phrase(change) if valid_id(&change.room) && valid_id(&change.id) => {
+                return Ok(Effect::Phrase)
+            }
             Action::Sync { after } if after.as_deref().is_none_or(valid_id) => {
                 return Ok(Effect::Sync(after.clone()))
             }
@@ -248,10 +310,9 @@ impl Workspace {
                     || !set.contains(id)
                     || !set.iter().all(|x| self.members.contains_key(x))
                     || self.rooms.contains_key(room)
-                    || self
-                        .rooms
-                        .values()
-                        .any(|r| r.joined.contains(id) || r.readers == set)
+                    || self.rooms.values().any(|r| {
+                        r.joined.contains(id) || (r.recorder.is_none() && r.readers == set)
+                    })
                 {
                     return Err("roster");
                 }
@@ -260,6 +321,8 @@ impl Workspace {
                     Room {
                         readers: set,
                         joined: BTreeSet::from([id.into()]),
+                        recorder: None,
+                        expires: None,
                     },
                 );
             }
@@ -271,10 +334,11 @@ impl Workspace {
                 {
                     return Err("already joined");
                 }
+                let subscribed = self.subscribed(id);
                 let r = self
                     .rooms
                     .get_mut(room)
-                    .filter(|r| r.readers.contains(id))
+                    .filter(|r| r.readers.contains(id) && (r.recorder.is_none() || subscribed))
                     .ok_or("forbidden")?;
                 r.joined.insert(id.into());
             }
@@ -283,7 +347,7 @@ impl Workspace {
                 if !r.joined.remove(id) {
                     return Err("not joined");
                 }
-                if r.joined.is_empty() {
+                if r.joined.is_empty() || r.recorder.as_deref() == Some(id) {
                     self.rooms.remove(room);
                 }
             }
@@ -296,7 +360,7 @@ impl Workspace {
                 let r = self
                     .rooms
                     .get(room)
-                    .filter(|r| r.joined.contains(id))
+                    .filter(|r| r.recorder.is_none() && r.joined.contains(id))
                     .ok_or("not joined")?;
                 if !valid_id(nonce) || !boxes.keys().eq(r.readers.iter().filter(|x| *x != id)) {
                     return Err("recipients");

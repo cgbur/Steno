@@ -217,7 +217,7 @@ struct TranscriptDocument {
   init(rows: [Passage], highlight: UInt64?, size: CGFloat, solo: Bool, liveNames: [String] = [], dark:Bool = false) {
     // Local transcripts hide bylines, but two inputs can still echo each other.
     let dualInput = solo && rows.contains { row in
-      row.messages.contains { $0.sourceID == "local-meeting:Meeting audio" }
+      row.messages.contains { $0.sourceID == "local-meeting:Meeting audio" || $0.sourceID == "shared-phrase:Meeting audio" }
     }
     echoes = solo && !dualInput ? [] : PossibleEcho.flags(rows.flatMap(\.messages))
     let style = NSMutableParagraphStyle()

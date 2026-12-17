@@ -133,6 +133,34 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         ),
         _ => return Err(invalid()),
     };
+    if op == "matchesPhrase" && id > 0 {
+        let matches = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM records JOIN phrase_sources ON id=phrase
+             WHERE id=? AND body=? AND kind='phrase' AND typed=0 AND removed=0)",
+            params![id, body],
+            |row| row.get::<_, bool>(0),
+        )?;
+        return Ok(if matches { json!({"id":id}) } else { json!({}) });
+    }
+    // The local row ID comes only from the recorder's encrypted device map.
+    // Replays after a crash or user-initiated cleanup are successful no-ops.
+    if matches!(op, "syncCorrection" | "syncRedaction") && id > 0 {
+        let remove = op == "syncRedaction";
+        if remove != body.is_empty() {
+            return Err(invalid());
+        }
+        let mut statement = db.prepare(
+            "UPDATE records SET body=?1, removed=?2
+             WHERE id=?3 AND kind='phrase' AND typed=0 AND removed=0 AND body<>?1
+               AND id IN (SELECT phrase FROM phrase_sources WHERE phrase=?3)
+             RETURNING parent",
+        )?;
+        let result = statement
+            .query_map(params![body, remove, id], |r| r.get::<_, i64>(0))?
+            .next()
+            .transpose()?;
+        return Ok(json!({"id":result}));
+    }
     if op == "grant" && id > 0 {
         return agent::issue(db, id, body);
     }
@@ -408,6 +436,42 @@ pub unsafe extern "C" fn st_history(input: *const c_char) -> *mut c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sync_is_scoped_idempotent_and_final() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir.path().join("history"), &[8; 32], true)?;
+        run(&mut db, &json!({"op":"session","unixMS":1}))?;
+        run(
+            &mut db,
+            &json!({"op":"phrase","unixMS":2,"id":1,"source":"Microphone","text":"before"}),
+        )?;
+        run(
+            &mut db,
+            &json!({"op":"note","unixMS":3,"id":1,"text":"personal"}),
+        )?;
+        let edit = json!({"op":"syncCorrection","id":2,"text":"after"});
+        let remove = json!({"op":"syncRedaction","id":2});
+        assert_eq!(run(&mut db, &edit)?["id"], 1);
+        assert_eq!(run(&mut db, &edit)?["id"], Value::Null);
+        for id in [1, 3, 99] {
+            assert!(run(&mut db, &json!({"op":"syncRedaction","id":id}))?["id"].is_null());
+        }
+        assert_eq!(run(&mut db, &remove)?["id"], 1);
+        assert!(run(&mut db, &edit)?["id"].is_null());
+        assert!(run(&mut db, &remove)?["id"].is_null());
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM terms WHERE terms MATCH 'before OR after'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            0
+        );
+        run(&mut db, &json!({"op":"delete","id":1}))?;
+        assert!(run(&mut db, &edit)?["id"].is_null());
+        Ok(())
+    }
+
     #[test]
     fn cleanup_requires_exact_preview_and_preserves_open_and_boundary() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();

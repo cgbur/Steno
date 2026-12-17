@@ -10,10 +10,11 @@ struct StenoHeadline: View {
   @Binding var draft: String
   @ViewState private var tags = Set<String>()
   @ViewState private var attempted = false
+  @ViewState private var historyFailed = false
   @FocusState private var focused: Bool
 
   private var readers:[PilotMember] {
-    guard let roster = pilot.roster else { return [] }
+    guard let roster = pilot.roster, roster.documents == 1 else { return [] }
     return roster.members.filter { $0.id != roster.me && pilot.vault?.verified($0) == true }
   }
   static func split(_ draft:String) -> (title:String,query:String?) {
@@ -61,6 +62,11 @@ struct StenoHeadline: View {
         TextField(pilot.roster == nil ? "Untitled Steno" : "Title or @name",text:$draft)
           .textFieldStyle(.plain).font(.system(size:20,weight:.medium,design:.serif))
           .focused($focused).accessibilityLabel("Transcript title")
+          .onKeyPress(.tab) {
+            guard let first = options.first else { return .ignored }
+            add(first)
+            return .handled
+          }
           .onSubmit {
             if let first = options.first { add(first) }
             else if query == nil { save(); focused = false }
@@ -92,22 +98,27 @@ struct StenoHeadline: View {
           if tags.count != selected.count {
             Button("Clear unavailable readers") { tags = Set(selected.map(\.id)) }
           } else {
-            Text("Share the title and new speech with everyone listed. Copies can’t be recalled.")
+            Text("Everyone listed can read, correct and redact the entire transcript, including earlier speech.")
               .font(.caption).fixedSize(horizontal:false,vertical:true)
             HStack {
-              Button("Share from now") {
+              Button("Share full transcript") {
                 save()
                 guard book.ready, book.active == id else { return }
                 attempted = true
                 focused = false
-                pilot.beginHosted(tags,title:title,local:id)
+                do {
+                  let history = try HistoryDB.records(id)
+                  historyFailed = false
+                  pilot.beginHosted(tags,title:title,local:id,history:history)
+                } catch { historyFailed = true }
               }.buttonStyle(.bordered).disabled(query != nil || pilot.roster?.joined != nil)
               Button("Cancel") { tags.removeAll() }.buttonStyle(.plain)
             }
           }
         }
       }
-      if attempted && !pilot.issue.isEmpty { Text(pilot.issue).font(.caption).foregroundStyle(.secondary) }
+      if historyFailed { Text("Can’t read earlier speech. Nothing was shared.").font(.caption) }
+      if (attempted || !initial.isEmpty || sharing) && !pilot.issue.isEmpty { Text(pilot.issue).font(.caption).foregroundStyle(.secondary) }
     }
     .frame(maxWidth:.infinity,alignment:.leading)
     .onAppear {

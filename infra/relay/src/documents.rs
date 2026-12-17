@@ -1,0 +1,203 @@
+//! A fixed audience survives departure. A document references one admission
+//! per reader, so removing and inviting a reader again grants no old access.
+use super::*;
+
+pub const DEFAULT_DAYS: u64 = 30;
+pub const PAGE: usize = 5;
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub room: String,
+    pub id: String,
+    pub base: u64,
+    #[serde(default)]
+    pub deleted: bool,
+    pub order: u64,
+    pub boxes: BTreeMap<String, String>,
+}
+impl Change {
+    pub fn conflict(&self) -> Value {
+        json!({"type":"conflict","room":self.room,"id":self.id})
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Document {
+    pub room: String,
+    pub recorder: String,
+    pub readers: BTreeMap<String, String>,
+    pub expires: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Head {
+    pub revision: u64,
+    pub order: u64,
+    pub redacted: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Phrase {
+    pub room: String,
+    pub id: String,
+    pub order: u64,
+    pub revision: u64,
+    pub recorder: String,
+    pub editor: String,
+    pub readers: Vec<String>,
+    pub expires: u64,
+    pub sealed: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+}
+impl Phrase {
+    pub fn cursor(&self) -> String {
+        format!("{}#{:020}#{}", self.room, self.order, self.id)
+    }
+    pub fn frame(&self) -> Value {
+        json!({"type":"phrase","phrase":self})
+    }
+}
+
+pub fn valid_cursor(s: &str) -> bool {
+    let mut parts = s.split('#');
+    parts.next().is_some_and(valid_id)
+        && parts.next().is_some_and(|n| {
+            n.len() == 20 && n.bytes().all(|x| x.is_ascii_digit()) && n.parse::<u64>().is_ok()
+        })
+        && parts.next().is_some_and(valid_id)
+        && parts.next().is_none()
+}
+
+impl Workspace {
+    pub fn inbox(&self, id: &str) -> Option<String> {
+        self.members
+            .get(id)
+            .map(|m| digest(&format!("documents:{id}:{}:{}", m.key, m.incarnation)))
+    }
+    pub fn subscribed(&self, id: &str) -> bool {
+        self.members.get(id).is_some_and(|m| m.documents)
+    }
+    pub(super) fn record(
+        &mut self,
+        id: &str,
+        room: &str,
+        readers: &[String],
+        now: u64,
+    ) -> Result<Document> {
+        let set: BTreeSet<_> = readers.iter().cloned().collect();
+        if !valid_id(room)
+            || set.len() != readers.len()
+            || set.len() < 2
+            || !set.contains(id)
+            || self.rooms.contains_key(room)
+            || self.rooms.values().any(|r| r.joined.contains(id))
+        {
+            return Err("roster");
+        }
+        let mut inboxes = BTreeMap::new();
+        for reader in &set {
+            inboxes.insert(reader.clone(), self.inbox(reader).ok_or("roster")?);
+        }
+        let days = self.retention_days.unwrap_or(DEFAULT_DAYS);
+        if !(1..=365).contains(&days) {
+            return Err("retention");
+        }
+        let expires = now.checked_add(days * 86400).ok_or("retention")?;
+        self.rooms.insert(
+            room.into(),
+            Room {
+                readers: set,
+                joined: BTreeSet::from([id.into()]),
+                recorder: Some(id.into()),
+                expires: Some(expires),
+            },
+        );
+        Ok(Document {
+            room: room.into(),
+            readers: inboxes,
+            recorder: id.into(),
+            expires,
+        })
+    }
+}
+
+impl Document {
+    pub fn authorized(&self, w: &Workspace, id: &str) -> bool {
+        self.readers
+            .get(id)
+            .is_some_and(|k| w.inbox(id).as_ref() == Some(k))
+    }
+
+    // No ciphertext arrives from a prior revision. A successful transaction
+    // replaces every projection including the recorder's own encrypted copy.
+    pub fn advance(
+        &self,
+        w: &Workspace,
+        actor: &str,
+        c: &Change,
+        prior: Option<&Head>,
+        now: u64,
+    ) -> Result<Head> {
+        if !(1..253_402_300_800_000).contains(&c.order)
+            || self.room != c.room
+            || self.expires <= now
+            || !self.authorized(w, actor)
+        {
+            return Err("conflict");
+        }
+        let redacted = c.deleted;
+        match prior {
+            None if c.base == 0
+                && !redacted
+                && actor == self.recorder
+                && w.rooms.get(&self.room).is_some_and(|r| {
+                    r.recorder.as_deref() == Some(actor)
+                        && r.joined.contains(actor)
+                        && r.readers.iter().eq(self.readers.keys())
+                }) => {}
+            Some(h) if h.revision == c.base && !h.redacted && h.order == c.order => {}
+            _ => return Err("conflict"),
+        }
+        // A deletion also carries an authenticated replacement to every
+        // original inbox. Removed members cannot fetch those inboxes.
+        if !c.boxes.keys().eq(self.readers.keys())
+            || c.boxes.iter().any(|(id, b)| {
+                (!redacted && !self.authorized(w, id))
+                    || b.len() > 4096
+                    || BASE64.decode(b.as_bytes()).map_or(true, |v| v.len() < 28)
+            })
+        {
+            return Err("conflict");
+        }
+        Ok(Head {
+            order: c.order,
+            revision: c.base.checked_add(1).ok_or("conflict")?,
+            redacted,
+        })
+    }
+
+    pub fn projections(&self, editor: &str, c: &Change, h: &Head) -> BTreeMap<String, Phrase> {
+        self.readers
+            .keys()
+            .map(|member| {
+                (
+                    member.clone(),
+                    Phrase {
+                        room: self.room.clone(),
+                        id: c.id.clone(),
+                        recorder: self.recorder.clone(),
+                        order: h.order,
+                        revision: h.revision,
+                        editor: editor.into(),
+                        readers: self.readers.keys().cloned().collect(),
+                        expires: self.expires,
+                        sealed: c.boxes[member].clone(),
+                        deleted: h.redacted,
+                    },
+                )
+            })
+            .collect()
+    }
+}

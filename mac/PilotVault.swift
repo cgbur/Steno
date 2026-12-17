@@ -14,6 +14,7 @@ struct PilotMember: Codable, Identifiable {
 struct PilotRoom: Codable, Identifiable {
   let room: String
   let readers, joined: [String]
+  var recorder: String? = nil
   var id: String { room }
 }
 struct PilotRoster: Codable {
@@ -22,6 +23,8 @@ struct PilotRoster: Codable {
   let owner: Bool
   let members: [PilotMember]
   let rooms: [PilotRoom]
+  var documents: Int? = nil
+  var retentionDays: Int? = nil
   func display(_ m:PilotMember) -> String {
     if let alias = m.alias { return m.name + " " + alias }
     if members.contains(where:{ $0.id != m.id && Fuzzy.fold($0.name) == Fuzzy.fold(m.name) }) {
@@ -43,6 +46,11 @@ struct PilotLine: Codable, Identifiable {
   // Kept inside the encrypted payload. Legacy microphone packets omit both.
   var source: String? = nil
   var title: String? = nil
+  // A nil revision denotes a legacy immutable mailbox entry.
+  var revision: UInt64? = nil
+  var order: UInt64? = nil
+  var editor: String? = nil
+  var expires: UInt64? = nil
   var id: String { fingerprint(sender + room + nonce) }
 }
 
@@ -52,6 +60,12 @@ struct PilotVault {
     let secret: Data
     var pins: [String:String] = [:]
     var lines: [String:PilotLine] = [:]
+    // Optional for older vaults. Redaction is terminal, even after restart.
+    var tombstones: [String:UInt64]? = nil
+    // Private, encrypted cross-reference only. Never send a personal database
+    // identifier to the relay, even inside a payload readable by another device.
+    var localRecordIDs: [String:UInt64]? = nil
+    var pendingLocal: Set<String>? = nil
     var me: String?
   }
   let api: String
@@ -119,8 +133,53 @@ struct PilotVault {
     return secret.hkdfDerivedSymmetricKey(using: SHA256.self, salt: Data("steno.v1.\(api)".utf8),
                                          sharedInfo: Data(context.utf8), outputByteCount: 32)
   }
+  func documentKey(_ peer: PilotMember, _ context: String) throws -> SymmetricKey {
+    guard peer.id == store.me else { return try shared(peer, context) }
+    guard peer.key == publicKey else { throw PilotError.invalid }
+    // Encrypt the editor's own copy with a device-only, domain-separated key.
+    return HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: device.rawRepresentation),
+      salt: Data("steno.document.self.\(api)".utf8), info: Data(context.utf8), outputByteCount: 32)
+  }
+
+  func isRedacted(room: String, id: String) -> Bool {
+    store.tombstones?[room + "." + id] != nil
+  }
+
+  mutating func linkDocument(_ line: PilotLine, recordID: UInt64) throws {
+    guard line.sender == store.me, recordID > 0 else { throw PilotError.invalid }
+    let ref = line.room + "." + line.id
+    var next = store
+    if next.localRecordIDs == nil { next.localRecordIDs = [:] }
+    next.localRecordIDs?[ref] = recordID
+    try save(next)
+  }
+
+  mutating func finishLocal(_ ref: String) throws {
+    var next = store
+    next.pendingLocal?.remove(ref)
+    if next.tombstones?[ref] != nil { next.localRecordIDs?[ref] = nil }
+    try save(next)
+  }
+
+  mutating func persistDocument(_ phrase: DocumentPhrase, line: PilotLine?) throws {
+    var next = store
+    let ref = phrase.room + "." + phrase.id
+    if phrase.revision > 1, phrase.recorder == store.me, store.localRecordIDs?[ref] != nil {
+      if next.pendingLocal == nil { next.pendingLocal = [] }
+      next.pendingLocal?.insert(ref)
+    }
+    next.lines[phrase.id] = line
+    if line == nil {
+      if next.tombstones == nil { next.tombstones = [:] }
+      next.tombstones?[phrase.room + "." + phrase.id] = phrase.revision
+    }
+    try save(next)
+  }
+
   mutating func send(_ line: PilotLine, to roster: PilotRoster) throws -> [String:String] {
     guard line.sender == store.me, let room = roster.joined, room.id == line.room,
+          room.recorder == nil, line.revision == nil, !isRedacted(room: line.room, id: line.id),
+          store.lines[line.id]?.revision == nil,
           line.readers.sorted() == room.readers.sorted(), line.readers.count >= 2 else { throw PilotError.invalid }
     let data = try JSONEncoder().encode(line)
     var boxes = [String:String]()
@@ -139,7 +198,8 @@ struct PilotVault {
     let context = [packet.room,m.id,packet.recipient,packet.id].joined(separator: ".")
     let text = try ChaChaPoly.open(ChaChaPoly.SealedBox(combined: data), using: shared(m,context), authenticating: Data(context.utf8))
     let line = try JSONDecoder().decode(PilotLine.self, from: text)
-    guard line.id == packet.id, line.sender == m.id, line.room == packet.room, line.readers.contains(packet.recipient)
+    guard line.id == packet.id, line.sender == m.id, line.room == packet.room, line.readers.contains(packet.recipient),
+          line.revision == nil, !isRedacted(room: line.room, id: line.id)
     else { throw PilotError.invalid }
     if store.lines[line.id] == nil { var next = store; next.lines[line.id] = line; try save(next) }
   }

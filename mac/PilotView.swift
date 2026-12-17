@@ -38,6 +38,7 @@ struct PilotView: View {
   let name: String
   var backRequest = 0
   var canRecord = true
+  var openDocument: String? = nil
   var create: ((Set<String>) -> Void)? = nil
   @Binding var selection: ReaderGroup?
   @Binding var browsing: Bool
@@ -66,6 +67,7 @@ struct PilotView: View {
         lobby.onChange(of:backRequest) { goBack() }
       }
     }.frame(maxWidth:.infinity,maxHeight:.infinity)
+      .onChange(of:openDocument,initial:true) { _,document in if let document { history = document } }
       .onChange(of:pilot.roster?.me) { if pilot.roster != nil { invite = ""; joining = false } }
       .onChange(of:pilot.roster?.joined?.id) { _,id in
         browsing = false
@@ -140,7 +142,7 @@ struct PilotView: View {
         .font(.system(size:25,weight:.medium,design:.serif)).lineLimit(1)
         .help(names.joined(separator:", "))
       Spacer()
-      if canRecord && !composing && !ids.isEmpty && rooms.isEmpty && !locked,
+      if canRecord && (create == nil || roster.documents == 1) && !composing && !ids.isEmpty && rooms.isEmpty && !locked,
          ids.allSatisfy({roster.member($0).map { pilot.vault?.verified($0) == true } == true}) {
         Button { begin(Set(ids)) } label: { Label("New Steno",systemImage:"plus") }.buttonStyle(InkAction())
       }
@@ -152,9 +154,26 @@ struct PilotView: View {
             let names = room.joined.compactMap(roster.displayName)
             let mine = roster.joined?.id == room.id
             let group = ReaderGroup(room.readers,excluding:roster.me)
-            OpenThread(title:selection == nil ? group.names(roster).formatted(.list(type:.and)) : "Live transcript",names:names,joined:mine,
-                       disabled:locked && !mine, withMic:create == nil ? { pilot.enter(room,withMic:true) } : nil) {
-              if mine { browsing = false } else if create != nil { history = room.id } else { pilot.enter(room,withMic:false) }
+            if let recorder = room.recorder {
+              let title = pilot.vault?.store.lines.values.first(where:{ $0.room == room.id })?.title ?? ""
+              Button { history = room.id } label: {
+                HStack(spacing:14) {
+                  Image(systemName:"waveform").foregroundStyle(StageInk.accent).frame(width:32)
+                  VStack(alignment:.leading,spacing:4) {
+                    Text(title.isEmpty ? "Live Steno" : title).font(.system(size:20,weight:.medium,design:.serif)).lineLimit(1)
+                    Text("Recording · " + (roster.displayName(recorder) ?? "Workspace member")).font(.callout).foregroundStyle(.secondary)
+                  }
+                  Spacer()
+                  Text("View").fontWeight(.medium)
+                  Image(systemName:"chevron.right").font(.caption)
+                }.padding(16).background(StageInk.accent.opacity(0.07),in:RoundedRectangle(cornerRadius:15))
+                  .contentShape(Rectangle())
+              }.buttonStyle(.plain)
+            } else {
+              OpenThread(title:selection == nil ? group.names(roster).formatted(.list(type:.and)) : "Live transcript",names:names,joined:mine,
+                         disabled:locked && !mine, withMic:create == nil ? { pilot.enter(room,withMic:true) } : nil) {
+                if mine { browsing = false } else if create != nil { history = room.id } else { pilot.enter(room,withMic:false) }
+              }
             }
           }
         }
@@ -164,7 +183,7 @@ struct PilotView: View {
             return (!rooms.isEmpty && pilot.pendingSenders.contains(member.id)) ||
               rooms.contains(where:{ room in room.readers.contains(member.id) })
           }
-          ForEach(contacts.filter { $0.id != roster.me }) { m in
+          ForEach(contacts.filter { $0.id != roster.me && (selection != nil || pilot.vault?.verified($0) != true) }) { m in
             HStack(spacing:12) {
               Avatar(name:m.name,size:28)
               Text(roster.display(m)).lineLimit(1)
@@ -276,6 +295,7 @@ struct PilotView: View {
         #endif
       }.buttonStyle(.plain)
       if let roster = pilot.roster {
+        if create != nil && roster.documents != 1 { Text("This workspace needs an update before sharing new Stenos.").foregroundStyle(.secondary) }
         if let history {
           let live = roster.rooms.contains(where: { $0.id == history })
           HStack {
@@ -287,9 +307,15 @@ struct PilotView: View {
           if let title = pilot.vault?.store.lines.values.first(where:{ $0.room == history })?.title, !title.isEmpty {
             Text(title).font(.system(size:27,weight:.medium,design:.serif))
           }
-          ScrollView { PilotText(pilot:pilot,roster:roster,room:history) }
+          GeometryReader { bounds in
+            ScrollView {
+              PilotText(pilot:pilot,roster:roster,room:history)
+                .frame(width:max(1,bounds.size.width - 18),alignment:.leading)
+            }
+            .frame(width:bounds.size.width,height:bounds.size.height)
             .defaultScrollAnchor(live ? .bottom : .top,for:.initialOffset)
             .defaultScrollAnchor(live ? .bottom : .top,for:.sizeChanges)
+          }.id(history)
         } else {
           directory(roster)
         }
@@ -389,7 +415,9 @@ struct SharedSpeech {
       let entry = Entry(id:id,ms:UInt64(offset),unixMS:UInt64(wall),pending:false,text:line.text,speech:true)
       let channel = line.source == "Meeting audio" ? "Meeting audio" : "Microphone"
       let input = line.sender + ":" + channel
-      let message = line.source == nil
+      let message = line.revision != nil
+        ? Message(entry:entry,author:channel,displayName:channel,sourceID:"shared-phrase:" + channel)
+        : line.source == nil
         ? Message(entry:entry,author:name,displayName:name + " · mic",sourceID:line.sender)
         : Message(entry:entry,author:channel,displayName:channel,sourceID:input)
       raw.append(message)
@@ -397,7 +425,7 @@ struct SharedSpeech {
       let words = line.text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
         .trimmingCharacters(in:CharacterSet(charactersIn:".,!?…")).split(whereSeparator:\.isWhitespace)
       recent.removeAll { line.date.timeIntervalSince($0.time) > 2.5 }
-      if words.count >= 5, let match = recent.lastIndex(where: { $0.words == words }),
+      if line.revision == nil, words.count >= 5, let match = recent.lastIndex(where: { $0.words == words }),
          !recent[match].senders.contains(input) {
         recent[match].senders.insert(input)
         let index = recent[match].index
@@ -438,18 +466,53 @@ private struct PilotText: View {
   let roster: PilotRoster
   let room: String
   @ViewState private var original = false
+  @ViewState private var editing: PilotLine?
+  @ViewState private var deleting: PilotLine?
+
+  // Identify the exact revision selected, even if another device edits while
+  // a sheet is open. Ambiguous shortened UI identifiers never authorize edits.
+  private func phrase(_ message: Message) -> PilotLine? {
+    let matches = pilot.vault?.store.lines.values.filter {
+      $0.revision != nil && $0.room == room && $0.readers.contains(roster.me)
+        && UInt64($0.id.prefix(16),radix:16) == message.id
+    } ?? []
+    guard matches.count == 1, matches.first?.text == message.entry.text else { return nil }
+    return matches.first
+  }
+
   var body: some View {
     let speech = pilot.speech(in:room, roster:roster)
     let rows = original ? speech.originals : speech.rows
-    if !rows.isEmpty {
-      MicVersions(speech:speech,original:$original)
-      TranscriptPage(blocks:Moment.group(rows),wide:false,highlight:nil,allowEdits:false,
-                     edit:{ _ in },redact:{ _ in })
-        .environment(\.liveNames,rows.reduce(into:[String]()){ names,line in
-          if !names.contains(line.author) { names.append(line.author) }
-        })
-        .environment(\.readingSize,17)
-        .padding(.trailing,14)
+    let editable = roster.documents == 1 && rows.contains { $0.sourceID?.hasPrefix("shared-phrase:") == true }
+    VStack(alignment:.leading,spacing:8) {
+      if !rows.isEmpty {
+        MicVersions(speech:speech,original:$original)
+        TranscriptPage(blocks:Moment.group(rows),wide:false,highlight:nil,solo:editable,allowEdits:editable,
+                       edit:{ editing = phrase($0) },redact:{ deleting = phrase($0) })
+          .environment(\.liveNames,rows.reduce(into:[String]()){ names,line in
+            if !names.contains(line.author) { names.append(line.author) }
+          })
+          .environment(\.readingSize,19)
+          .padding(.trailing,14)
+      } else {
+        Text(roster.rooms.contains(where:{ $0.id == room }) ? "Waiting for speech…" : "No remaining speech")
+          .foregroundStyle(.secondary).padding(.vertical,28)
+      }
+    }
+    .sheet(item:$editing) { line in
+      if let message = rows.first(where:{ $0.id == UInt64(line.id.prefix(16),radix:16) && $0.entry.text == line.text }) {
+        CorrectionSheet(correction:Correction(room:.solo,message:message,parent:nil),maxBytes:1024,shared:true) {
+          pilot.correct(line,text:$0)
+        }
+      } else {
+        VStack { Text("This phrase changed. Review the latest version."); Button("Close") { editing = nil } }.padding()
+      }
+    }
+    .alert("Redact for everyone?",isPresented:Binding(get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),presenting:deleting) { line in
+      Button("Redact",role:.destructive) { pilot.redact(line) }
+      Button("Cancel",role:.cancel) {}
+    } message: { _ in
+      Text("This removes the phrase when each reader syncs. It can’t be undone or recall exported copies.")
     }
   }
 }

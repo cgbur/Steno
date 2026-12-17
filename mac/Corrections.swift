@@ -4,6 +4,7 @@ struct Correction: Identifiable {
   let room: Room
   let message: Message
   let parent: UInt64?
+  var sharedLine: PilotLine? = nil
   var id: UInt64 { message.id }
 }
 
@@ -18,6 +19,7 @@ extension Message {
 struct CorrectionSheet: View {
   let correction: Correction
   var maxBytes: Int? = nil
+  var shared = false
   let save: (String) -> Void
   @Environment(\.dismiss) private var dismiss
   @ViewState private var text = ""
@@ -26,6 +28,8 @@ struct CorrectionSheet: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       Text(correction.message.entry.speech ? "Edit phrase" : "Edit message").font(.title2.bold())
+      if shared { Text("Changes sync to everyone with access.").foregroundStyle(.secondary) }
+      else if correction.room == .solo { Text("Only this Mac").foregroundStyle(.secondary) }
       TextEditor(text: $text).focused($focused).font(.body).frame(height: 118)
         .padding(8).background(.background, in: RoundedRectangle(cornerRadius: 8))
       if let maxBytes, text.utf8.count > maxBytes {
