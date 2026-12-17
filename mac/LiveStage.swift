@@ -194,6 +194,11 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
     HStack(spacing:10) {
       Capsule().fill(color(item.author)).frame(width:earlier ? 15 : 24,height:2)
       Text(item.display).lineLimit(1).fontWeight(.semibold)
+      if !earlier, let i = rows.lastIndex(where:{ $0.id == item.id }),
+         PossibleEcho.matches(item,after:rows[..<i]) {
+        Label("Possible echo",systemImage:"square.on.square").font(.caption)
+          .foregroundStyle(.secondary).help("Another input picked up similar words. Both versions are kept.")
+      }
       if !earlier && preview != nil {
         Text(item.date,style:.time).foregroundStyle(.secondary)
       }
@@ -340,11 +345,18 @@ struct DemoTransport: View {
   @ViewState private var playing = false
   let step: Int
   let interval: TimeInterval
+  var autoplay = false
+  @ViewState private var started = false
 
   var body: some View {
     StageButton(label:playing ? "Pause demo" : "Play demo",icon:playing ? "pause.fill" : "play.fill") {
       playing.toggle()
     }
+      .onAppear {
+        guard !started else { return }
+        started = true
+        playing = autoplay
+      }
       .task(id:playing ? step : -1) {
         guard playing else { return }
         do { try await Task.sleep(for:.seconds(interval)) } catch { return }

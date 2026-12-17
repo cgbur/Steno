@@ -93,6 +93,8 @@ struct SessionView: View {
     Room.all.map { ($0, Library.seed($0)) })
   @ViewState private var audiences: [Room:DemoAudience] = [:]
   @ViewState private var readingPractice = Set<Room>()
+  @ViewState private var hikingStep = 0
+  @ViewState private var demoMic = Set<Room>()
   @ViewState private var simulations = Set<Room>()
   // Incoming live metadata is separate from the local participant's readable content.
   @ViewState private var live: [Destination: Room] = [
@@ -263,7 +265,7 @@ struct SessionView: View {
     advanceExample()
   }
 
-  func joinDemo(_ invited: Room? = nil, preview: Bool = false) {
+  func joinDemo(_ invited: Room? = nil, preview: Bool = false, withMic: Bool = false) {
     guard demo && !practicing else { return }
     let now = Date()
     let start = now.addingTimeInterval(preview ? -180 : 0)
@@ -279,6 +281,18 @@ struct SessionView: View {
     simulations.insert(target)
     panel = nil
     select(target)
+    if withMic && target.destination == .group && !demoMic.contains(target) { toggleDemoMic() }
+  }
+
+  // Only the staged hikers conversation has a simulated mic. It never touches
+  // the private recorder, which may still be running in another pane.
+  func toggleDemoMic() {
+    guard practicing, destination == .group else { return }
+    if demoMic.remove(room) != nil { return }
+    demoMic.insert(room)
+    if !messages.contains(where:{ $0.author == "You" }) {
+      appendExample("You","I’ll send everyone the trail map tonight. The lower lot fills up early, so let’s leave one car by the bridge.",nil)
+    }
   }
 
   // A manual step makes it possible to evaluate the compact view without a timer or microphone.
@@ -301,14 +315,23 @@ struct SessionView: View {
     let script: [(String, String, TimeInterval?)] = destination == .group ? [
       ("Maya", "I’ll bring the paper map in case we lose reception.", nil),
       ("Leo", "Can we take the lake loop back to the parking lot?", nil),
-      ("You", "Yes, and I’ll send the route to everyone tonight.", nil)
+      ("Maya", "Yes, as long as we cross the footbridge before lunch. After that we can follow the lake all the way back.", nil),
+      ("Leo", "Okay, that works. I’ll ask at the ranger station about the water level on Friday.", nil),
+      (demoMic.contains(room) ? "You" : "Maya", "If the bridge is closed we can take the ridge instead. It’s a longer walk, but the view is worth it.", nil),
+      ("Leo", "Let’s decide at the fork. We should be able to see the bridge from there.", nil)
     ] : Room.continuation
-    let step = messages.filter { $0.id >= 100 }.count
+    let step = destination == .group ? hikingStep : messages.filter { $0.id >= 100 }.count
     return script.indices.contains(step) ? script[step] : nil
   }
 
   func advanceExample() {
-    guard practicing, let start = room.simulatedAt, let (author, text, offset) = nextExample else { return }
+    guard practicing, let (author, text, offset) = nextExample else { return }
+    if destination == .group { hikingStep += 1 }
+    appendExample(author,text,offset)
+  }
+
+  private func appendExample(_ author:String, _ text:String, _ offset:TimeInterval?) {
+    guard let start = room.simulatedAt else { return }
     // Practice has a fixed three-minute timeline. The incoming example uses the actual join clock.
     let spokenAt = offset.map { start.addingTimeInterval($0) }
       ?? max(Date(),messages.last?.date.addingTimeInterval(5) ?? Date())
@@ -324,6 +347,7 @@ struct SessionView: View {
   func endDemo() {
     guard practicing else { return }
     let target = room
+    demoMic.remove(target)
     simulations.remove(target)
     readingPractice.remove(target)
     // The incoming hikers example has two other participants who remain.
@@ -544,7 +568,9 @@ struct SessionView: View {
     let present = speech.reduce(into:names) { list, item in
       if !list.contains(item.author) { list.append(item.author) }
     }
-    return LiveStage(title:target.title,status:"Live transcript · Demo",people:present,rows:speech,zoom:CGFloat(zoom),
+    let sharing = demoMic.contains(target)
+    let status = destination == .group ? (sharing ? "Demo · Simulated mic on" : "Demo · Viewing · Mic off") : "Live transcript · Demo"
+    return LiveStage(title:target.title,status:status,people:present,rows:speech,zoom:CGFloat(zoom),
       expanded:expanded,toggle:{
         highlight = nil
         if expanded { readingPractice.remove(target) } else { readingPractice.insert(target) }
@@ -563,10 +589,14 @@ struct SessionView: View {
         }
         StageButton(label:"Copy transcript",icon:"doc.on.doc",iconOnly:true) { TranscriptCopy.copy(messages) }
       } controls: {
+        if target.destination == .group {
+          StageButton(label:sharing ? "Mute demo" : "Try demo mic",icon:sharing ? "mic.fill" : "mic.slash",
+                      selected:sharing,perform:toggleDemoMic)
+        }
         if let next = nextExample {
           let previous = Double(messages.last?.entry.ms ?? 0)/1000
           let delay = next.2.map { min(12,max(2.5,$0 - previous)) } ?? 5.5
-          DemoTransport(next:advanceExample,step:messages.count,interval:delay).id(target)
+          DemoTransport(next:advanceExample,step:messages.count,interval:delay,autoplay:target.destination == .group).id(target)
         }
         StageButton(label:"Leave",icon:"rectangle.portrait.and.arrow.right",destructive:true,perform:endDemo)
       } reading: {
@@ -577,7 +607,8 @@ struct SessionView: View {
   @ViewBuilder func sharedTile(_ target: Room) -> some View {
     let joined = simulations.contains(target)
       HStack {
-        OpenThread(title: target.title, names: joinedNames(target), joined: joined) { joinDemo(target) }
+        OpenThread(title: target.title, names: joinedNames(target), joined: joined, demo:true,
+                   withMic:{ joinDemo(target,withMic:true) }) { joinDemo(target) }
         if !joined && target.destination == .group {
           Menu {
             Button("Simulate everyone leaving") { finishDemo(target) }

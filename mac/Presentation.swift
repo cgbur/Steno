@@ -82,6 +82,7 @@ struct Message: Identifiable {
   enum Fixture { case join, removed, timetable }
   var fixture: Fixture? = nil
   var displayName: String? = nil
+  var sourceID: String? = nil
   var id: UInt64 { entry.id }
   var canRedact: Bool {
     author == "You" && !entry.pending && fixture != .join && fixture != .removed

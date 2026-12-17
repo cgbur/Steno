@@ -14,6 +14,8 @@ import SwiftUI
   private var receiveTask: Task<Void,Never>?
   private var queue: Task<Void,Never>?
   private var pendingInvite: String?
+  @Published private(set) var entering: PilotRoom?
+  private var wantsMic = false
   private var approvedRoom: PilotRoom?
   #if STENO_UI_CHECK
   var transport: (([String:Any]) -> Void)?
@@ -130,6 +132,10 @@ import SwiftUI
         mic.stop()
         issue = "Readers changed. Microphone stopped."
       }
+      if let entering, !next.rooms.contains(where:{ $0.id == entering.id && $0.readers == entering.readers }) {
+        self.entering = nil
+        wantsMic = false
+      }
       roster = next
       connecting = false
     case "invited":
@@ -177,6 +183,22 @@ import SwiftUI
       issue = "The relay declined a request. Reconnect to check access."
     }
   }
+  // Joining only announces presence. A matching acknowledgement can present a
+  // local consent dialog once, never enable capture on the relay's authority.
+  func enter(_ room: PilotRoom, withMic: Bool) {
+    guard entering == nil, let roster, roster.joined == nil,
+          roster.rooms.contains(where:{ $0.id == room.id && $0.readers == room.readers }) else { return }
+    wantsMic = withMic
+    entering = room
+    send(["action":"join","room":room.id])
+  }
+
+  func takeMicRequest(for room: PilotRoom) -> Bool {
+    defer { entering = nil; wantsMic = false }
+    return wantsMic && entering?.id == room.id && entering?.readers == room.readers
+      && roster?.joined?.id == room.id && roster?.joined?.readers == room.readers
+  }
+
   func contribute(_ room: PilotRoom) {
     guard let roster, room.id == roster.joined?.id, room.readers == roster.joined?.readers else { return }
     guard room.readers.count >= 2, room.readers.allSatisfy({ id in

@@ -26,7 +26,7 @@ Click the time to inspect, correct or redact a phrase. Consecutive phrases share
 
 ## Shared examples
 
-The library includes a fictional live transcript and completed examples. Select one or more faces to show past transcripts with everyone selected. Start with people opens a reader review. Join creates local sample content only from the simulated join time. Next phrase advances a finite script. Browsing away preserves participation. Leave exits. The hikers example keeps two simulated participants until the demo menu ends their participation. Locally started practice transcripts close on leave. Only examples you took part in appear in history. This illustrates the flow without network membership or cryptographic access enforcement. Any existing private capture continues separately.
+The library includes a fictional live transcript and completed examples. Select one or more faces to show past transcripts with everyone selected. Start with people opens a reader review. The live card shows presence alone. View starts scripted playback with the demo mic off. The mic button adds a sample contribution. Mute demo keeps incoming phrases running. Next phrase advances the finite script manually. Browsing away preserves participation. Leave exits. The hikers example keeps two simulated participants until the demo menu ends their participation. Locally started practice transcripts close on leave. Only examples you took part in appear in history. This illustrates the flow without network membership or cryptographic access enforcement. Any existing private capture continues separately.
 
 ### Reader access in the practice transcript
 

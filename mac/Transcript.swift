@@ -18,6 +18,61 @@ extension EnvironmentValues {
 }
 
 // A display group never changes entry IDs, audio offsets or redaction scope.
+// Display hint only. A repeated phrase on a different input may be acoustic
+// bleed, or two people may have said it. Neither recording is authoritative.
+enum PossibleEcho {
+  private static func words(_ message: Message) -> [Substring] {
+    guard message.entry.speech, !message.entry.pending, message.fixture == nil,
+          message.entry.text.utf8.count <= 2048 else { return [] }
+    let tokens = message.entry.text.lowercased().split { !$0.isLetter && !$0.isNumber }
+    return (9...96).contains(tokens.count) ? tokens : []
+  }
+
+  static func matches(_ item: Message, after earlier: ArraySlice<Message>) -> Bool {
+    // Use a bounded lookback even if many entries have identical timestamps.
+    var sample: [Substring]?
+    for other in earlier.suffix(12).reversed() {
+      guard (item.sourceID ?? item.author) != (other.sourceID ?? other.author), abs(item.date.timeIntervalSince(other.date)) <= 2.5 else { continue }
+      if sample == nil { sample = words(item) }
+      guard let a = sample, !a.isEmpty else { return false }
+      let b = words(other)
+      // At least nine consecutive words covering 80% of the longer phrase.
+      let run = max(9, (max(a.count,b.count)*4 + 4)/5)
+      guard min(a.count,b.count) >= run else { continue }
+      for start in 0...(a.count-run) {
+        if b.firstRange(of:a[start..<(start+run)]) != nil { return true }
+      }
+    }
+    return false
+  }
+
+  static func flags(_ rows: [Message]) -> Set<UInt64> {
+    var result = Set<UInt64>()
+    for index in rows.indices where matches(rows[index],after:rows[..<index]) {
+      result.insert(rows[index].id)
+    }
+    return result
+  }
+
+  static func check() {
+    let quote = "We can take the trail by the river before breakfast."
+    func line(_ id:UInt64, _ author:String, _ text:String, _ pending:Bool = false) -> Message {
+      Message(entry:Entry(id:id,ms:id,unixMS:id,pending:pending,text:text,speech:true),author:author)
+    }
+    let first = line(1,"A",quote)
+    let rows = [first, line(10,"B","Yeah."),line(20,"A","Yeah!"),line(30,"B",quote,true),
+                line(42,"B",quote.uppercased()+" Okay."),line(4000,"B",quote)]
+    precondition(flags(rows) == [42] && flags([first,line(100,"A",quote)]).isEmpty)
+    var second = line(100,"A",quote)
+    second.sourceID = "other-input"
+    precondition(flags([first,second]) == [100])
+    precondition(flags([first.erased,rows[4]]).isEmpty)
+    precondition(flags([first,line(100,"B","We can take the train by the river before breakfast.")]).isEmpty)
+    precondition(TranscriptCopy.text(rows).contains("Okay."))
+  }
+}
+
+// A display group never changes entry IDs, audio offsets or redaction scope.
 struct Moment: Identifiable {
   var speech: [Message] = []
   var notes: [Message] = []
@@ -101,6 +156,7 @@ struct Moment: Identifiable {
   }
 
   static func check() {
+    PossibleEcho.check()
     let rows = fixtures()
     let groups = group(rows)
     precondition(rows[0].corrected("Change")?.entry.ms == rows[0].entry.ms)
@@ -156,8 +212,10 @@ struct TranscriptDocument {
   let text = NSMutableAttributedString()
   var offsets: [UInt64: Int] = [:]
   let margin: Bool
+  let echoes: Set<UInt64>
 
   init(rows: [Passage], highlight: UInt64?, size: CGFloat, solo: Bool, liveNames: [String] = [], dark:Bool = false) {
+    echoes = solo ? [] : PossibleEcho.flags(rows.flatMap(\.messages))
     let style = NSMutableParagraphStyle()
     style.lineSpacing = size * 0.26
     let labelFont = NSFont.systemFont(ofSize:14,weight:.semibold)
@@ -219,7 +277,8 @@ struct TranscriptDocument {
         let ink = liveNames.isEmpty ? NSColor.labelColor :
           NSColor(srgbRed:dark ? 0.95 : 0.145, green:dark ? 0.932 : 0.139,
                   blue:dark ? 0.89 : 0.124, alpha:reply ? 0.84 : 1)
-        append(message.entry.text, muted ? .secondaryLabelColor : ink,
+        let echo = echoes.contains(message.id)
+        append(message.entry.text, muted ? .secondaryLabelColor : echo ? ink.withAlphaComponent(0.68) : ink,
                muted ? .systemFont(ofSize:13) : face, selected: message.id == highlight)
         written = true
       }
@@ -351,12 +410,14 @@ struct TranscriptPage: View {
   @Environment(\.liveNames) private var liveNames
   @ViewState private var positions: [UInt64: CGFloat] = [:]
 
-  private func timestamp(_ row: Passage) -> some View {
+  private func timestamp(_ row: Passage, echoes:Set<UInt64>) -> some View {
+    let echo = row.messages.contains { echoes.contains($0.id) }
     let editable = row.messages.contains(where: \.canRedact)
     let accented = emphasizeEdits && editable
     return Menu {
       ForEach(row.messages.filter { !$0.entry.pending }) { phrase in
         Section((solo ? "" : phrase.display + " · ") + phrase.date.formatted(date: .abbreviated, time: .standard)) {
+          if echoes.contains(phrase.id) { Text("Possible echo from another microphone") }
           Text(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
           if allowEdits && phrase.canRedact {
             Button("Edit…") { edit(phrase) }
@@ -365,11 +426,14 @@ struct TranscriptPage: View {
         }
       }
     } label: {
-      Text(clock(row.first.entry.ms)).font(.caption.monospacedDigit())
+      HStack(spacing:3) {
+        Text(clock(row.first.entry.ms)).font(.caption.monospacedDigit())
+        if echo { Image(systemName:"square.on.square").font(.caption2).accessibilityLabel("Possible echo") }
+      }
         .foregroundStyle(accented ? Color.accentColor : Color.secondary)
     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .disabled(row.messages.allSatisfy { $0.entry.pending } || (emphasizeEdits && !editable))
-      .help(emphasizeEdits ? (editable ? "Edit or redact this phrase" : "Only the speaker can make changes") : "Phrase times, edits and redaction")
+      .help(echo ? "Possible echo from another microphone. Both versions are kept." : emphasizeEdits ? (editable ? "Edit or redact this phrase" : "Only the speaker can make changes") : "Phrase times, edits and redaction")
   }
 
   var body: some View {
@@ -389,7 +453,7 @@ struct TranscriptPage: View {
           }
           AlignedColumn(tops: tops, width: 58) {
             ForEach(rows) { row in
-              timestamp(row).opacity(positions[row.id] == nil ? 0 : document.margin ? 0.64 : 1).id(row.id)
+              timestamp(row,echoes:document.echoes).opacity(positions[row.id] == nil ? 0 : document.margin ? 0.74 : 1).id(row.id)
             }
           }
         }

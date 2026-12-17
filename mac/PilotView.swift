@@ -13,11 +13,18 @@ struct PilotView: View {
   var body: some View {
     Group {
       if let roster = pilot.roster, let room = roster.joined {
-        PilotLive(pilot:pilot,mic:pilot.mic,roster:roster,room:room)
-          .frame(width:720,height:510)
+        PilotLive(pilot:pilot,mic:pilot.mic,roster:roster,room:room,verify:{ verify = $0 })
+          .id(room.id).frame(width:720,height:510)
       } else { lobby }
     }.interactiveDismissDisabled(pilot.roster != nil)
       .onDisappear { pilot.stop() }
+      .alert("Verify \(verify?.name ?? "device")",isPresented:Binding(get:{verify != nil},set:{if !$0 {verify = nil}}),
+             presenting:verify) { m in
+        Button("Codes match") { pilot.verify(m) }
+        Button("Cancel",role:.cancel) {}
+      } message: { m in
+        Text("Compare this code with the other person on a separate call before trusting this Mac.\n\n\(pilot.vault?.code(m) ?? "")")
+      }
   }
 
   private var lobby: some View {
@@ -101,13 +108,22 @@ struct PilotView: View {
       }
       if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout).foregroundStyle(.secondary) }
     }.padding(26).frame(width:660,height:510)
-      .alert("Verify \(verify?.name ?? "device")",isPresented:Binding(get:{verify != nil},set:{if !$0 {verify = nil}}),
-             presenting:verify) { m in
-        Button("Codes match") { pilot.verify(m) }
-        Button("Cancel",role:.cancel) {}
-      } message: { m in
-        Text("Compare this code with the other person on a separate call before trusting this Mac.\n\n\(pilot.vault?.code(m) ?? "")")
-      }
+  }
+}
+
+private extension Pilot {
+  func speech(in room:String, roster:PilotRoster) -> [Message] {
+    let rows = Array(vault?.store.lines.values ?? [:].values).filter { $0.room == room }
+      .sorted { ($0.date,$0.id) < ($1.date,$1.id) }
+    guard let origin = rows.first?.date else { return [] }
+    return rows.compactMap { line in
+      guard let id = UInt64(line.id.prefix(16),radix:16) else { return nil }
+      let name = roster.member(line.sender)?.name ?? "Former member"
+      let entry = Entry(id:id, ms:UInt64(max(0,line.date.timeIntervalSince(origin)*1000)),
+                        unixMS:UInt64(max(0,line.date.timeIntervalSince1970*1000)),
+                        pending:false,text:line.text,speech:true)
+      return Message(entry:entry,author:name,displayName:name,sourceID:line.sender)
+    }
   }
 }
 
@@ -116,13 +132,17 @@ private struct PilotText: View {
   let roster: PilotRoster
   let room: String
   var body: some View {
-    let rows = Array(pilot.vault?.store.lines.values ?? [:].values).filter { $0.room == room }.sorted { $0.date < $1.date }
-    let copy = rows.map { line in
-      let speaker = roster.member(line.sender)?.name ?? "Former member"
-      return "\(speaker)    \(line.date.formatted(date:.omitted,time:.standard))\n\(line.text)"
-    }.joined(separator:"\n\n")
-    Text(copy.isEmpty ? "No saved phrases yet" : copy).lineSpacing(4).textSelection(.enabled)
-      .frame(maxWidth:.infinity,alignment:.leading)
+    let rows = pilot.speech(in:room, roster:roster)
+    if rows.isEmpty { Text("No saved phrases yet") }
+    else {
+      TranscriptPage(blocks:Moment.group(rows),wide:false,highlight:nil,allowEdits:false,
+                     edit:{ _ in },redact:{ _ in })
+        .environment(\.liveNames,rows.reduce(into:[String]()){ names,line in
+          if !names.contains(line.author) { names.append(line.author) }
+        })
+        .environment(\.readingSize,17)
+        .padding(.trailing,14)
+    }
   }
 }
 
@@ -131,6 +151,7 @@ private struct PilotLive: View {
   @ObservedObject var mic: Microphone
   let roster: PilotRoster
   let room: PilotRoom
+  let verify: (PilotMember) -> Void
   @ViewState private var expanded = false
   @ViewState private var ready = false
   @ViewState private var readFrom: UInt64?
@@ -138,16 +159,12 @@ private struct PilotLive: View {
   var body: some View {
     let names = room.joined.compactMap { roster.member($0)?.name }
     let readers = room.readers.filter { $0 != roster.me }.compactMap { roster.member($0) }
-    let ok = readers.count == room.readers.count - 1 && readers.allSatisfy { pilot.vault?.verified($0) == true }
-    let rows = Array(pilot.vault?.store.lines.values ?? [:].values).filter { $0.room == room.id }.sorted { $0.date < $1.date }
-    let origin = rows.first?.date ?? Date()
-    let speech = rows.compactMap { line -> Message? in
-      guard let author = roster.member(line.sender)?.name, let id = UInt64(line.id.prefix(16),radix:16) else { return nil }
-      return Message(entry:Entry(id:id, ms:UInt64(max(0,line.date.timeIntervalSince(origin)*1000)), unixMS:UInt64(max(0,line.date.timeIntervalSince1970*1000)), pending:false, text:line.text,speech:true),author:author,displayName:author)
-    }
-    let problem = !mic.problem.isEmpty ? mic.problem : !ok ? "Verify readers before sharing" :
+    let unverified = readers.first { pilot.vault?.verified($0) != true }
+    let ok = readers.count == room.readers.count - 1 && unverified == nil
+    let speech = pilot.speech(in:room.id,roster:roster)
+    let problem = !mic.problem.isEmpty ? mic.problem : !ok ? "Mic off · Verify readers to share" :
       !pilot.issue.isEmpty ? pilot.issue : !pilot.awaiting.isEmpty ? "Sending…" :
-      mic.active ? "Sharing my speech" : "Microphone off"
+      mic.active ? "Sharing my speech" : "Viewing · Mic off"
     LiveStage(title:"Shared transcript",status:problem,people:names,rows:speech,
       speaking:mic.status == Activity.speech.rawValue ? roster.member(roster.me)?.name : nil,
       expanded:expanded,toggle:{ readFrom = nil; expanded.toggle() },
@@ -162,9 +179,13 @@ private struct PilotLive: View {
     } trailing: {
       if mic.active { Image(systemName:"mic.fill").foregroundStyle(.mint) }
     } controls: {
-      StageButton(label:mic.active ? "Mute" : "Share my speech",icon:mic.active ? "mic.fill" : "mic.slash") {
-        if mic.active { mic.stop() } else { ready = true }
-      }.disabled(!ok || mic.finishing)
+      if !mic.active, let unverified {
+        StageButton(label:"Verify reader…",icon:"checkmark.shield") { verify(unverified) }
+      } else {
+        StageButton(label:mic.active ? "Mute" : "Turn on mic",icon:mic.active ? "mic.fill" : "mic.slash",selected:mic.active) {
+          if mic.active { mic.stop() } else { ready = true }
+        }.disabled((!ok && !mic.active) || mic.finishing)
+      }
       StageButton(label:"Leave",icon:"rectangle.portrait.and.arrow.right",destructive:true) {
         mic.stop { pilot.send(["action":"leave","room":room.id]) }
       }.disabled(mic.finishing)
@@ -184,8 +205,15 @@ private struct PilotLive: View {
         }
       }
     }
+    .onAppear {
+      if pilot.takeMicRequest(for:room) {
+        if ok { ready = true }
+        else if let unverified { verify(unverified) }
+      }
+    }
     .confirmationDialog("Share your speech with " + readers.map(\.name).formatted(.list(type:.and)) + "?",isPresented:$ready,titleVisibility:.visible) {
       Button("Turn on microphone") { pilot.contribute(room) }
+      Button("Keep viewing",role:.cancel) {}
     } message: { Text("Readers can receive the text even while offline.") }
   }
 }

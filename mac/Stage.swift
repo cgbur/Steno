@@ -5,32 +5,48 @@ struct OpenThread: View {
   let title: String
   let names: [String]
   let joined: Bool
+  var demo = false
+  var disabled = false
+  var withMic: (() -> Void)?
   let open: () -> Void
+  @Environment(\.colorScheme) private var scheme
 
   var body: some View {
-    Button(action: open) {
-      HStack(spacing: 16) {
-        VStack(alignment: .leading, spacing: 12) {
-          HStack(spacing: 6) {
-            Circle().fill(.teal).frame(width: 7, height: 7)
-            Text(joined ? "YOU’RE IN" : "IN PROGRESS").tracking(1.2).font(.caption2.weight(.bold))
-          }.foregroundStyle(.secondary)
-          Text(title).font(.system(size: 23, weight: .semibold, design: .rounded)).lineLimit(1)
-          HStack(spacing: 10) {
-            FaceStack(names: names, size: 28)
-            Text(names.isEmpty ? "Waiting for people" : names.formatted(.list(type: .and)))
+    let teal = StageInk.color(0,dark:scheme == .dark)
+    HStack(spacing:12) {
+      Button(action:open) {
+        VStack(alignment:.leading,spacing:10) {
+          HStack(spacing:7) {
+            Circle().fill(teal).frame(width:7,height:7)
+            Text(joined ? "JOINED" : "LIVE").tracking(1.3).font(.caption.weight(.bold))
+            if demo { Text("·  Demo").foregroundStyle(.secondary) }
+          }.foregroundStyle(teal)
+          Text(title).font(.system(size:24,weight:.medium,design:.serif)).lineLimit(1)
+          HStack(spacing:10) {
+            FaceStack(names:names,size:25)
+            Text(names.isEmpty ? "Waiting for people" : names.formatted(.list(type:.and)))
               .font(.callout.weight(.medium)).lineLimit(1).foregroundStyle(.secondary)
           }
-        }
-        Spacer(minLength: 4)
-        Text(joined ? "Return" : "Join").font(.body.weight(.semibold)).fixedSize()
-          .padding(.horizontal, 24).padding(.vertical, 9).foregroundStyle(.white)
-          .background(Color.indigo, in: Capsule())
-      }.padding(.horizontal, 24).padding(.vertical, 21)
-        .background(LinearGradient(colors: [.indigo.opacity(0.13),.purple.opacity(0.045),.cyan.opacity(0.09)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 22))
-        .contentShape(RoundedRectangle(cornerRadius: 22))
-    }.buttonStyle(.plain)
+        }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+      }.accessibilityHint(joined ? "Return to transcript" : "View with microphone off")
+      Button(action:open) {
+        Text(joined ? "Return" : "View").font(.body.weight(.semibold)).fixedSize()
+          .padding(.horizontal,23).frame(height:38).foregroundStyle(Color(nsColor:.windowBackgroundColor))
+          .background(Color.primary,in:Capsule())
+      }.help(joined ? "Return to transcript" : "Join with microphone off")
+      if !joined, let withMic {
+        let label = demo ? "Try demo mic" : "Join with mic"
+        Button(action:withMic) {
+          Image(systemName:"mic.fill").font(.system(size:16))
+            .foregroundStyle(teal).frame(width:38,height:38)
+            .background(teal.opacity(0.12),in:Circle()).contentShape(Circle())
+        }.accessibilityLabel(label)
+          .help(demo ? "Add a sample phrase without using your microphone" : "Join and review who can read your speech")
+      }
+    }.buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.65 : 1)
+      .padding(.horizontal,22).padding(.vertical,19)
+      .background(LinearGradient(colors:[teal.opacity(0.10),teal.opacity(0.04)],
+                                 startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:20))
   }
 }
 

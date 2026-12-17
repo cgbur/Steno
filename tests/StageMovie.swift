@@ -8,8 +8,11 @@ extension SessionView {
     let host = window.contentView!
     window.setContentSize(NSSize(width:1180,height:780))
     select(.library)
-    joinDemo(preview:true)
-    precondition(!mic.active && practicing && messages.count == Room.opening.count)
+    let channel = ProcessInfo.processInfo.environment["STENO_RENDER_CHANNEL"] == "1"
+    if !channel {
+      joinDemo(preview:true)
+      precondition(!mic.active && practicing && messages.count == Room.opening.count)
+    }
     let file = URL(fileURLWithPath:FileManager.default.currentDirectoryPath)
       .appendingPathComponent("target/ui/Steno-live-\(UUID().uuidString).mp4")
     let movie = try AVAssetWriter(outputURL:file,fileType:.mp4)
@@ -34,8 +37,21 @@ extension SessionView {
     while true {
       let elapsed = ProcessInfo.processInfo.systemUptime - start
       if elapsed > 16 { break }
-      if step == 0 && elapsed >= 1.2 { advanceExample();step += 1 }
-      if step == 1 && elapsed >= 6.7 { advanceExample();step += 1 }
+      if step == 0 && elapsed >= 1.2 {
+        if channel {
+          joinDemo(live[.group])
+          precondition(practicing && demoMic.isEmpty && !mic.active)
+        } else { advanceExample() }
+        step += 1
+      }
+      if step == 1 && elapsed >= (channel ? 8.6 : 6.7) {
+        if channel {
+          precondition(messages.last?.author == "Maya")
+          toggleDemoMic()
+          precondition(!mic.active && messages.last?.author == "You")
+        } else { advanceExample() }
+        step += 1
+      }
       if step == 2 && elapsed >= 12.2 { perform(.showLive);step += 1 }
       if input.isReadyForMoreMediaData {
         autoreleasepool {
