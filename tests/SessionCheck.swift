@@ -271,6 +271,14 @@ extension SessionView {
       try! PilotCheck.stage(pilot,folder:folder)
       workspace = true
       await SessionCheck.render("workspace-live")
+      let currentRoom = pilot.roster!.joined!.id
+      let snapshot = try! SharedSnapshot(pilot,room:currentRoom,live:true)
+      try! access.copyLink(.shared(snapshot))
+      precondition(access.sharedRoom == currentRoom && access.testClipboard?.hasPrefix("steno://thread/") == true)
+      access.updateConnection(pilot.roster)
+      precondition(access.sharedRoom == currentRoom)
+      access.updateConnection(nil)
+      precondition(access.sharedRoom == nil && access.transcript == nil)
       await SessionCheck.render("workspace-small",dark:true,short:true)
       precondition(!pilot.mic.active && primaryAction == nil)
       browsingWorkspace = true
@@ -291,6 +299,7 @@ extension SessionView {
       await SessionCheck.render("workspace-return",dark:true)
       precondition(!pilot.mic.active)
       pilot.stop()
+      precondition((try? snapshot.payload()) == nil)
       await SessionCheck.render("workspace-signin",compact:true)
       workspace = false
       try! FileManager.default.removeItem(at:folder)

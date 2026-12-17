@@ -3,6 +3,7 @@ mod model;
 mod tests;
 use aws_sdk_apigatewaymanagement::{primitives::Blob, Client as Gateway};
 use aws_sdk_dynamodb::{
+    operation::transact_write_items::TransactWriteItemsError,
     types::{AttributeValue as A, ConditionCheck, Put, TransactWriteItem},
     Client as Db,
 };
@@ -65,6 +66,23 @@ fn parse(body: &str) -> Result<Action> {
     }
     serde_json::from_str(body).map_err(|_| "invalid")
 }
+// The first write item guards the roster revision. Later items guard the
+// uniqueness of each mailbox entry. Only retry a confirmed roster conflict.
+fn roster_conflict(err: &TransactWriteItemsError) -> bool {
+    let TransactWriteItemsError::TransactionCanceledException(cancelled) = err else {
+        return false;
+    };
+    let Some((guard, puts)) = cancelled.cancellation_reasons().split_first() else {
+        return false;
+    };
+    matches!(
+        guard.code(),
+        Some("ConditionalCheckFailed" | "TransactionConflict")
+    ) && puts
+        .iter()
+        .all(|reason| matches!(reason.code(), Some("None") | None))
+}
+
 impl Server {
     async fn identify(&self, e: &Event) -> Result<Admission> {
         let headers = e.headers.as_ref().ok_or("headers")?;
@@ -181,7 +199,7 @@ impl Server {
             }
         }
     }
-    async fn send(&self, w: &Workspace, packets: &[Packet]) -> Result<()> {
+    async fn send(&self, w: &Workspace, packets: &[Packet]) -> Result<bool> {
         // An intervening membership change invalidates the entire batch.
         let guard = ConditionCheck::builder()
             .table_name(&self.table)
@@ -208,13 +226,17 @@ impl Server {
                 .map_err(|_| "put")?;
             tx = tx.transact_items(TransactWriteItem::builder().put(put).build());
         }
-        tx.send().await.map_err(|_| "retry")?;
+        match tx.send().await {
+            Ok(_) => {}
+            Err(e) if e.as_service_error().is_some_and(roster_conflict) => return Ok(false),
+            Err(_) => return Err("write"),
+        }
         for p in packets {
             if let Some((_, s)) = w.live(now()).find(|(id, _)| **id == p.recipient) {
                 let _ = self.post(s, json!({"type":"packet","packet":p})).await;
             }
         }
-        Ok(())
+        Ok(true)
     }
     async fn pickup(&self, id: &str, s: &str, after: Option<String>) -> Result<()> {
         // Advance past held/unverified envelopes even if their acknowledgements never arrive.
@@ -314,7 +336,10 @@ impl Server {
                     }
                     Effect::Ack(n) => self.remove(&id, &n).await?,
                     Effect::Send(p) => {
-                        self.send(&w, &p).await?;
+                        if !self.send(&w, &p).await? {
+                            // Recheck the actor, room and exact recipient set on a fresh read.
+                            continue;
+                        }
                         self.post(s, json!({"type":"sent","id":p[0].id})).await?;
                     }
                 }

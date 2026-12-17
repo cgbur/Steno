@@ -13,7 +13,11 @@ import SwiftUI
   private var generation = UUID()
   private var receiveTask: Task<Void,Never>?
   private var queue: Task<Void,Never>?
-  private var pendingInvite: String?
+  @Published private var pendingInvite: String?
+  @Published private(set) var inviteCopied = false
+  @Published private(set) var pendingSenders = Set<String>()
+  var inviting: Bool { pendingInvite != nil }
+  private var inviteFeedback: Task<Void,Never>?
   var reviewInvite: WorkspaceInvite?
   // Read the local setup pipe once, even if SwiftUI recreates the login page.
   private var bootstrap: (api:String,code:String)? = {
@@ -40,8 +44,47 @@ import SwiftUI
   func receiveFixture(_ frame: Data) throws {try accept(frame)}
   #endif
   private var heartbeat: Task<Void,Never>?
+  @Published private(set) var leaving = false
+  @Published var leaveWarning = false
+  private var leaveTimeout: Task<Void,Never>?
+
+  private func resetLeave() {
+    leaveTimeout?.cancel()
+    leaveTimeout = nil
+    leaving = false
+    leaveWarning = false
+  }
+  func leave(_ room:PilotRoom) {
+    guard !leaving, roster?.joined?.id == room.id else { return }
+    leaving = true
+    let attempt = generation
+    mic.stop { [weak self] in
+      guard let self, self.generation == attempt, self.roster?.joined?.id == room.id else { return }
+      self.approvedRoom = nil
+      // Gateway may dispatch independent Lambda calls in any order. Wait for
+      // the server to persist the final envelopes before closing the room.
+      if self.awaiting.isEmpty { self.finishLeave(room); return }
+      self.leaveTimeout = Task { [weak self] in
+        try? await Task.sleep(for:.seconds(10))
+        guard !Task.isCancelled, let self, self.generation == attempt else { return }
+        self.leaving = false
+        self.leaveWarning = true
+      }
+    }
+  }
+  func finishLeave(_ room:PilotRoom) {
+    guard roster?.joined?.id == room.id, !mic.active, !mic.finishing else { return }
+    resetLeave()
+    if !awaiting.isEmpty {
+      issue = "Some phrases were saved locally without delivery confirmation."
+      awaiting.removeAll()
+    }
+    send(["action":"leave","room":room.id])
+  }
+
   func stop() {
     generation = UUID()
+    resetLeave()
     entering = nil
     wantsMic = false
     approvedRoom = nil
@@ -58,7 +101,11 @@ import SwiftUI
     connecting = false
     roster = nil
     vault = nil
+    inviteFeedback?.cancel()
+    inviteFeedback = nil
     pendingInvite = nil
+    inviteCopied = false
+    pendingSenders.removeAll()
     reviewInvite = nil
     if !awaiting.isEmpty { issue = "Some phrases were saved locally without delivery confirmation." }
     awaiting.removeAll()
@@ -106,7 +153,11 @@ import SwiftUI
         }
       } catch {
         guard generation == attempt else { return }
-        issue = connecting ? "Couldn’t sign in. Check the workspace invitation and try again." : "Disconnected. Sign in again to collect saved phrases."
+        if !connecting { issue = "Disconnected. Sign in again to collect saved phrases." }
+        else if error is HistoryError { issue = "Unlock your login keychain, then try again." }
+        else if socket == nil { issue = "Google sign-in didn’t finish. Try again." }
+        else if invite.isEmpty { issue = "Check your connection and sign in with the account you used on this Mac." }
+        else { issue = "Couldn’t join. Check your connection or ask for a new invite." }
         stop()
       }
     }
@@ -126,14 +177,24 @@ import SwiftUI
     }
   }
   func invite() {
-    guard roster?.owner == true else { return }
-    pendingInvite = freshCode()
-    send(["action":"invite","digest":fingerprint(pendingInvite!)])
+    guard roster != nil, vault != nil, !inviting else { return }
+    inviteFeedback?.cancel()
+    inviteCopied = false
+    let code = freshCode()
+    pendingInvite = code
+    send(["action":"invite","digest":fingerprint(code)])
+    inviteFeedback = Task { [weak self] in
+      try? await Task.sleep(for:.seconds(15))
+      guard !Task.isCancelled, self?.pendingInvite == code else { return }
+      self?.pendingInvite = nil
+      self?.issue = "No response from the workspace. Try copying a new invite."
+    }
   }
   func verify(_ member: PilotMember) {
     do {
-      guard roster?.member(member.id)?.key == member.key else { throw PilotError.invalid }
-      try vault?.trust(member)
+      guard roster?.member(member.id)?.key == member.key, vault != nil else { throw PilotError.invalid }
+      if vault?.verified(member) != true { try vault?.trust(member) }
+      pendingSenders.remove(member.id)
       issue = ""
       send(["action":"sync"])
     } catch { issue = "This device could not be verified." }
@@ -156,28 +217,46 @@ import SwiftUI
         self.entering = nil
         wantsMic = false
       }
+      if roster?.joined?.id != next.joined?.id {
+        resetLeave()
+        if !awaiting.isEmpty { issue = "Some phrases were saved locally without delivery confirmation." }
+        awaiting.removeAll()
+      }
       if vault?.api == bootstrap?.api { bootstrap = nil }
+      if !pendingSenders.isEmpty { pendingSenders.formIntersection(next.members.map(\.id)) }
       roster = next
       connecting = false
     case "invited":
       if let code = pendingInvite, let api = vault?.api, raw["digest"] as? String == fingerprint(code) {
+        inviteFeedback?.cancel()
+        pendingInvite = nil
         let board = NSPasteboard.general
         board.clearContents()
-        board.setString(WorkspaceInvite(api:api,code:code).link,forType:.string)
+        guard board.setString(WorkspaceInvite(api:api,code:code).link,forType:.string) else {
+          issue = "Couldn’t copy the link. Try again."
+          return
+        }
         let count = board.changeCount
         DispatchQueue.main.asyncAfter(deadline:.now()+900){ if board.changeCount == count { board.clearContents() } }
-        pendingInvite = nil
-        issue = "One-time invite copied. Share it privately within 15 minutes."
+        inviteCopied = true
+        inviteFeedback = Task { [weak self] in
+          try? await Task.sleep(for:.seconds(5))
+          if !Task.isCancelled { self?.inviteCopied = false }
+        }
       }
     case "sent":
-      if let id = raw["id"] as? String {awaiting.remove(id)}
+      if let id = raw["id"] as? String {
+        awaiting.remove(id)
+        if leaveTimeout != nil && awaiting.isEmpty && leaving, let room = roster?.joined { finishLeave(room) }
+      }
     case "packet","mail":
       let items = raw["packets"] as? [Any] ?? raw["packet"].map { [$0] } ?? []
 
       for item in items {
         let packet = try decoder.decode(PilotPacket.self, from:JSONSerialization.data(withJSONObject:item))
-        guard let peer = roster?.member(packet.sender), vault?.verified(peer) == true else {
-          issue = "Verify the sender to receive pending phrases."
+        guard let peer = roster?.member(packet.sender) else { continue }
+        guard vault?.verified(peer) == true else {
+          pendingSenders.insert(peer.id)
           continue
         }
         do {

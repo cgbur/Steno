@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+const INVITE_LIFETIME: u64 = 24 * 60 * 60;
+
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub fn digest(s: &str) -> String {
     HEXLOWER.encode(&Sha256::digest(s.as_bytes()))
@@ -15,7 +17,12 @@ fn valid_id(s: &str) -> bool {
 pub struct Workspace {
     pub version: u64,
     owner: String,
-    invite: Option<(String, u64)>,
+    // Earlier records had a single owner-issued link with a 15-minute expiry.
+    #[serde(rename = "invite", skip_serializing_if = "Option::is_none")]
+    legacy_invite: Option<(String, u64)>,
+    // Each issuer can replace only their own outstanding link.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    invites: BTreeMap<String, (String, u64)>,
     members: BTreeMap<String, Member>,
     rooms: BTreeMap<String, Room>,
 }
@@ -86,6 +93,13 @@ pub struct Packet {
 }
 
 impl Workspace {
+    fn prepare_invites(&mut self, now: u64) {
+        if let Some(invite) = self.legacy_invite.take() {
+            self.invites.entry(self.owner.clone()).or_insert(invite);
+        }
+        self.invites
+            .retain(|issuer, (_, end)| *end > now && self.members.contains_key(issuer));
+    }
     pub fn connect(
         &mut self,
         socket: &str,
@@ -122,14 +136,16 @@ impl Workspace {
             }
             if self.owner.is_empty() && hash == bootstrap {
                 self.owner = a.id.clone()
-            } else if self
-                .invite
-                .as_ref()
-                .is_some_and(|(h, end)| h == &hash && *end > now)
-            {
-                self.invite = None
             } else {
-                return Err("invite");
+                self.prepare_invites(now);
+                let issuer = self
+                    .invites
+                    .iter()
+                    .find(|(_, (h, _))| h == &hash)
+                    .map(|(id, _)| id.clone())
+                    .ok_or("invite")?;
+                // Admission and redemption share the existing conditional workspace write.
+                self.invites.remove(&issuer);
             }
         }
         self.members.insert(
@@ -210,12 +226,17 @@ impl Workspace {
             Action::Sync { after } if after.as_deref().is_none_or(valid_id) => {
                 return Ok(Effect::Sync(after.clone()))
             }
-            Action::Invite { digest } if id == self.owner && valid_id(digest) => {
-                self.invite = Some((digest.clone(), now + 900));
+            Action::Invite { digest } if valid_id(digest) => {
+                self.prepare_invites(now);
+                if self.invites.values().any(|(h, _)| h == digest) {
+                    return Err("duplicate invite");
+                }
+                self.invites
+                    .insert(id.into(), (digest.clone(), now + INVITE_LIFETIME));
             }
             Action::Revoke { id: other } if id == self.owner && id != other => {
                 self.members.remove(other).ok_or("unknown")?;
-                self.invite = None;
+                self.invites.remove(other);
                 // Close affected rooms. A replacement needs a fresh roster and fresh keys.
                 self.rooms.retain(|_, r| !r.readers.contains(other));
             }

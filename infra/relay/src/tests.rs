@@ -56,7 +56,7 @@ fn one_time_invite_and_device_binding() {
     assert!(w.connect("new", &a, "", 3).is_err());
     assert!(w
         .apply(
-            &digest("B"),
+            &digest("non-member"),
             &Action::Invite {
                 digest: digest("x")
             },
@@ -106,20 +106,79 @@ fn offline_mail_and_last_leave() {
 #[test]
 fn expirations() {
     let mut w = setup();
-    let a = digest("A");
-    w.apply(
-        &a,
-        &Action::Invite {
-            digest: digest(&user("D").code),
-        },
-        3,
-    )
-    .unwrap();
-    assert!(w.connect("d", &user("D"), "", 904).is_err());
+    let mut d = user("D");
+    d.until = 100_000;
+    w.apply(&digest("B"), &invite(&d), 3).unwrap();
     assert!(w.actor("a", 2700).is_err());
     assert!(w.prune(2700));
     assert_eq!(w.live(2700).count(), 0);
+    // A guest with a fresh login can join while the issuer is offline.
+    assert!(w.clone().connect("d", &d, "", 86_402).is_ok());
+    assert_eq!(w.connect("d", &d, "", 86_403), Err("invite"));
 }
+
+fn invite(guest: &Admission) -> Action {
+    Action::Invite {
+        digest: digest(&guest.code),
+    }
+}
+
+#[test]
+fn independent_issuers_rotate_only_their_own_link_and_cannot_replay() {
+    let mut w = setup();
+    let (a, b, c) = (digest("A"), digest("B"), digest("C"));
+    let (d, e, f) = (user("D"), user("E"), user("F"));
+    let before = w.view(&a);
+    w.apply(&b, &invite(&d), 5).unwrap();
+    w.apply(&c, &invite(&e), 6).unwrap();
+    assert!(w.apply(&a, &invite(&e), 7).is_err());
+    w.apply(&b, &invite(&f), 8).unwrap();
+    assert_eq!(before, w.view(&a));
+    // Lambda reloads a fresh snapshot on each request and on revision conflicts.
+    let mut w: Workspace = serde_json::from_value(serde_json::to_value(w).unwrap()).unwrap();
+    assert!(w.connect("d", &d, "", 10).is_err());
+    w.connect("e", &e, "", 11).unwrap();
+    let mut replay = user("G");
+    replay.code = e.code;
+    assert!(w.connect("g", &replay, "", 12).is_err());
+    w.connect("f", &f, "", 13).unwrap();
+    assert_eq!(w.view(&e.id)["rooms"], json!([]));
+    assert_eq!(w.view(&f.id)["owner"], false);
+}
+
+#[test]
+fn owner_revocation_invalidates_only_the_removed_members_invite() {
+    let mut w = setup();
+    let (a, b, c) = (digest("A"), digest("B"), digest("C"));
+    w.apply(&b, &invite(&user("D")), 4).unwrap();
+    w.apply(&c, &invite(&user("E")), 5).unwrap();
+    let revoke = Action::Revoke { id: b.clone() };
+    assert!(w.apply(&c, &revoke, 6).is_err());
+    w.apply(&a, &revoke, 7).unwrap();
+    assert!(w.apply(&b, &invite(&user("F")), 8).is_err());
+    assert!(w.connect("d", &user("D"), "", 9).is_err());
+    w.connect("e", &user("E"), "", 10).unwrap();
+}
+
+#[test]
+fn legacy_owner_invite_keeps_its_deadline_and_single_use_semantics() {
+    let d = user("D");
+    let mut old = serde_json::to_value(setup()).unwrap();
+    old.as_object_mut().unwrap().remove("invites");
+    old["invite"] = json!([digest(&d.code), 903]);
+    let mut w: Workspace = serde_json::from_value(old).unwrap();
+    assert_eq!(w.clone().connect("d", &d, "", 903), Err("invite"));
+    w.apply(&digest("B"), &invite(&user("E")), 5).unwrap();
+    let mut rotated = w.clone();
+    rotated.apply(&digest("A"), &invite(&user("F")), 6).unwrap();
+    assert!(rotated.connect("d", &d, "", 7).is_err());
+    w.connect("d", &d, "", 902).unwrap();
+    let mut replay = user("G");
+    replay.code = d.code;
+    assert!(w.connect("g", &replay, "", 902).is_err());
+    w.connect("e", &user("E"), "", 903).unwrap();
+}
+
 #[test]
 fn reject_unexpected_fields_and_oversize() {
     assert!(parse(&" ".repeat(24577)).is_err());
@@ -143,4 +202,37 @@ fn mailbox_cursor_never_selects_a_partition() {
     let bad = parse(r#"{"action":"sync","after":"arbitrary"}"#).unwrap();
     assert!(w.apply(&id, &bad, 5).is_err());
     assert!(parse(r#"{"action":"sync","pk":"another user"}"#).is_err());
+}
+
+#[test]
+fn retry_only_confirmed_roster_conflicts() {
+    use aws_sdk_dynamodb::types::{error::TransactionCanceledException, CancellationReason};
+    let cancelled = |codes: &[&str]| {
+        let reasons = codes
+            .iter()
+            .map(|c| CancellationReason::builder().code(*c).build())
+            .collect();
+        TransactWriteItemsError::TransactionCanceledException(
+            TransactionCanceledException::builder()
+                .set_cancellation_reasons(Some(reasons))
+                .build(),
+        )
+    };
+    assert!(roster_conflict(&cancelled(&[
+        "ConditionalCheckFailed",
+        "None"
+    ])));
+    assert!(roster_conflict(&cancelled(&[
+        "TransactionConflict",
+        "None"
+    ])));
+    assert!(!roster_conflict(&cancelled(&[
+        "None",
+        "ConditionalCheckFailed"
+    ])));
+    assert!(!roster_conflict(&cancelled(&[
+        "ConditionalCheckFailed",
+        "ConditionalCheckFailed"
+    ])));
+    assert!(!roster_conflict(&cancelled(&[])));
 }

@@ -54,7 +54,7 @@ pub unsafe extern "C" fn st_rows(query: *const c_char) -> *mut c_char {
     CString::new(json!(rows).to_string()).unwrap().into_raw()
 }
 /// # Safety
-/// Pass a live st_rows result exactly once.
+/// Pass a live bridge string result exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn st_free(ptr: *mut c_char) {
     drop(CString::from_raw(ptr))
@@ -72,6 +72,20 @@ pub unsafe extern "C" fn st_finish(id: u64, text: *const c_char) {
         .lock()
         .unwrap()
         .finish_phrase(id, &CStr::from_ptr(text).to_string_lossy());
+}
+
+/// # Safety
+/// input must be a borrowed NUL-terminated JSON string. Release the result
+/// with st_free. Only the app can grant an explicitly approved shared snapshot.
+#[no_mangle]
+pub unsafe extern "C" fn st_grant_shared(input: *const c_char) -> *mut c_char {
+    if input.is_null() {
+        return std::ptr::null_mut();
+    }
+    history::agent::issue_shared(CStr::from_ptr(input).to_bytes())
+        .ok()
+        .and_then(|reply| CString::new(reply.to_string()).ok())
+        .map_or(std::ptr::null_mut(), CString::into_raw)
 }
 
 #[no_mangle]

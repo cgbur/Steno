@@ -121,7 +121,8 @@ struct Sidebar: View {
   let workspaceSelection: ReaderGroup?
   let browsingWorkspace: Bool
   let workspaceName: String?
-  let switchWorkspace: () -> Void
+  @EnvironmentObject private var access: AgentAccess
+  let switchWorkspace: (() -> Void)?
   let compose: (() -> Void)?
   let openWorkspace: (ReaderGroup?,Bool) -> Void
   let directory: [DemoAudience.Reader]
@@ -155,6 +156,9 @@ struct Sidebar: View {
         FaceStack(names:names,size:25)
         Text(names.count > 1 ? names.map { String($0.prefix { $0 != " " }) }.joined(separator:", ") : names[0]).lineLimit(1)
         Spacer(minLength:0)
+        if roster.rooms.contains(where:{ReaderGroup($0.readers,excluding:roster.me) == group}) {
+          Circle().fill(StageInk.accent).frame(width:7,height:7).accessibilityLabel("Live transcript")
+        }
       }.padding(.horizontal,8).frame(height:34).contentShape(Rectangle())
         .background(workspace && group == workspaceSelection && (browsingWorkspace || roster.joined == nil) ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
     }.buttonStyle(.plain).help(names.joined(separator:", "))
@@ -196,9 +200,8 @@ struct Sidebar: View {
         Button { panel = .settings } label: { Image(systemName: "gearshape") }
           .buttonStyle(.plain).help("Settings (⌘,)").accessibilityLabel("Settings")
       }.padding(10)
-      if !workspace { shortcut("Search", "⌘F", "magnifyingglass", .search) }
-      shortcut("Quick open", "⌘K", "text.document", .switcher)
-      shortcut("Commands", "⇧⌘P", "command", .commands)
+      shortcut("Quick open", "⌘K", "magnifyingglass", .switcher)
+      if BuildFeatures.examples { shortcut("Commands", "⇧⌘P", "command", .commands) }
       Divider().padding(.vertical, 8)
       HStack(spacing: 4) {
         item(.solo)
@@ -217,8 +220,11 @@ struct Sidebar: View {
               .contentShape(Rectangle())
           }.buttonStyle(.plain)
           if let compose {
-            Button(action:compose) { Image(systemName:"square.and.pencil").frame(width:28,height:28) }
-              .buttonStyle(.plain).help("New shared transcript").accessibilityLabel("New shared transcript")
+            Button(action:compose) {
+              Image(systemName:"square.and.pencil").font(.system(size:15,weight:.semibold))
+                .foregroundStyle(StageInk.accent).frame(width:28,height:28).contentShape(Rectangle())
+            }.keyboardShortcut("n")
+              .buttonStyle(.plain).help("New shared transcript (⌘N)").accessibilityLabel("New shared transcript")
           }
         }.background(workspace && workspaceSelection == nil ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
           .disabled(hasTranscript || mic.active || mic.finishing)
@@ -227,7 +233,7 @@ struct Sidebar: View {
         VStack(alignment: .leading, spacing: 4) {
           if let roster = pilot.roster, !hasTranscript && !mic.active && !mic.finishing && joined.isEmpty {
 
-            heading("People")
+            if roster.members.count > 1 { heading("People") }
             ForEach(ReaderGroup.people(Array(pilot.vault?.store.lines.values ?? [:].values),roster:roster).prefix(10)) { member in
               workspaceRow(ReaderGroup([member.id],excluding:roster.me), roster:roster)
             }
@@ -261,7 +267,8 @@ struct Sidebar: View {
           }
         }
       }
-      Divider().padding(.vertical, 6)
+      if access.sharedRoom != nil { AccessIndicator(access:access).padding(.horizontal,8).padding(.bottom,6) }
+      if !joined.isEmpty || pilot.roster != nil || switchWorkspace != nil { Divider().padding(.vertical, 6) }
       if !joined.isEmpty {
         heading("Joined · Demo")
         ForEach(joined, id: \.self) { item($0) }
@@ -273,12 +280,14 @@ struct Sidebar: View {
               Label(sharedMic.active ? "Live · Mic on" : "Live · Mic off",systemImage:"waveform")
                 .fontWeight(.semibold).frame(maxWidth:.infinity,alignment:.leading)
             }.buttonStyle(.plain)
+            SharedLinkButton(pilot:pilot,roster:roster,room:live.id,live:true)
             if sharedMic.active {
               StageButton(label:"Mute",icon:"mic.slash",iconOnly:true,perform:{sharedMic.stop()})
             }
           }.padding(.horizontal,9).frame(height:40)
             .background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
         }
+        if let switchWorkspace {
         Button(action:switchWorkspace) {
           HStack(spacing:9) {
             Image(systemName:"square.stack.3d.up").frame(width:20)
@@ -288,6 +297,15 @@ struct Sidebar: View {
           }.padding(.horizontal,9).frame(minHeight:36).contentShape(Rectangle())
         }.buttonStyle(.plain).help("Switch workspaces").accessibilityLabel("Workspaces")
           .disabled(hasTranscript || mic.active || mic.finishing)
+        } else if let roster = pilot.roster, let me = roster.member(roster.me) {
+          HStack(spacing:10) {
+            Avatar(name:me.name,size:28)
+            VStack(alignment:.leading,spacing:2) {
+              Text(roster.display(me)).font(.callout.weight(.medium)).lineLimit(1)
+              Text(workspaceName ?? "Connected").font(.caption).lineLimit(1).foregroundStyle(.secondary)
+            }
+          }.padding(.horizontal,9).frame(height:42)
+        }
       }
       if BuildFeatures.examples && pilot.roster?.joined == nil && pilot.entering == nil { item(.library) }
     }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 216).background(Color(nsColor: .windowBackgroundColor))

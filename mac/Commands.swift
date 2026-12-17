@@ -9,11 +9,12 @@ enum Destination: String, CaseIterable {
 }
 
 enum Action: Hashable {
-  case switcher, invite, showLive, hideLive, startMic, pauseMic, resumeMic
+  case newShared, switcher, invite, showLive, hideLive, startMic, pauseMic, resumeMic
   case settings, find, demo, offline, pair, threadLink, solo, stopMic, theme(Appearance)
 
   var label: String {
     switch self {
+    case .newShared: "New shared transcript…"
     case .switcher: "Find a transcript"
     case .settings: "Open Settings"
     case .find: "Find in timeline"
@@ -34,6 +35,7 @@ enum Action: Hashable {
   }
   var icon: String {
     switch self {
+    case .newShared: "square.and.pencil"
     case .switcher: "arrow.left.arrow.right"
     case .settings: "gearshape"
     case .find: "magnifyingglass"
@@ -56,6 +58,7 @@ enum Action: Hashable {
   func matches(_ query: String) -> Bool {
     let keywords: String
     switch self {
+    case .newShared: keywords = "start group record people compose"
     case .invite, .showLive, .hideLive: keywords = "start session invite demo meeting transcript"
     case .startMic, .resumeMic: keywords = "start session record microphone dictation"
     case .pauseMic, .stopMic: keywords = "session record microphone dictation"

@@ -168,7 +168,11 @@ final class Microphone: ObservableObject {
     started()
   }
   #else
-  func refreshInputs() { inputs = .read() }
+  func refreshInputs() {
+    // Personal and shared capture have separate engines but a single device preference.
+    if !active && !finishing { selection = UserDefaults.standard.string(forKey:"micID") ?? "" }
+    inputs = .read()
+  }
   #endif
 
   func select(_ id: String) {

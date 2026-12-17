@@ -39,9 +39,9 @@ The [EN2002b recordings](https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorp
 
 ### Start with people
 
-Choose **Shared transcripts**. The owner signs in and selects **Copy invite**. The recipient can paste this single-use link into Steno and select **Join with Google** within 15 minutes. Returning members use **Sign in with Google** on the same Mac. Compare verification codes before sharing speech.
+Choose **Shared transcripts**. Sign in with Google on your enrolled Mac. Any member can choose **Copy invite**. Send the link privately. It works once within 24 hours and replaces your previous unused link. The recipient pastes it into Steno and chooses **Join with Google**. Both people select **Verify**, compare device codes over a separate call and choose **Codes match** only if they match.
 
-Use **⌘K** to find a person or a previous group, or use the pencil beside **Shared transcripts** to choose readers. The bottom sidebar button selects a workspace. Switching disconnects the previous workspace. Finish live work first. **Disconnect** keeps membership and local history.
+Use **⌘K** for a person or existing group. Use **⌘N** or the pencil beside **Shared transcripts** to choose a new group. **View** joins with your mic off. **Record** asks you to confirm who can read the transcript, including offline readers. Readers stay fixed for that transcript. **Leave** waits for pending delivery. **Disconnect** keeps membership and local history.
 
 Under **My transcripts**, choose a row’s **••• → Delete transcript** to remove one item. The header’s **••• → Delete transcripts by date** previews completed private transcripts started before local midnight on the selected day, or all completed transcripts. Check the count before confirming. Shared transcripts stay untouched.
 

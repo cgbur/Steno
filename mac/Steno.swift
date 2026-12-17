@@ -133,7 +133,7 @@ struct SessionView: View {
   @ViewState private var browsingWorkspace = false
   @ViewState private var workspaces: WorkspaceDirectory
   @ViewState private var workspace: Bool
-  @ViewState private var invitationURL = ""
+  @ViewState private var invitationProblem = ""
   @ViewState private var sharedPage = UUID()
 
   init(panel:Binding<Panel?>) {
@@ -160,6 +160,30 @@ struct SessionView: View {
     workspace = true
     panel = nil
   }
+  private func receiveInvitation(_ url:URL) {
+    guard let invite = WorkspaceInvite(url.absoluteString) else { return }
+    guard let profile = workspaces.profiles.first(where: { $0.id == invite.api }) else {
+      invitationProblem = "This invitation belongs to another workspace. Check the link with the sender."
+      return
+    }
+    guard !privateBusy, !pickingWorkspace, !cleaning, !pilot.connecting, simulations.isEmpty else {
+      invitationProblem = "Finish your current activity, then reopen the invitation."
+      return
+    }
+    if pilot.roster != nil && profile.id == workspaces.selected?.id {
+      showShared()
+      return
+    }
+    guard pilot.roster == nil && pilot.canSwitch else {
+      invitationProblem = "Disconnect before opening an invitation to a different workspace."
+      return
+    }
+    // A link can select an existing trusted configuration, never supply a server or sign in.
+    pilot.reviewInvite = invite
+    workspaces.select(profile)
+    showShared()
+  }
+
   private func switchWorkspace(_ profile:WorkspaceProfile) {
     guard !privateBusy else { return }
     if profile.id != workspaces.selected?.id {
@@ -201,9 +225,11 @@ struct SessionView: View {
   }
 
   private var actions: [Action] {
-    if workspace { return [.settings,.switcher] + Appearance.allCases.map(Action.theme) }
+    let shared: [Action] = canCompose && simulations.isEmpty ? [.newShared] : []
+    if workspace { return shared + [.solo,.switcher,.settings] + Appearance.allCases.map(Action.theme) }
     var available: [Action] = [.settings, .find]
     available.append(.switcher)
+    available += shared
     if BuildFeatures.examples {
       available.append(demo ? .solo : .demo)
       if !privateBusy { available += [.pair,.offline] }
@@ -234,6 +260,7 @@ struct SessionView: View {
     panel = nil
     switch action {
     case .switcher: panel = .switcher
+    case .newShared: if canCompose { showShared(compose:true) }
     case .settings: panel = .settings
     case .find: panel = .search
     case .demo: if BuildFeatures.examples { select(.library) }
@@ -780,7 +807,7 @@ struct SessionView: View {
   }
 
   var body: some View {
-    libraryScreen.frame(minWidth: 740, minHeight: 540)
+    libraryScreen.environmentObject(access).frame(minWidth: 740, minHeight: 540)
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
       .overlay { overlay }
       .tint(StageInk.accent)
@@ -788,14 +815,13 @@ struct SessionView: View {
         Button("Leave and switch") { action() }
         Button("Cancel",role:.cancel) {}
       } message: { _ in Text("Only one shared transcript can be live at a time. Your saved words stay in the library.") }
-      .onOpenURL { url in
-        guard let invite = WorkspaceInvite(url.absoluteString), !pickingWorkspace && !cleaning && !privateBusy && pilot.canSwitch else { return }
-        invitationURL = invite.link
-        pickingWorkspace = true
-      }
-      .sheet(isPresented:$pickingWorkspace,onDismiss:{ invitationURL = "" }) {
+      .onOpenURL(perform:receiveInvitation)
+      .alert("Can’t open the invitation",isPresented:Binding(get:{!invitationProblem.isEmpty},set:{if !$0 { invitationProblem = "" }})) {
+        Button("OK",role:.cancel) {}
+      } message: { Text(invitationProblem) }
+      .sheet(isPresented:$pickingWorkspace) {
         WorkspacePicker(directory:workspaces,connected:pilot.roster != nil,locked:!pilot.canSwitch || privateBusy,
-                        choose:switchWorkspace,initialInvite:invitationURL,review:{ profile,invite in
+                        choose:switchWorkspace,initialInvite:"",review:{ profile,invite in
           guard !privateBusy && pilot.canSwitch else { return }
           switchWorkspace(profile)
           pilot.reviewInvite = invite
@@ -838,6 +864,7 @@ struct SessionView: View {
         runFixtures()
         #else
         mic.refreshInputs()
+        pilot.mic.refreshInputs()
         if room == .solo && !workspace { book.open() }
         if BuildFeatures.examples && CommandLine.arguments.contains("--mailbox-demo") { perform(.offline) }
         else if BuildFeatures.examples && CommandLine.arguments.contains("--pair-demo") { perform(.pair) }
@@ -847,7 +874,19 @@ struct SessionView: View {
       .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
         .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification),
                NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
-        .receive(on: DispatchQueue.main)) { _ in mic.refreshInputs() }
+        .receive(on: DispatchQueue.main)) { _ in mic.refreshInputs(); pilot.mic.refreshInputs() }
+      .onChange(of:pilot.roster?.joined?.id) { access.updateConnection(pilot.roster) }
+      .onChange(of:pilot.roster?.me) { _,id in
+        access.updateConnection(pilot.roster)
+        if id == nil {
+          workspaceSelection = nil
+          composingShared = false
+          browsingWorkspace = false
+        }
+      }
+      .onChange(of:workspace) {
+        if workspace { pilot.mic.refreshInputs() } else { mic.refreshInputs() }
+      }
       .onChange(of: panel) { _, newValue in
         if workspace && newValue == .search && !book.ready { book.open() }
         if newValue != .agent { sharing = nil }
@@ -856,12 +895,12 @@ struct SessionView: View {
       .onChange(of: book.active) { _, id in
         browsingPrivate = false
         if panel == .threadLink { panel = nil }
-        if access.live && access.transcript != id { access.revoke() }
+        if access.sharedRoom == nil && access.live && access.transcript != id { access.revoke() }
       }
       .onChange(of: book.revision) { _, _ in
-        if let id = access.transcript, !book.items.contains(where: { $0.id == id }) { access.revoke() }
+        if access.sharedRoom == nil, let id = access.transcript, !book.items.contains(where: { $0.id == id }) { access.revoke() }
       }
-      .onChange(of: book.ready) { _, ready in if !ready { access.revoke() } }
+      .onChange(of: book.ready) { _, ready in if !ready && access.sharedRoom == nil { access.revoke() } }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
         pilot.stop()
         offline.shutdown()
@@ -881,7 +920,8 @@ struct SessionView: View {
     HStack(spacing: 0) {
       Sidebar(room: room, mic: mic, pilot:pilot, sharedMic:pilot.mic, workspace:workspace,
               workspaceSelection:workspaceSelection, browsingWorkspace:browsingWorkspace,
-              workspaceName:workspaces.selected?.name, switchWorkspace:{ pickingWorkspace = true },
+              workspaceName:workspaces.selected?.name,
+              switchWorkspace:(BuildFeatures.examples || workspaces.profiles.count > 1 || workspaces.selected == nil) ? { pickingWorkspace = true } : nil,
               compose:canCompose ? { showShared(compose:true) } : nil,
               openWorkspace: { choice, browse in showShared(choice,browse:browse) },
               directory: DemoAudience.Reader.allCases, joined: simulations.sorted { $0.title < $1.title },

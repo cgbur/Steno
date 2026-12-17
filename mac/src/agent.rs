@@ -2,6 +2,7 @@
 //! stdio helper has neither a key nor a database path. No relay is involved.
 use super::{invalid, STORE};
 use rusqlite::{Connection, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -14,6 +15,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use subtle::ConstantTimeEq;
+use zeroize::Zeroize;
 
 const LIFETIME: Duration = Duration::from_secs(15 * 60);
 static CURRENT: Mutex<Option<Grant>> = Mutex::new(None);
@@ -26,6 +28,7 @@ struct Grant {
     // Position in the authorized time order. Later commits cannot expand the
     // selection, even if the speech began before approval.
     positions: HashMap<i64, usize>,
+    shared: Vec<SharedRow>,
     until: Instant,
     deadline: SystemTime,
     path: PathBuf,
@@ -72,12 +75,12 @@ pub(super) fn issue(db: &Connection, parent: i64, scope: &str) -> Result<Value> 
     let ids = query
         .query_map((parent, only_marks, !live), |row| row.get(0))?
         .collect::<Result<Vec<i64>>>()?;
-    create(parent, live, only_marks, ids)
+    create(parent, live, only_marks, ids, Vec::new())
 }
 
 const SAMPLE: i64 = -1;
 pub(crate) fn issue_sample(ids: Vec<i64>) -> Result<Value> {
-    create(SAMPLE, false, false, ids)
+    create(SAMPLE, false, false, ids, Vec::new())
 }
 pub(crate) fn end_sample() {
     if let Ok(mut slot) = CURRENT.lock() {
@@ -87,7 +90,57 @@ pub(crate) fn end_sample() {
     }
 }
 
-fn create(parent: i64, live: bool, only_marks: bool, ids: Vec<i64>) -> Result<Value> {
+// Private transcript IDs are positive. A shared grant only holds the approved
+// rows in memory. It never opens the workspace store or queries SQLCipher.
+const SHARED: i64 = -2;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SharedRow {
+    text: String,
+    speaker: String,
+    #[serde(rename = "unixMS")]
+    wall: i64,
+    ms: i64,
+}
+
+impl Drop for SharedRow {
+    fn drop(&mut self) {
+        self.text.zeroize();
+        self.speaker.zeroize();
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    live: bool,
+    rows: Vec<SharedRow>,
+}
+
+pub(crate) fn issue_shared(input: &[u8]) -> Result<Value> {
+    let Snapshot { live, mut rows } = serde_json::from_slice(input).map_err(|_| invalid())?;
+    if rows.iter().any(|row| {
+        row.wall < 0
+            || row.ms < 0
+            || row.text.trim().is_empty()
+            || row.speaker.trim().is_empty()
+            || row.speaker.len() > 512
+    }) {
+        return Err(invalid());
+    }
+    rows.sort_by_key(|row| (row.ms, row.wall));
+    let ids = (0..rows.len() as i64).collect();
+    create(SHARED, live, false, ids, rows)
+}
+
+fn create(
+    parent: i64,
+    live: bool,
+    only_marks: bool,
+    ids: Vec<i64>,
+    shared: Vec<SharedRow>,
+) -> Result<Value> {
     if ids.is_empty() {
         return Err(invalid());
     }
@@ -105,6 +158,7 @@ fn create(parent: i64, live: bool, only_marks: bool, ids: Vec<i64>) -> Result<Va
         parent,
         live,
         only_marks,
+        shared,
         positions: ids.into_iter().enumerate().map(|(i, id)| (id, i)).collect(),
         until: Instant::now() + LIFETIME,
         deadline: SystemTime::now() + LIFETIME,
@@ -204,7 +258,23 @@ fn read(q: &Value) -> Option<Value> {
         bytes: 0,
         next: None,
     };
-    if parent == SAMPLE {
+    if parent == SHARED {
+        let slot = CURRENT.lock().ok()?;
+        let grant = slot.as_ref().filter(|g| authorized(g))?;
+        for (index, row) in grant.shared.iter().enumerate() {
+            if !page.add(
+                grant,
+                index as i64,
+                &row.text,
+                false,
+                (row.wall, row.ms),
+                &row.speaker,
+            ) {
+                break;
+            }
+        }
+        page.finish(grant)
+    } else if parent == SAMPLE {
         let rows = crate::mail_demo::delivered()?;
         let slot = CURRENT.lock().ok()?;
         let grant = slot.as_ref().filter(|g| authorized(g))?;
@@ -325,7 +395,7 @@ impl Page {
         let mut info = json!({
             "scope":scope,
             "state":if grant.live {"live"} else {"finished"},
-            "kind":if grant.parent == SAMPLE {"offline-demo"} else {"personal"},
+            "kind":match grant.parent { SAMPLE => "offline-demo", SHARED => "shared", _ => "personal" },
             "expiresUnixMs":grant.deadline.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis(),
         });
         if self.describe {
@@ -352,6 +422,7 @@ mod tests {
             live: false,
             only_marks: false,
             positions: HashMap::new(),
+            shared: Vec::new(),
             until: Instant::now() + LIFETIME,
             deadline: SystemTime::now() + LIFETIME,
             path: dir.path().join("test"),

@@ -74,13 +74,32 @@ struct PilotView: View {
         chosen.removeAll(); query = ""
         DispatchQueue.main.async { finding = true }
       }
-      .alert("Verify \(verify?.name ?? "device")",isPresented:Binding(get:{verify != nil},set:{if !$0 {verify = nil}}),
-             presenting:verify) { m in
-        Button("Codes match") { pilot.verify(m) }
-        Button("Cancel",role:.cancel) {}
+      .alert("Verify \(verify.flatMap { pilot.roster?.display($0) } ?? "device")",
+             isPresented:Binding(get:{verify != nil},set:{if !$0 {verify = nil}}),presenting:verify) { m in
+        if pilot.vault?.verified(m) != true {
+          Button("Codes match") {
+            pilot.verify(m)
+            if composing && pilot.vault?.verified(m) == true {
+              chosen.insert(m.id)
+              query = ""
+              finding = true
+            }
+          }
+          Button("Cancel",role:.cancel) {}
+        } else {
+          Button("Done",role:.cancel) {}
+        }
       } message: { m in
-        Text("Compare this code with the other person on a separate call before trusting this Mac.\n\n\(pilot.vault?.code(m) ?? "")")
+        Text("Compare this code together on a separate call. Both people should confirm the same code.\n\n\(pilot.vault?.code(m) ?? "")")
       }
+  }
+
+  private func verificationButton(_ member:PilotMember) -> some View {
+    let trusted = pilot.vault?.verified(member) == true
+    return Button { verify = member } label: {
+      Label(trusted ? "Show code" : "Verify",systemImage:trusted ? "checkmark.shield" : "shield")
+        .font(.callout.weight(.medium)).foregroundStyle(trusted ? Color.secondary : StageInk.accent)
+    }.buttonStyle(.plain).help("Compare device codes with " + member.name)
   }
 
   private func begin(_ ids:Set<String>) {
@@ -106,14 +125,9 @@ struct PilotView: View {
         .font(.system(size:25,weight:.medium,design:.serif)).lineLimit(1)
         .help(names.joined(separator:", "))
       Spacer()
-      if !composing && !locked {
-        if !ids.isEmpty && rooms.isEmpty && ids.allSatisfy({roster.member($0) != nil}) {
-          if let next = ids.compactMap({roster.member($0)}).first(where:{pilot.vault?.verified($0) != true}) {
-            Button("Verify device…") { verify = next }.buttonStyle(InkAction())
-          } else {
-            Button { begin(Set(ids)) } label: { Label("Record",systemImage:"mic.fill") }.buttonStyle(InkAction())
-          }
-        }
+      if !composing && !ids.isEmpty && rooms.isEmpty && !locked,
+         ids.allSatisfy({roster.member($0).map { pilot.vault?.verified($0) == true } == true}) {
+        Button { begin(Set(ids)) } label: { Label("Record",systemImage:"mic.fill") }.buttonStyle(InkAction())
       }
     }
     ScrollView {
@@ -126,6 +140,21 @@ struct PilotView: View {
             OpenThread(title:selection == nil ? group.names(roster).formatted(.list(type:.and)) : "Live transcript",names:names,joined:mine,
                        disabled:locked && !mine, withMic:{ pilot.enter(room,withMic:true) }) {
               if mine { browsing = false } else { pilot.enter(room,withMic:false) }
+            }
+          }
+        }
+        if !composing {
+          let contacts = roster.members.filter { member in
+            if let selection { return selection.id.contains(member.id) }
+            return (!rooms.isEmpty && pilot.pendingSenders.contains(member.id)) ||
+              rooms.contains(where:{ room in room.readers.contains(member.id) })
+          }
+          ForEach(contacts.filter { $0.id != roster.me }) { m in
+            HStack(spacing:12) {
+              Avatar(name:m.name,size:28)
+              Text(roster.display(m)).lineLimit(1)
+              Spacer()
+              verificationButton(m)
             }
           }
         }
@@ -150,36 +179,44 @@ struct PilotView: View {
               }.buttonStyle(.plain)
             }
           }
-          ForEach(ReaderGroup.people(Array(pilot.vault?.store.lines.values ?? [:].values),roster:roster)
-            .filter { query.isEmpty || PeopleIndex.score(query,names:$0.searchNames) != nil }) { m in
-            Button {
-              if !composing { selection = ReaderGroup([m.id],excluding:roster.me); query = "" }
-              else if pilot.vault?.verified(m) != true { verify = m }
-              else if !chosen.insert(m.id).inserted { chosen.remove(m.id) }
-            } label: {
-              HStack(spacing:12) {
-                Avatar(name:m.name)
-                Text(roster.display(m)).fontWeight(.medium)
-                Spacer()
-                if composing && pilot.vault?.verified(m) != true { Text("Verify device…") }
-                else { Image(systemName:composing ? chosen.contains(m.id) ? "checkmark.circle.fill" : "circle" : "chevron.right") }
-              }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
+          let people = ReaderGroup.people(Array(pilot.vault?.store.lines.values ?? [:].values),roster:roster)
+            .filter { query.isEmpty || PeopleIndex.score(query,names:$0.searchNames) != nil }
+          ForEach(people) { m in
+            HStack(spacing:12) {
+              Button {
+                if !composing { selection = ReaderGroup([m.id],excluding:roster.me); query = "" }
+                else if pilot.vault?.verified(m) != true { verify = m }
+                else if !chosen.insert(m.id).inserted { chosen.remove(m.id) }
+                else { query = ""; finding = true }
+              } label: {
+                HStack(spacing:12) {
+                  Avatar(name:m.name)
+                  Text(roster.display(m)).fontWeight(.medium).lineLimit(1)
+                  Spacer()
+                  if composing {
+                    Image(systemName:chosen.contains(m.id) ? "checkmark.circle.fill" : "circle")
+                      .foregroundStyle(chosen.contains(m.id) ? StageInk.accent : Color.secondary)
+                  }
+                }.contentShape(Rectangle())
+              }.buttonStyle(.plain)
+              if !composing { verificationButton(m) }
+            }.padding(.vertical,4)
+          }
+          if people.isEmpty && composing && roster.members.count > 1 {
+            Text("No matching people").foregroundStyle(.secondary)
           }
         }
-        if roster.members.count == 1 && !composing && selection == nil {
+        if roster.members.count == 1 && selection == nil {
           VStack(spacing:14) {
-            StenoWordmark(initial:true).opacity(0.24).accessibilityHidden(true)
+            StenoWordmark(initial:true).accessibilityHidden(true)
             Text("Invite your first collaborator").font(.system(size:23,weight:.medium,design:.serif))
-            if roster.owner {
-              Button("Copy invite") { pilot.invite() }.buttonStyle(InkAction())
-            }
-          }.frame(maxWidth:.infinity).padding(.top,64)
+            inviteButton.buttonStyle(InkAction())
+          }.frame(maxWidth:.infinity).padding(.top,52)
         }
         if !composing && query.isEmpty { historyList(roster) }
       }.padding(.trailing,12)
     }
-    if composing {
+    if composing && roster.members.count > 1 {
       HStack {
         Text(roster.members.filter { chosen.contains($0.id) }.map(roster.display).formatted(.list(type:.and))).lineLimit(1)
         Spacer()
@@ -224,7 +261,11 @@ struct PilotView: View {
       }.buttonStyle(.plain)
       if let roster = pilot.roster {
         if let history {
-          Button("Back to shared transcripts",systemImage:"chevron.left"){self.history = nil}.buttonStyle(.plain)
+          HStack {
+            Button("Back to shared transcripts",systemImage:"chevron.left"){self.history = nil}.buttonStyle(.plain)
+            Spacer()
+            SharedLinkButton(pilot:pilot,roster:roster,room:history,live:false)
+          }
           ScrollView { PilotText(pilot:pilot,roster:roster,room:history) }
         } else {
           directory(roster)
@@ -232,26 +273,42 @@ struct PilotView: View {
       } else {
         loginForm
       }
-      if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout).foregroundStyle(.secondary) }
+      if !pilot.issue.isEmpty {
+        Text(pilot.issue).font(.callout).foregroundStyle(.secondary)
+      } else if let pending = pilot.roster?.members.first(where:{ pilot.pendingSenders.contains($0.id) }) {
+        Button { verify = pending } label: {
+          Label("Verify " + pending.name + " to receive pending speech",systemImage:"shield")
+        }.buttonStyle(.plain).foregroundStyle(StageInk.accent)
+      }
     }.padding(26).frame(maxWidth:900,maxHeight:.infinity)
       .frame(maxWidth:.infinity).background(ReadingPaper(reading:true).ignoresSafeArea())
   }
 
+  private var inviteButton:some View {
+    Button { pilot.invite() } label: {
+      Label(pilot.inviting ? "Creating invite…" : pilot.inviteCopied ? "Copied · 24 hours" : "Copy invite",
+            systemImage:pilot.inviteCopied ? "checkmark" : "link")
+    }.disabled(pilot.inviting || pilot.inviteCopied)
+      .help("Copy a single-use invite. It expires in 24 hours and replaces your previous invite.")
+  }
+
   @ViewBuilder private var accountControls:some View {
-        if pilot.roster?.owner == true && (pilot.roster?.members.count != 1 || composing) {
-          Button { pilot.invite() } label: { Label("Copy invite",systemImage:"link") }
-            .help("Copy a single-use workspace link, valid for 15 minutes")
-        }
-        if pilot.roster?.joined == nil {
-          Button(pilot.roster == nil ? "Use locally" : "Disconnect") { pilot.stop();close() }
-            .disabled(pilot.entering != nil || pilot.mic.active || pilot.mic.finishing)
-        }
+    if let roster = pilot.roster, roster.members.count > 1 || history != nil {
+      inviteButton
+    }
+    if pilot.roster?.joined == nil {
+      Button(pilot.connecting ? "Cancel sign-in" : pilot.roster == nil ? "Use locally" : "Disconnect") {
+        let cancel = pilot.connecting
+        pilot.stop()
+        if !cancel { close() }
+      }.disabled(pilot.entering != nil || pilot.mic.active || pilot.mic.finishing)
+    }
   }
 
   @ViewBuilder private var loginForm:some View {
         Spacer()
         VStack(spacing:20) {
-          Image(systemName:"person.2.wave.2").font(.system(size:36)).foregroundStyle(.secondary)
+          StenoWordmark(initial:true).accessibilityHidden(true)
           Text(name).font(.system(size:36,weight:.medium,design:.serif)).lineLimit(1)
             .onAppear {
               if let link = pilot.reviewInvite, link.api == config.api, ownerCode == nil {
@@ -268,7 +325,7 @@ struct PilotView: View {
             SecureField("Paste your invite link",text:$invite)
               .textFieldStyle(.plain).padding(12).frame(width:300)
               .background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
-            Text("Ask the owner for a link. It expires in 15 minutes.").foregroundStyle(.secondary)
+            Text("Any member can invite you. Links expire in 24 hours.").foregroundStyle(.secondary)
           }
           if joining && !invite.isEmpty && inviteCode == nil {
             Text("Check the link and workspace name.").foregroundStyle(.secondary)
@@ -340,7 +397,7 @@ private struct PilotLive: View {
     let unverified = readers.first { pilot.vault?.verified($0) != true }
     let ok = readers.count == room.readers.count - 1 && unverified == nil
     let speech = pilot.speech(in:room.id,roster:roster)
-    let problem = !mic.problem.isEmpty ? mic.problem : !ok ? "Mic off · Verify readers to share" :
+    let problem = pilot.leaving ? "Finishing…" : !mic.problem.isEmpty ? mic.problem : !ok ? "Verify to receive and share speech" :
       !pilot.issue.isEmpty ? pilot.issue : !pilot.awaiting.isEmpty ? "Sending…" :
       mic.active ? "Sharing my speech" : "Viewing · Mic off"
     LiveStage(title:readers.map(roster.display).formatted(.list(type:.and)),status:problem,people:names,rows:speech,palette:palette,
@@ -353,7 +410,16 @@ private struct PilotLive: View {
         .popover(isPresented:$readersOpen) {
           VStack(alignment:.leading,spacing:10) {
             Text("Can read this transcript").font(.headline)
-            ForEach(readers) { member in Text(roster.display(member)) }
+            ForEach(readers) { member in
+              HStack {
+                Text(roster.display(member))
+                Spacer()
+                Button(pilot.vault?.verified(member) == true ? "Show code" : "Verify") {
+                  readersOpen = false
+                  DispatchQueue.main.async { verify(member) }
+                }
+              }
+            }
           }.padding()
         }
       StageButton(label:"Copy transcript",icon:"doc.on.doc",iconOnly:true) { TranscriptCopy.copy(speech) }.disabled(speech.isEmpty)
@@ -363,11 +429,11 @@ private struct PilotLive: View {
       } else {
         StageButton(label:mic.active ? "Mute" : "Record",icon:mic.active ? "mic.slash.fill" : "mic.fill",primary:!mic.active,selected:mic.active) {
           if mic.active { mic.stop() } else { ready = true }
-        }.disabled((!ok && !mic.active) || mic.finishing)
+        }.disabled((!ok && !mic.active) || mic.finishing || pilot.leaving)
       }
       StageButton(label:"Leave",icon:"rectangle.portrait.and.arrow.right",destructive:true) {
-        mic.stop { pilot.send(["action":"leave","room":room.id]) }
-      }.disabled(mic.finishing)
+        pilot.leave(room)
+      }.disabled(mic.finishing || pilot.leaving)
     } reading: {
       let blocks = Moment.group(speech)
       ScrollViewReader { reader in
@@ -390,6 +456,10 @@ private struct PilotLive: View {
         else if let unverified { verify(unverified) }
       }
     }
+    .alert("Delivery is still pending",isPresented:$pilot.leaveWarning) {
+      Button("Stay",role:.cancel) {}
+      Button("Leave anyway",role:.destructive) { pilot.finishLeave(room) }
+    } message: { Text("Your last words are saved on this Mac. Other readers may not receive them if you leave now.") }
     .confirmationDialog("Share your speech with " + readers.map(roster.display).formatted(.list(type:.and)) + "?",isPresented:$ready,titleVisibility:.visible) {
       Button("Turn on microphone") { pilot.contribute(room) }
       Button("Keep viewing",role:.cancel) {}

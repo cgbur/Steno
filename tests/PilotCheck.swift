@@ -157,14 +157,17 @@ import CryptoKit
       let onset = UInt64(1000 + index*10000)
       sender.mic.update(.speech,onset)
       sender.mic.commit("Private phrase \(index)",onset)
+      if index == 13 {
+        sender.leave(sender.roster!.joined!)
+        precondition(!sender.mic.active && sender.leaving && sender.awaiting.count == 1)
+        precondition(outbox.count == 1,"Leave must wait for the last delivery receipt")
+      }
       try flush()
       precondition(sender.awaiting.isEmpty)
       if index == 0 { precondition(reader.vault!.store.lines.count == 1 && outstanding == 0) }
     }
     precondition(outstanding == 13)
-    sender.mic.stop()
-    sender.send(["action":"leave","room":room])
-    try flush()
+    precondition(sender.roster?.joined == nil && !sender.leaving)
     try roundTrip(["op":"disconnect","socket":"a"])
     sender.stop()
     reader.useFixture(try readerStore())
@@ -228,6 +231,7 @@ private struct RehearsalSide: View {
   @ObservedObject var pilot:Pilot
   @ObservedObject var mic:Microphone
   let name:String
+  @StateObject private var access = AgentAccess()
   @ViewState private var index = 0
   @ViewState private var selection:ReaderGroup?
   @ViewState private var browsing = false
@@ -253,6 +257,7 @@ private struct RehearsalSide: View {
       Divider()
       PilotView(config:PilotConfig.current!,pilot:pilot,zoom:0,compose:$compose,name:"Local rehearsal",
                 selection:$selection,browsing:$browsing) {}
+        .environmentObject(access)
     }.frame(maxWidth:.infinity,maxHeight:.infinity)
   }
 }

@@ -4,6 +4,10 @@ import SwiftUI
 // checks the lifetime and authorization for each request.
 @MainActor final class AgentAccess: ObservableObject {
   @Published private(set) var transcript: UInt64?
+  @Published private(set) var sharedRoom: String?
+  func updateConnection(_ roster:PilotRoster?) {
+    if let sharedRoom, roster == nil || (live && roster?.joined?.id != sharedRoom) { revoke() }
+  }
   @Published private(set) var expires = Date.distantPast
   @Published private(set) var live = false
   @Published private(set) var justCopied = false
@@ -28,11 +32,13 @@ import SwiftUI
       reply = try HistoryDB.call("grant", id: record.id, text: "speech")
     case .personal(let id):
       reply = try HistoryDB.call("grant", id: id, text: "snapshot")
+    case .shared(let snapshot): reply = try snapshot.grant()
     case .offline:
       guard let data = OfflineModel.read("grant") else { throw HistoryError.unavailable }
       reply = try JSONDecoder().decode(HistoryReply.self, from: data)
     }
     try publish(reply, id: source.id, live: source.live)
+    if case .shared(let snapshot) = source { sharedRoom = snapshot.room } else { sharedRoom = nil }
   }
 
   #if STENO_UI_CHECK
@@ -74,6 +80,7 @@ import SwiftUI
     if change == clipboard.changeCount { clipboard.clearContents() }
     change = nil
     transcript = nil
+    sharedRoom = nil
     live = false
     justCopied = false
   }
@@ -91,7 +98,8 @@ struct AccessIndicator: View {
       }.buttonStyle(.plain).popover(isPresented: $open) {
         VStack(alignment: .leading, spacing: 12) {
           Text(access.live ? "Speech up to approval" : "All speech in one transcript").font(.headline)
-          if access.live { Text("Stopping ends access early.") }
+          if access.sharedRoom != nil { Text(access.live ? "Leaving or disconnecting ends access." : "Disconnecting ends access.") }
+          else if access.live { Text("Stopping ends access early.") }
           HStack { Text("Read access ends at"); Text(access.expires, style: .time) }
           Button("Revoke access", role: .destructive) { open = false; access.revoke() }
         }.padding(18)
@@ -101,11 +109,13 @@ struct AccessIndicator: View {
 }
 
 enum ThreadSource {
+  case shared(SharedSnapshot)
   case finished(Record)
   case personal(UInt64)
   case offline
 
   var live: Bool {
+    if case .shared(let snapshot) = self { return snapshot.live }
     if case .finished = self { return false }
     if case .offline = self { return false }
     return true
@@ -115,8 +125,84 @@ enum ThreadSource {
     switch self {
     case .finished(let record): record.id
     case .personal(let id): id
+    case .shared: UInt64.max - 1
     case .offline: UInt64.max
     }
+  }
+}
+
+
+// Only finalized lines already decrypted by this device enter the snapshot.
+// Authorization is checked again on confirmation, even if the user navigated
+// or disconnected while the consent sheet was open.
+@MainActor
+struct SharedSnapshot {
+  let pilot: Pilot
+  let room: String
+  let live: Bool
+  let account: String
+  let api: String
+
+  init(_ pilot:Pilot, room:String, live:Bool) throws {
+    guard let roster = pilot.roster, let vault = pilot.vault,
+          vault.store.me == roster.me else { throw HistoryError.unavailable }
+    self.pilot = pilot
+    self.room = room
+    self.live = live
+    account = roster.me
+    api = vault.api
+  }
+
+  func payload() throws -> Data {
+    guard let roster = pilot.roster, let vault = pilot.vault,
+          vault.api == api, vault.store.me == account, roster.me == account else {
+      throw HistoryError.unavailable
+    }
+    if live {
+      guard roster.joined?.id == room else { throw HistoryError.unavailable }
+    } else if roster.rooms.contains(where:{ $0.id == room }) { throw HistoryError.unavailable }
+    let lines = vault.store.lines.values.filter { $0.room == room && $0.readers.contains(account) }
+      .sorted { ($0.date,$0.id) < ($1.date,$1.id) }
+    guard let origin = lines.first?.date else { throw HistoryError.unavailable }
+    let rows: [[String:Any]] = try lines.map { line in
+      let wall = line.date.timeIntervalSince1970 * 1000
+      let offset = line.date.timeIntervalSince(origin) * 1000
+      guard wall.isFinite, wall >= 0, wall < Double(Int64.max), offset.isFinite, offset >= 0,
+            offset < Double(Int64.max), line.readers.contains(line.sender) else { throw HistoryError.invalid }
+      return ["text":line.text, "speaker":roster.displayName(line.sender) ?? "Former member",
+              "unixMS":UInt64(wall), "ms":UInt64(offset)]
+    }
+    return try JSONSerialization.data(withJSONObject:["live":live,"rows":rows])
+  }
+
+  func grant() throws -> HistoryReply {
+    let body = String(decoding:try payload(),as:UTF8.self)
+    guard let ptr = st_grant_shared(body) else { throw HistoryError.unavailable }
+    defer { st_free(ptr) }
+    return try JSONDecoder().decode(HistoryReply.self,from:Data(bytes:ptr,count:strlen(ptr)))
+  }
+}
+
+struct SharedLinkButton: View {
+  @ObservedObject var pilot: Pilot
+  let roster: PilotRoster
+  let room: String
+  let live: Bool
+  @EnvironmentObject private var access: AgentAccess
+  @ViewState private var request: SharedSnapshot?
+  var body: some View {
+    Button {
+      request = try? SharedSnapshot(pilot,room:room,live:live)
+    } label: {
+      Image(systemName:"link").frame(width:26,height:26).contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityLabel("Copy thread link")
+      .help("Share this transcript with your agent")
+      .disabled(pilot.vault?.store.lines.values.contains(where:{ $0.room == room && $0.readers.contains(roster.me) }) != true)
+      .sheet(isPresented:Binding(get:{request != nil},set:{if !$0 {request = nil}})) {
+        if let request {
+          ThreadLinkConsent(source:.shared(request),access:access) { self.request = nil }
+        }
+      }
   }
 }
 
@@ -140,6 +226,7 @@ struct ThreadLinkConsent: View {
   private var scope: String {
     switch source {
     case .personal: "Finalized speech so far"
+    case .shared: "Saved speech from all speakers on this Mac"
     case .offline: "Nora’s received sample transcript"
     case .finished: "All speech in this thread"
     }
@@ -148,6 +235,7 @@ struct ThreadLinkConsent: View {
   private var duration: String {
     switch source {
     case .personal: "15 minutes or until you stop"
+    case .shared(let snapshot): snapshot.live ? "15 minutes or until you leave or disconnect" : "15 minutes or until you disconnect"
     case .offline: "15 minutes or until you close the demo"
     case .finished: "15 minutes while Steno is open"
     }

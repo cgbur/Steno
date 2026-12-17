@@ -19,6 +19,19 @@ fn db(q: Value) -> Option<Value> {
         Some(value)
     }
 }
+fn shared(q: Value) -> Option<Value> {
+    let input = CString::new(q.to_string()).unwrap();
+    unsafe {
+        let out = steno_mac::st_grant_shared(input.as_ptr());
+        if out.is_null() {
+            return None;
+        }
+        let value = serde_json::from_slice(CStr::from_ptr(out).to_bytes()).unwrap();
+        st_free(out);
+        Some(value)
+    }
+}
+
 #[test]
 fn read_only_handoff() {
     let temp = tempfile::tempdir().unwrap();
@@ -288,6 +301,84 @@ fn read_only_handoff() {
     demo("end");
     assert_eq!(
         run("steno_read", json!({"reference":link}))["result"]["isError"],
+        true
+    );
+    // Shared snapshots use the same single-approval boundary, even when
+    // private history is open and an earlier personal grant is still valid.
+    let personal =
+        db(json!({"op":"grant","id":other,"text":"speech"})).unwrap()["reference"].clone();
+    let rows = (0..27)
+        .rev()
+        .map(|i| {
+            let speaker = if i % 2 == 0 { "First" } else { "Second" };
+            json!({
+                "speaker": speaker,
+                "text": format!("Shared {i}"),
+                "ms": i * 100,
+                "unixMS": 1000 + i * 100
+            })
+        })
+        .collect::<Vec<_>>();
+    let g = shared(json!({"live":true,"rows":rows})).unwrap();
+    let link = g["reference"].clone();
+    assert_eq!(g["lifetime"], 900);
+    assert_eq!(
+        run("steno_read", json!({"reference":personal}))["result"]["isError"],
+        true
+    );
+    for bad in [
+        json!({"live":true,"rows":[]}),
+        json!({"live":true,"rows":[{"text":"redacted","speaker":"First","ms":0,"unixMS":10,"redacted":true}]}),
+        json!({"live":true,"rows":[{"text":"negative","speaker":"First","ms":-2,"unixMS":10}]}),
+        json!({"live":true,"rows":[{"text":"unknown","ms":0,"unixMS":10}]}),
+    ] {
+        assert!(shared(bad).is_none());
+    }
+    let info = parse(run("steno_thread", json!({"reference":link})));
+    assert_eq!(info["scope"], "snapshot");
+    assert_eq!(info["state"], "live");
+    assert_eq!(info["phraseCount"], 27);
+    assert_eq!(info["kind"], "shared");
+    assert!(info.get("phrases").is_none());
+    let page = parse(run("steno_read", json!({"reference":link})));
+    assert_eq!(page["phrases"][0]["source"], "First");
+    assert_eq!(page["phrases"][0]["unixMs"], 1000);
+    assert_eq!(page["nextOffset"], 25);
+    let last = parse(run("steno_read", json!({"reference":link,"offset":25})));
+    assert_eq!(last["phrases"].as_array().unwrap().len(), 2);
+    assert_eq!(last["phrases"][0]["source"], "Second");
+    assert_eq!(last["phrases"][0]["text"], "Shared 25");
+    assert_eq!(
+        parse(run(
+            "steno_search",
+            json!({"reference":link,"query":"excluded transcript"})
+        ))["phrases"],
+        json!([])
+    );
+    let range = parse(run(
+        "steno_search",
+        json!({"reference":link,"query":"SHARED","fromMs":100,"untilMs":200}),
+    ));
+    assert_eq!(range["phrases"].as_array().unwrap().len(), 1);
+    assert_eq!(range["phrases"][0]["text"], "Shared 1");
+    let finished = shared(
+        json!({"live":false,"rows":[{"speaker":"Third","text":"Only this","ms":0,"unixMS":1000}]}),
+    )
+    .unwrap()["reference"]
+        .clone();
+    assert_eq!(
+        run("steno_read", json!({"reference":link}))["result"]["isError"],
+        true
+    );
+    let only = parse(run("steno_read", json!({"reference":finished})));
+    assert_eq!(only["state"], "finished");
+    assert_eq!(only["kind"], "shared");
+    assert_eq!(only["scope"], "speech");
+    assert_eq!(only["phrases"].as_array().unwrap().len(), 1);
+    assert_eq!(only["phrases"][0]["text"], "Only this");
+    steno_mac::st_revoke_agent();
+    assert_eq!(
+        run("steno_read", json!({"reference":finished}))["result"]["isError"],
         true
     );
     drop(input);
