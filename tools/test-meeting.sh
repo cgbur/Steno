@@ -4,6 +4,8 @@
 # Fetch only the start of EN2002b. No recordings or derived transcripts ship with Steno.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# The developer-only AMI harness needs the full offline decoder.
+./model.sh
 mkdir -p target/ami
 base=https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/EN2002b/audio
 while read -r channel checksum; do

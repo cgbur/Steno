@@ -180,7 +180,7 @@ struct Sidebar: View {
             .fontWeight(selected ? .semibold : .medium).lineLimit(1)
           if target == .solo && (hasTranscript || mic.active || mic.finishing || !mic.problem.isEmpty || storageFailed) {
             let error = !mic.problem.isEmpty || storageFailed
-            let status = error ? "Check capture" : mic.finishing ? "Finishing" : mic.active ? (hasTranscript ? "Mic on" : "Starting") : "Muted"
+            let status = error ? "Check capture" : mic.finishing ? "Finishing" : mic.active ? (hasTranscript ? "Mic on" : "Starting") : "Paused"
             Label(status, systemImage: error ? "exclamationmark.triangle" : mic.active ? "mic.fill" : "mic.slash")
               .font(.caption.weight(.medium)).foregroundStyle(error ? Color.orange : mic.active ? Color.red : Color.secondary)
               .help(error ? "Open My transcripts for details" : mic.status)

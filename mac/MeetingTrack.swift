@@ -10,6 +10,7 @@ import SwiftUI
   private var startup: Task<Void, Never>?
   private var shutdown: Task<Void, Never>?
 
+  var pausedSource: MeetingSource?
   var active: Bool { engine != nil }
   var description: String? {
     if !issue.isEmpty { return issue }

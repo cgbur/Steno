@@ -37,6 +37,7 @@ struct PilotView: View {
   @Binding var compose: Bool
   let name: String
   var backRequest = 0
+  var canRecord = true
   var create: ((Set<String>) -> Void)? = nil
   @Binding var selection: ReaderGroup?
   @Binding var browsing: Bool
@@ -139,7 +140,7 @@ struct PilotView: View {
         .font(.system(size:25,weight:.medium,design:.serif)).lineLimit(1)
         .help(names.joined(separator:", "))
       Spacer()
-      if !composing && !ids.isEmpty && rooms.isEmpty && !locked,
+      if canRecord && !composing && !ids.isEmpty && rooms.isEmpty && !locked,
          ids.allSatisfy({roster.member($0).map { pilot.vault?.verified($0) == true } == true}) {
         Button { begin(Set(ids)) } label: { Label("New Steno",systemImage:"plus") }.buttonStyle(InkAction())
       }
@@ -234,7 +235,7 @@ struct PilotView: View {
       HStack {
         Text(roster.members.filter { chosen.contains($0.id) }.map(roster.display).formatted(.list(type:.and))).lineLimit(1)
         Spacer()
-        Button(create == nil ? "Record" : "New Steno") { begin(chosen) }.buttonStyle(InkAction()).disabled(chosen.isEmpty || locked)
+        Button(create == nil ? "Record" : "New Steno") { begin(chosen) }.buttonStyle(InkAction()).disabled(!canRecord || chosen.isEmpty || locked)
 
       }
     }

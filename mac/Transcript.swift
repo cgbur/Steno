@@ -215,7 +215,11 @@ struct TranscriptDocument {
   let echoes: Set<UInt64>
 
   init(rows: [Passage], highlight: UInt64?, size: CGFloat, solo: Bool, liveNames: [String] = [], dark:Bool = false) {
-    echoes = solo ? [] : PossibleEcho.flags(rows.flatMap(\.messages))
+    // Local transcripts hide bylines, but two inputs can still echo each other.
+    let dualInput = solo && rows.contains { row in
+      row.messages.contains { $0.sourceID == "local-meeting:Meeting audio" }
+    }
+    echoes = solo && !dualInput ? [] : PossibleEcho.flags(rows.flatMap(\.messages))
     let style = NSMutableParagraphStyle()
     style.lineSpacing = size * 0.26
     let labelFont = NSFont.systemFont(ofSize:14,weight:.semibold)
@@ -262,7 +266,7 @@ struct TranscriptDocument {
       var replies = false
       for message in row.messages {
         if message.entry.pending { pending = true; continue }
-        let change = message.author != speaker
+        let change = !solo && message.author != speaker
         if change {
           if written { append(margin && !replies ? "\u{2028}" : "\u{2003}", .labelColor, font) }
           byline(message)
@@ -414,9 +418,15 @@ struct TranscriptPage: View {
     let echo = row.messages.contains { echoes.contains($0.id) }
     let editable = row.messages.contains(where: \.canRedact)
     let accented = emphasizeEdits && editable
+    let sources = row.messages.reduce(into: [String]()) { names, phrase in
+      if solo, phrase.sourceID?.hasPrefix("local-meeting:") == true, !names.contains(phrase.display) {
+        names.append(phrase.display)
+      }
+    }
+    let sourceHint = sources.isEmpty ? "" : sources.joined(separator:", ") + " · "
     return Menu {
       ForEach(row.messages.filter { !$0.entry.pending }) { phrase in
-        Section((solo ? "" : phrase.display + " · ") + phrase.date.formatted(date: .abbreviated, time: .standard)) {
+        Section((solo && phrase.sourceID?.hasPrefix("local-meeting:") != true ? "" : phrase.display + " · ") + phrase.date.formatted(date: .abbreviated, time: .standard)) {
           if echoes.contains(phrase.id) { Text("Possible echo from another microphone") }
           Text(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
           if allowEdits && phrase.canRedact {
@@ -432,8 +442,9 @@ struct TranscriptPage: View {
       }
         .foregroundStyle(accented ? StageInk.accent : Color.secondary)
     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+      .tint(solo && !accented ? .secondary : StageInk.accent)
       .disabled(row.messages.allSatisfy { $0.entry.pending } || (emphasizeEdits && !editable))
-      .help(echo ? "Possible echo from another microphone. Both versions are kept." : emphasizeEdits ? (editable ? "Edit or redact this phrase" : "Only the speaker can make changes") : "Phrase times, edits and redaction")
+      .help(echo ? "Possible echo from another microphone. Both versions are kept." : emphasizeEdits ? (editable ? "Edit or redact this phrase" : "Only the speaker can make changes") : sourceHint + "Phrase times, edits and redaction")
   }
 
   var body: some View {

@@ -23,7 +23,7 @@ cp mac/Info.plist "$bundle/Contents/"
 mkdir -p "$bundle/Contents/Resources"
 bash tools/app-icon.sh "$bundle/Contents/Resources"
 model=cohere-transcribe-2.0-nano-Q8_0.gguf
-if [ ! -f "models/$model" ] || [ ! -f models/silero-vad-v6.2-F32.gguf ]; then ./model.sh; fi
+./model.sh
 cp models/silero-vad-v6.2-F32.gguf "models/$model" "$bundle/Contents/Resources/"
 /usr/bin/swiftc -D STENO_EXAMPLES \
   -I target/transcribe.cpp/include target/asr/src/libtranscribe.a \

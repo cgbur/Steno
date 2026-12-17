@@ -9,13 +9,19 @@ struct AudioFailure: LocalizedError {
 // Confined to one serial queue. A session owns the model and is reused across phrases.
 final class DecoderSession {
   private var session: OpaquePointer?
-  init() throws {
-    guard let path = Bundle.main.path(forResource: "cohere-transcribe-2.0-nano-Q8_0", ofType: "gguf")
-    else { throw AudioFailure("Missing speech model. Rebuild Steno with ./build.sh.") }
+  convenience init() throws {
+    try self.init(model: ModelStore.decoderURL())
+  }
+
+  static func checkDownloadedModel(_ url: URL) throws {
+    _ = try DecoderSession(model: url)
+  }
+
+  private init(model: URL) throws {
     var params = transcribe_model_load_params()
     transcribe_model_load_params_init(&params)
     params.backend = TRANSCRIBE_BACKEND_CPU
-    try check(transcribe_open(path, &params, nil, &session))
+    try check(transcribe_open(model.path, &params, nil, &session))
   }
 
   deinit { transcribe_session_free(session) }
@@ -43,14 +49,21 @@ final class VoiceDetector {
   private var model: OpaquePointer?
   private var vad: OpaquePointer?
 
-  init() throws {
+  convenience init() throws {
+    try self.init(model: ModelStore.detectorURL())
+  }
+
+  static func checkDownloadedModel(_ url: URL) throws {
+    _ = try VoiceDetector(model: url)
+  }
+
+  private init(model url: URL) throws {
     var params = transcribe_model_load_params()
     transcribe_model_load_params_init(&params)
     params.backend = TRANSCRIBE_BACKEND_CPU
-    guard let path = Bundle.main.path(forResource: "silero-vad-v6.2-F32", ofType: "gguf"),
-      transcribe_model_load_file(path, &params, &model) == TRANSCRIBE_OK,
-      transcribe_vad_session_init(model, nil, &vad) == TRANSCRIBE_OK
-    else { throw AudioFailure("Couldn’t load the voice detector. Rebuild Steno.") }
+    guard transcribe_model_load_file(url.path, &params, &model) == TRANSCRIBE_OK,
+          transcribe_vad_session_init(model, nil, &vad) == TRANSCRIBE_OK
+    else { throw AudioFailure("Couldn’t load the voice detector.") }
   }
 
   deinit {

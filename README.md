@@ -17,14 +17,14 @@ open target/Steno.app
 
 The first build needs internet access to fetch locked Rust crates, a pinned [Handy transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) checkout and roughly 505 MiB of checksum-verified GGUF weights. The build copies Cohere Transcribe 2.0 Nano Q8_0 and Silero VAD 6.2 F32 into the ad hoc signed bundle. Git ignores the local models/ and target/ directories.
 
-**After the pilot.** Download Cohere Transcribe 2.0 Nano Q8_0 on first use from [Handy’s Hugging Face repository](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf) using the pinned revision and SHA-256 in [model.sh](model.sh). Show progress, support retry and cache the verified model across app updates for offline use. Keep the model bundled for the pilot.
+**Slim DMGs** contain no model weights. On first launch Steno fetches both pinned files from Handy’s [Nano](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf) and [Silero](https://huggingface.co/handy-computer/silero-vad-v6.2-gguf) repositories. It checks length and SHA-256, opens the engines and caches the files in Application Support for offline use. A failed download can be retried without starting capture. Only verified replacements retire older managed files. `./tests/test-model-cache.sh --download` exercises a disposable install.
 
 Open the fictional library with `open target/Steno.app --args --demo`. All preview modes use one app. Quit before switching launch modes. Older test bundles used separate keys and histories. Rebuilding leaves those libraries untouched.
 
 ## Try it
 
-1. Get permission, then press **⌘N** in Steno or click **New Steno**. The selected mic starts privately without a setup dialog. Change it in **Settings** (⌘,). Type an optional title at the top.
-2. For a remote meeting, choose **Add app audio** and select the app playing the call. That includes other windows and tabs of that app. Use headphones to reduce echo. **Mute** only stops your mic in Steno. Use the speaker control to stop app audio separately. **Stop** finishes both inputs. Stop before quitting.
+1. Get permission, press **⌘N**, optionally type a title and press **Return**. Escape cancels. A blank title is fine. Change your microphone in **Settings** (⌘,).
+2. For a remote meeting, choose **Microphone only** to switch to mic plus a playing app or choose **Add app audio** while live. This includes other tabs of the chosen app. Headphones reduce echo. **Pause** and **Resume** control both inputs. **Stop** finishes the transcript. Stop before quitting.
 3. Choose **Transcript** to read or copy multiple lines. Click a timestamp to edit or redact a local phrase. **Library** keeps capture running. The ellipsis menu on a finished transcript lets you rename, copy or delete it. Older notes remain readable.
 4. **⌘K** finds transcripts by title, opening words or names. **⌘F** searches passages. In **Shared examples**, choose **Filters → From** to narrow results to one speaker. Tab switches between them. **⇧⌘P** opens commands. Use **⌘+**, **⌘−** and **⌘0** for reading size.
 5. [Connect your agent](docs/agent.md) once. Choose **Copy thread link** while transcribing, or click the chain beside a finished transcript. Review the selection and paste the link with any question. Live links exclude later phrases and expire when the transcript ends. All links expire within 15 minutes. Revoke with **Agent access**. Your agent may send text to the cloud.
@@ -92,7 +92,7 @@ The audio script uses installed macOS Samantha and Eddy (English US) voices and 
 
 ## Privacy and limits
 
-Microphone audio is processed in memory. There is no cloud fallback or system-audio capture. Steno stores personal text, timestamps and the search index in `~/Library/Application Support/<bundle identifier>/notes.sqlite3`. Rust checks [SQLCipher](https://www.zetetic.net/sqlcipher/sqlcipher-api/) before using the database. A random 32-byte secret is kept in a [non-syncing Keychain item](https://developer.apple.com/documentation/security/ksecattrsynchronizable). An unavailable key or unreadable database blocks access. Keep the original file and key together. There is no recovery service or automatic expiry.
+Microphone and optional selected-app audio are processed in memory. There is no cloud transcription fallback. Steno stores personal text, timestamps and the search index in `~/Library/Application Support/<bundle identifier>/notes.sqlite3`. Rust checks [SQLCipher](https://www.zetetic.net/sqlcipher/sqlcipher-api/) before using the database. A random 32-byte secret is kept in a [non-syncing Keychain item](https://developer.apple.com/documentation/security/ksecattrsynchronizable). An unavailable key or unreadable database blocks access. Keep the original file and key together. There is no recovery service or automatic expiry.
 
 Redaction removes local text from the live database, previews and search. It cannot recall copies or guarantee forensic erasure. Unlocked processes, backups, OS snapshots, swap and crash reports remain relevant. A copy placed on the clipboard is plaintext. Opening a link may launch a browser.
 

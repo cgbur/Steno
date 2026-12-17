@@ -266,6 +266,16 @@ extension SessionView {
       precondition(doc.text.attribute(.backgroundColor,at:0,effectiveRange:nil) == nil)
       DemoAudience.check()
       await SessionCheck.render("empty")
+      speechSetup.phase = .fetching(0.42)
+      await SessionCheck.render("model-loading",short:true)
+      precondition(primaryAction == nil && !actions.contains(.startMic))
+      precondition(handleCaptureKey(SessionCheck.shortcut("n")))
+      precondition(book.active == nil && !mic.active)
+      speechSetup.phase = .failed("Check your internet connection and try again.")
+      await SessionCheck.render("model-offline",dark:true,short:true)
+      speechSetup.phase = .ready
+      precondition(!mic.active && book.active == nil)
+      print("Model setup: pending and offline states, no mic auto-start on readiness")
       await checkPairPreview()
       await checkOfflineDelivery()
       precondition(StartAgain.ranked([["Leo"], ["Maya", "Leo"], ["Leo", "Maya"], []]) == [["Leo","Maya"], ["Leo"]])
@@ -332,6 +342,16 @@ extension SessionView {
       idle["rooms"] = []
       try! pilot.receiveFixture(JSONSerialization.data(withJSONObject:idle))
       newSteno(["1"])
+      precondition(panel == .newSteno && !mic.active)
+      draft.text = "Station reading @le"
+      await SessionCheck.render("new-mentions",short:true)
+      precondition(draftKey(48) && draft.tags == ["1","2"] && draft.title == "Station reading" && !mic.active)
+      await SessionCheck.render("new-tagged",dark:true)
+      goBack()
+      precondition(panel == nil && !mic.active)
+      newSteno()
+      precondition(draft.tags.isEmpty)
+      startDraft()
       precondition(book.active != nil && panel == nil && pilot.entering == nil && !pilot.mic.active)
       liveTitle = "Station reading @le"
       mic.commit("Let’s use the room that looks out over the platform.",st_ms())
@@ -350,6 +370,9 @@ extension SessionView {
       panel = .commands
       await SessionCheck.render("commands")
       perform(.startMic)
+      precondition(panel == .newSteno && !mic.active)
+      await SessionCheck.render("new-private",compact:true)
+      startDraft()
       precondition(!handleCaptureKey(SessionCheck.shortcut("n")))
       precondition(panel == nil && mic.active && !actions.contains(.pair))
       let id = book.active!
@@ -607,8 +630,10 @@ extension SessionView {
       let sanitized = TranscriptCopy.text(try! HistoryDB.transcript(id))
       precondition(!sanitized.contains("Trail marker") && !sanitized.contains("Edited waypoint"))
       precondition(handleCaptureKey(SessionCheck.shortcut("n")))
-      precondition(panel == nil && mic.active)
-      liveTitle = "Field review"
+      precondition(panel == .newSteno && !mic.active)
+      draft.text = "Field review"
+      startDraft()
+      precondition(panel == nil && mic.active && book.items.first?.text == "Field review")
       let long = book.active!
       for (n, row) in Moment.fixtures().enumerated() {
         book.append("Line " + String(n + 1) + ". " + row.entry.text, ms: st_ms() + row.entry.ms)

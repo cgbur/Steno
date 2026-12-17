@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Panel { case directory, settings, commands, switcher, search, invite, agent, people, threadLink, offline, pair }
+enum Panel { case newSteno, directory, settings, commands, switcher, search, invite, agent, people, threadLink, offline, pair }
 
 enum Destination: String, CaseIterable {
   case solo = "My transcripts", night = "Night train", maya = "Maya", leo = "Leo"
@@ -27,8 +27,8 @@ enum Action: Hashable {
     case .showLive: "View Live Transcript"
     case .hideLive: "Hide Live Transcript"
     case .startMic: "New Steno"
-    case .pauseMic: "Mute Steno"
-    case .resumeMic: "Unmute Steno"
+    case .pauseMic: "Pause Steno"
+    case .resumeMic: "Resume Steno"
     case .stopMic: "Stop Transcript"
     case .theme(let value): "Appearance · \(value.rawValue)"
     }

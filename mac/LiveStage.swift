@@ -68,6 +68,7 @@ private struct ConversationStrip: View, Animatable {
   let tint:(String)->Color
   @Binding var preview: UInt64?
   let read:(Message)->Void
+  let local: Bool
   var progress: CGFloat
   var animatableData: CGFloat {
     get { progress }
@@ -87,7 +88,10 @@ private struct ConversationStrip: View, Animatable {
           let item = rows[n]
           let weight = map.fraction(n)
           let emphasis = preview.map { $0 == item.id ? CGFloat(1) : 0 } ?? (weight-map.fraction(n+1))
-          let h = 2.5 + 1.5 * emphasis
+          // Each mark represents a phrase. Its height hints at the length
+          // of the text, independent of the input and the microphone level.
+          let scale = local ? CGFloat(min(160,item.entry.text.utf16.count)) / 160 : 0
+          let h = 2.5 + scale * 5 + 1.5 * emphasis
           let x = map.left + map.step * CGFloat(n)
           let width = max(1,map.step-gap) * weight
           let rect = CGRect(x:x,y:12-h/2,width:width,height:h)
@@ -305,7 +309,9 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
 
   private func page(_ size:CGSize) -> some View {
     let compact = size.height < 370
-    let fontSize = max(21, min(compact ? 30 : 49, size.width * 0.059) + zoom * 2)
+    let local = headline != nil
+    let sizeLimit: CGFloat = compact ? 30 : local ? 44 : 49
+    let fontSize = max(21, min(sizeLimit, size.width * (local ? 0.055 : 0.059)) + zoom * 2)
     let current = (preview ?? visibleID).flatMap { id in rows.lastIndex { $0.id == id } } ?? rows.indices.last
     let baseline = size.height * (compact ? 0.38 : 0.41)
     let motion = !reduced && contrast != .increased && preview == nil
@@ -317,7 +323,7 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
           let prior = rows[i-1]
           let priorText = ReadingExcerpt.ending(prior.entry.text,width:size.width,size:fontSize*0.72,lines:compact ? 1 : 2)
           VStack(alignment:.leading,spacing:8) {
-            if prior.author != item.author { byline(prior,earlier:true) }
+            if !local && prior.author != item.author { byline(prior,earlier:true) }
             Text(verbatim:priorText).accessibilityLabel(prior.entry.text)
               .font(.system(size:fontSize * 0.72,design:.serif)).lineSpacing(4)
               .lineLimit(compact ? 1 : 2).truncationMode(.head)
@@ -326,11 +332,11 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
             .contentShape(Rectangle()).onTapGesture { reveal(prior) }
             .help("Read this part of the transcript")
         }
-        let available = size.height-baseline-(compact ? 28 : 34)
+        let available = size.height-baseline-(local ? 0 : compact ? 28 : 34)
         let lines = max(1,min(compact ? 3 : 4,Int(available/(fontSize*1.35))))
         let excerpt = ReadingExcerpt.ending(item.entry.text,width:size.width,size:fontSize,lines:lines)
         VStack(alignment:.leading,spacing:compact ? 8 : 12) {
-          if people.count > 1 || headline == nil || preview != nil { byline(item,earlier:false) }
+          if !local { byline(item,earlier:false) }
           SettlingText(text:excerpt,size:fontSize,animate:motion,lines:lines)
             .accessibilityLabel(item.entry.text)
         }.frame(width:size.width,height:size.height-baseline,alignment:.topLeading)
@@ -398,7 +404,13 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
             .frame(width:column)
           VStack(spacing:1) {
             if headline == nil && (people.count > 1 || people.first != "You") { audience(short) }
-            ConversationStrip(rows:rows,tint:color,preview:$preview,read:reveal,progress:CGFloat(rows.count))
+            ConversationStrip(rows:rows,tint:color,preview:$preview,read:reveal,local:headline != nil,progress:CGFloat(rows.count))
+              .overlay(alignment:.top) {
+                if headline != nil, let preview, let item = rows.last(where: { $0.id == preview }) {
+                  Text(clock(item.entry.ms)).font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary).offset(y:-17).allowsHitTesting(false)
+                }
+              }
               .animation(reduced ? nil : .easeInOut(duration:1.8),value:rows.count)
           }.frame(width:column).padding(.bottom,short ? 9 : 22)
         }
