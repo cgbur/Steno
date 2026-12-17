@@ -543,7 +543,7 @@ struct SearchPane: View {
     if scope.includesLocal && loadedScope == scope {
       found = Hit.find(query,rooms:[.solo],library:[.solo:records.map(\.message)])
     }
-    if hasShared, let roster, withPerson == nil {
+    if hasShared || currentDocument != nil, let roster, withPerson == nil {
       found += scope.sharedHits(query,lines:sharedLines,roster:roster)
     }
     let literal = found.contains { $0.score == 0 }

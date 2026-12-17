@@ -53,6 +53,47 @@ private struct EmptyLibrary: View {
   }
 }
 
+// Only derive rows from the connected account. A live document can arrive
+// before its first encrypted phrase. The host already has a local row.
+struct IncomingSteno: Identifiable {
+  let id:String
+  let title:String
+  let recorder:String
+  let date:Date?
+  let live:Bool
+
+  static func list(_ roster:PilotRoster, _ lines:Dictionary<String,PilotLine>.Values) -> [Self] {
+    var first = [String:PilotLine]()
+    for line in lines where line.sender != roster.me && line.readers.contains(roster.me) {
+      if let prior = first[line.room], (prior.date,prior.nonce) <= (line.date,line.nonce) { continue }
+      first[line.room] = line
+    }
+    func entry(_ room:String,_ sender:String,_ line:PilotLine?,_ live:Bool) -> Self {
+      let title = line?.title ?? ""
+      let preview = String((line?.text ?? "").prefix(96))
+      return Self(id:room,title:title.isEmpty ? (preview.isEmpty ? "Untitled Steno" : preview) : title,
+                  recorder:roster.displayName(sender) ?? "Shared",date:line?.date,live:live)
+    }
+    var result = [Self]()
+    for room in roster.rooms {
+      guard let recorder = room.recorder, recorder != roster.me, room.readers.contains(roster.me) else { continue }
+      result.append(entry(room.id,recorder,first.removeValue(forKey:room.id),true))
+    }
+    result += first.values.map { entry($0.room,$0.sender,$0,false) }
+    return result
+  }
+}
+
+private enum LibraryItem:Identifiable {
+  case local(Record), shared(IncomingSteno)
+  var id:String {
+    switch self { case .local(let row): return "local-\(row.id)"; case .shared(let row): return "shared-"+row.id }
+  }
+  var date:Date {
+    switch self { case .local(let row): return row.date; case .shared(let row): return row.date ?? .distantPast }
+  }
+}
+
 struct NotesView: View {
   @ObservedObject var book: Notebook
   let people: (Record) -> Void
@@ -61,6 +102,11 @@ struct NotesView: View {
   let edit: (Message, UInt64?) -> Void
   var activeOnly = false
   var removePhrase: ((Message,UInt64) -> Void)? = nil
+  var incoming:[IncomingSteno] = []
+  var openIncoming:(String)->Void = { _ in }
+  var activeStatus = "Live"
+  var openActive:()->Void = {}
+  var stopActive: (() -> Void)?
   @ViewState private var renaming: Record?
   @ViewState private var deleting: Record?
   @ViewState private var title = ""
@@ -184,6 +230,54 @@ struct NotesView: View {
     }
   }
 
+  private func liveRow(_ title:String, status:String, by:String?, open:@escaping ()->Void) -> some View {
+    HStack(spacing:8) {
+      Button(action:open) {
+        HStack(spacing:0) {
+          Label(status,systemImage:status == "Live" ? "waveform" : "pause.fill")
+            .font(.callout.weight(.semibold)).foregroundStyle(accent)
+            .frame(minWidth:72,alignment:.leading)
+          VStack(alignment:.leading,spacing:4) {
+            Text(verbatim:title).lineLimit(1).font(.system(size:wide ? 22 : 18,weight:.medium,design:.serif))
+            if let by { Text(by).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+          }.frame(maxWidth:.infinity,alignment:.leading)
+          Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+        }.padding(.horizontal,10).frame(minHeight:64).contentShape(Rectangle())
+      }.buttonStyle(TranscriptRowStyle())
+      if by == nil, let stopActive {
+        StageButton(label:"Stop",icon:"stop.fill",destructive:true,perform:stopActive)
+          .disabled(status == "Finishing").padding(.trailing,10)
+      }
+    }.background(accent.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
+  }
+
+  private func savedRow(_ entry:LibraryItem) -> some View {
+    VStack(alignment:.leading,spacing:8) {
+      switch entry {
+      case .local(let item): row(item).id(item.id)
+      case .shared(let item):
+        Button { openIncoming(item.id) } label: {
+          HStack(spacing:0) {
+            Text(entry.date,style:.time).font(.callout.weight(.medium)).monospacedDigit()
+              .foregroundStyle(.secondary).frame(width:72,alignment:.leading)
+            VStack(alignment:.leading,spacing:5) {
+              Text(verbatim:item.title).font(.system(size:wide ? 22 : 18,weight:.medium,design:.serif)).lineLimit(1)
+              Label(item.recorder,systemImage:"person.2").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+          }.padding(.horizontal,10).frame(minHeight:72).contentShape(Rectangle())
+        }.buttonStyle(TranscriptRowStyle())
+      }
+    }
+  }
+
+  private var saved:[LibraryItem] {
+    let local = book.items.filter { $0.id != book.active }.map(LibraryItem.local)
+    let shared = incoming.filter { !$0.live }.map(LibraryItem.shared)
+    if shared.isEmpty { return local }
+    return (local+shared).sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
+  }
+
   func locate(_ id: UInt64) -> UInt64 {
     for item in book.items where item.kind == "session" && book.expanded.contains(item.id) {
       if book.children[item.id]?.contains(where: { $0.id == id }) == true {
@@ -202,14 +296,21 @@ struct NotesView: View {
               row(item).id(item.id)
             }
           } else {
-            let items = book.items.filter { $0.id != book.active }
+            if let active = book.active {
+              let title = book.items.first(where:{ $0.id == active })?.text ?? ""
+              liveRow(title.isEmpty ? "Untitled Steno" : title,status:activeStatus,by:nil,open:openActive)
+            }
+            ForEach(incoming.filter { $0.live }) { item in
+              liveRow(item.title,status:"Live",by:item.recorder) { openIncoming(item.id) }
+            }
+            let items = saved
             ForEach(Array(items.enumerated()),id:\.element.id) { i, item in
               VStack(alignment:.leading,spacing:8) {
                 if i == 0 || !calendar.isDate(items[i-1].date,inSameDayAs:item.date) {
                   heading(item.date)
                 }
-                row(item)
-              }.id(item.id)
+                savedRow(item)
+              }
             }
             if book.more.contains(0) {
               Button("Load older items") { book.reload(older: true); following = false }
@@ -262,7 +363,7 @@ struct NotesView: View {
         if activeOnly && following { DispatchQueue.main.async { if following { reader.scrollTo("last", anchor: .bottom) } } }
       }
       .overlay {
-        if !activeOnly && book.items.allSatisfy({ $0.id == book.active }) {
+        if !activeOnly && book.active == nil && book.items.isEmpty && incoming.isEmpty {
           EmptyLibrary()
         }
       }

@@ -95,12 +95,18 @@ struct PassageStrip: View {
   let read: (Message) -> Void
   var vertical = false
   var excerptWidth: CGFloat? = nil
+  var columnWidth: CGFloat = 42
+  var speaking = false
   @Environment(\.accessibilityReduceMotion) private var reduced
   @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {
     GeometryReader { geo in
-      let map = PassageMap(rows,width:vertical ? geo.size.height : geo.size.width,fromStart:vertical)
+      let centered = vertical && columnWidth > 42
+      let scale:CGFloat = centered ? 1.85 : 1
+      let map = PassageMap(rows,width:vertical ? max(1,geo.size.height - (centered ? 22 : 0))/scale : geo.size.width,fromStart:vertical)
+      let length = map.blocks.last.map { ($0.left + $0.width)*scale } ?? 0
+      let topInset = centered ? max(0,(geo.size.height - length - 16)/2) : 0
       ZStack {
         Canvas { context,size in
           for block in map.blocks {
@@ -108,12 +114,13 @@ struct PassageStrip: View {
               ?? (block.first.id == map.blocks.last?.first.id)
             let ink = selected ? StageInk.accent : Color.primary
             let opacity = selected ? 0.95 : contrast == .increased ? 0.68 : 0.34
-            let leading: CGFloat = vertical ? block.width / CGFloat(block.lines.count) : 5.25
-            let height: CGFloat = vertical ? min(2.4,leading * 0.51) : 2.8
-            let mid = vertical ? block.center : size.height/2
+            let leading: CGFloat = vertical ? scale * block.width / CGFloat(block.lines.count) : 5.25
+            let height: CGFloat = vertical ? min(centered ? 4.8 : 2.4,leading * 0.51) : 2.8
+            let mid = vertical ? topInset + scale*block.center : size.height/2
             let firstY = mid - (CGFloat(block.lines.count-1)*leading + height)/2
             for (j,fraction) in block.lines.enumerated() {
-              let w = (vertical ? size.width-8 : block.width) * min(1,max(0.26,fraction))
+              let measure = centered ? min(1,0.18 + sqrt(CGFloat(block.targets[j].entry.text.utf16.count)/210)) : fraction
+              let w = (vertical ? size.width-8 : block.width) * min(1,max(0.26,measure))
               let r = CGRect(x:vertical ? 4 : block.left,y:firstY + CGFloat(j)*leading,width:w,height:height)
               let fade = preview == nil ? 0.68 + 0.32 * Double(j+1)/Double(block.lines.count)
                 : block.targets[j].id == preview ? 1 : 0.62
@@ -121,31 +128,43 @@ struct PassageStrip: View {
             }
           }
         }.id(rows.last?.id).transition(.opacity)
+        if centered {
+          // The uncommitted stroke follows speech detection. It is never a seek target.
+          Capsule().fill(StageInk.accent.opacity(speaking ? 0.84 : map.blocks.isEmpty ? 0.42 : 0))
+            .frame(width:speaking ? columnWidth * 0.32 : 8,height:5)
+            .frame(maxWidth:.infinity,alignment:map.blocks.isEmpty ? .center : .leading)
+            .padding(.leading,map.blocks.isEmpty ? 0 : 4)
+            .position(x:geo.size.width/2,y:topInset+length+8)
+            .animation(reduced ? nil : .easeInOut(duration:0.65),value:speaking)
+            .allowsHitTesting(false)
+        }
       }
       .animation(reduced || preview != nil ? nil : .easeInOut(duration:1.15),value:rows.last?.id)
+      // A resize cancels the crossfade drawn for the previous viewport.
+      .id(geo.size)
       .contentShape(Rectangle())
       .overlay(alignment:.topTrailing) {
         if let preview, let excerptWidth,
            let block = map.blocks.first(where:{ $0.targets.contains { $0.id == preview } }),
            let item = block.targets.first(where:{ $0.id == preview }) {
-          let top = min(max(0,geo.size.height-108),max(0,block.center-54))
+          let top = min(max(0,geo.size.height-108),max(0,topInset + scale*block.center-54))
           PassageExcerpt(row:item)
             .frame(width:excerptWidth,height:108)
-            .offset(x:-geo.size.width-11,y:top)
+            .offset(x:centered ? excerptWidth+12 : -geo.size.width-11,y:top)
             .allowsHitTesting(false)
         }
       }
       .onContinuousHover { phase in
         if case .active(let point) = phase {
-          let id = map.nearest(vertical ? point.y : point.x)?.id
+          let id = map.nearest(vertical ? (point.y-topInset)/scale : point.x)?.id
           if preview != id { preview = id }
         }
         else { preview = nil }
       }
       .onTapGesture { point in
-        if let item = map.nearest(vertical ? point.y : point.x) { preview = nil; read(item) }
+        if let item = map.nearest(vertical ? (point.y-topInset)/scale : point.x) { preview = nil; read(item) }
       }
-    }.frame(width:vertical ? 42 : nil, height:vertical ? nil : 50)
+    }.frame(width:vertical ? columnWidth : nil, height:vertical ? nil : 50)
       .accessibilityElement(children:.ignore)
       .accessibilityAddTraits(.isButton)
       .accessibilityAction {

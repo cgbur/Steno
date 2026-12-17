@@ -104,6 +104,7 @@ struct StartAgain: View {
 
 // A compact primary action for both light and dark paper.
 struct InkAction: ButtonStyle {
+  @ViewState private var hovering = false
   @Environment(\.colorScheme) private var scheme
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration:Configuration) -> some View {
@@ -113,5 +114,7 @@ struct InkAction: ButtonStyle {
       .background(StageInk.color(0,dark:scheme == .dark),in:Capsule())
       .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1)
       .contentShape(Capsule())
+      .brightness(hovering && enabled ? (scheme == .dark ? 0.09 : -0.06) : 0)
+      .onHover { hovering = $0 }
   }
 }

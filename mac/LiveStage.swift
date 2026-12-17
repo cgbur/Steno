@@ -187,56 +187,6 @@ private struct CallBar: ViewModifier {
   }
 }
 
-// A pen stroke changes its weight and opens at the end when speech begins.
-// No timer or ambient motion. The hand rests when the detector is quiet.
-private struct LiveSignature: Shape {
-  var pressure: CGFloat
-  var animatableData: CGFloat {
-    get { pressure }
-    set { pressure = newValue }
-  }
-
-  func path(in rect: CGRect) -> Path {
-    func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-      CGPoint(x:rect.minX + rect.width*x/140,y:rect.minY + rect.height*y/84)
-    }
-    let f = pressure
-    var pen = Path()
-    pen.move(to:p(85,31))
-    pen.addCurve(to:p(46,31),control1:p(117+4*f,-4*f),control2:p(44,9-4*f))
-    pen.addCurve(to:p(68,61),control1:p(48,45+f),control2:p(94,44+f))
-    pen.addCurve(to:p(24,56),control1:p(47,75+4*f),control2:p(13,73+4*f))
-    pen.addCurve(to:p(125+10*f,34-6*f),control1:p(35,43),control2:p(89,62+2*f))
-    pen.addCurve(to:p(22,55),control1:p(89,58-f),control2:p(35,39))
-    pen.addCurve(to:p(72,63),control1:p(7,74+4*f),control2:p(47,79+5*f))
-    pen.addCurve(to:p(54+3*f,29),control1:p(105+4*f,41),control2:p(56,40))
-    pen.addCurve(to:p(85,31),control1:p(52,13-4*f),control2:p(111,3-5*f))
-    pen.closeSubpath()
-    return pen
-  }
-}
-
-private struct ListeningPage: View {
-  let speaking: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduced
-  @Environment(\.colorSchemeContrast) private var contrast
-  @Environment(\.colorScheme) private var scheme
-
-  var body: some View {
-    let warm = StageInk.color(0,dark:scheme == .dark)
-    let light = Color(red:1,green:0.54,blue:0.23)
-    let red = Color(red:0.94,green:scheme == .dark ? 0.34 : 0.24,blue:0.09)
-    let pressure: CGFloat = speaking && !reduced ? 1 : 0
-    LiveSignature(pressure:pressure)
-      .fill(LinearGradient(colors:[warm,red,light],startPoint:.bottomLeading,endPoint:.topTrailing))
-      .frame(width:124,height:74)
-      .opacity(speaking || contrast == .increased ? 1 : 0.72)
-      .animation(reduced ? nil : .easeInOut(duration:speaking ? 0.65 : 1.1),value:speaking)
-      .frame(maxWidth:.infinity,maxHeight:.infinity)
-      .accessibilityHidden(true)
-  }
-}
-
 struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
   let title:String
   var headline: AnyView? = nil
@@ -391,18 +341,21 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
           GeometryReader { sheet in
             let margin = geo.size.width < 650 ? CGFloat(14) : 26
             let width = min(column,sheet.size.width - 2*(margin + 44 + 10))
-            ZStack(alignment:.trailing) {
-              if headline != nil {
-                ListeningPage(speaking:speaking != nil)
-                  .opacity(preview != nil && sheet.size.width < 630 ? 0 : 1)
-              } else {
+            if headline != nil {
+              let span = min(216,max(96,sheet.size.width*0.30))
+              let aside = (sheet.size.width-span)/2
+              PassageStrip(rows:rows,preview:$preview,read:reveal,vertical:true,
+                           excerptWidth:min(290,max(142,aside-22)),columnWidth:span,speaking:speaking != nil)
+                .padding(.vertical,short ? 10 : 28)
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else {
+              ZStack(alignment:.trailing) {
                 page(CGSize(width:max(1,width),height:sheet.size.height))
                   .frame(maxWidth:.infinity)
+                PassageStrip(rows:rows,preview:$preview,read:reveal,vertical:true)
+                  .padding(.vertical,short ? 8 : 30)
+                  .padding(.trailing,margin)
               }
-              PassageStrip(rows:rows,preview:$preview,read:reveal,vertical:true,
-                           excerptWidth:headline == nil ? nil : min(292,sheet.size.width * 0.51))
-                .padding(.vertical,short ? 8 : 30)
-                .padding(.trailing,margin)
             }
           }
           if headline == nil && (people.count > 1 || people.first != "You") { audience(short) }

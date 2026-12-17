@@ -134,6 +134,7 @@ struct SessionView: View {
   @ViewState private var sources: [MeetingSource] = []
   @ViewState private var initialTags = Set<String>()
   @ViewState private var startProblem = ""
+  @ViewState private var libraryDocument:String?
   @ViewState private var requestedDocument: String?
   @ViewState private var sharedSearchTarget: SharedSearchTarget?
   @ViewState private var workspaceSelection: ReaderGroup?
@@ -381,6 +382,7 @@ struct SessionView: View {
 
   private func showShared(_ group:ReaderGroup? = nil, browse:Bool = true, compose:Bool = false, document:String? = nil) {
     guard !privateBusy, let profile = workspaces.selected else { return }
+    libraryDocument = nil
     requestedDocument = document
     sharedSearchTarget = nil
     workspaces.select(profile)
@@ -479,6 +481,7 @@ struct SessionView: View {
   }
 
   func select(_ target: Room) {
+    libraryDocument = nil
     workspace = false
     person = nil
     group = []
@@ -486,6 +489,11 @@ struct SessionView: View {
     room = target
     highlight = nil
     if target == .solo { book.open() }
+  }
+
+  private func selectLibrary(_ target:Room) {
+    select(target)
+    if target == .solo { browsingPrivate = book.active != nil }
   }
 
   func perform(_ action: Action) {
@@ -808,7 +816,7 @@ struct SessionView: View {
           .accessibilityLabel("Manage transcripts")
       }
       if canStartInHeader && speechSetup.ready {
-        HStack(spacing:4) { micButton; micInput }
+        micButton
           .disabled(ending || pilot.entering != nil)
       }
       if room == .library && group.isEmpty && person == nil && actions.contains(.pair) {
@@ -890,7 +898,10 @@ struct SessionView: View {
     Button {
       if panel == nil, let primaryAction { perform(primaryAction) }
     } label: {
-      Label(mic.problem.isEmpty ? "New Steno" : "Retry",systemImage:"plus")
+      HStack(spacing:9) {
+        Label(mic.problem.isEmpty ? "New Steno" : "Retry",systemImage:"plus")
+        if mic.problem.isEmpty { Text("⌘N").font(.callout.weight(.medium)).opacity(0.78) }
+      }
     }.buttonStyle(InkAction()).disabled(mic.active || mic.finishing || !book.ready)
       .help("New Steno (⌘N)")
   }
@@ -905,27 +916,6 @@ struct SessionView: View {
     }.disabled(mic.active || mic.finishing)
   }
 
-  private var micInput: some View {
-    ActionButton { menu in
-      let enabled = !mic.active && !mic.finishing
-      if !enabled {
-        menu.info(mic.deviceLabel)
-        menu.info(mic.finishing ? "Finishing…" : "Pause Steno to change input")
-        menu.addItem(.separator())
-      }
-      menu.option("System default",checked:mic.selection.isEmpty,enabled:enabled) { mic.select("") }
-      if !mic.selection.isEmpty && mic.selected == nil {
-        menu.info(mic.savedName + " (disconnected)")
-      }
-      for device in mic.inputs.devices {
-        menu.option(device.name,checked:device.id == mic.selection,enabled:enabled) { mic.select(device.id) }
-      }
-    } label: {
-      Image(systemName:"chevron.down").font(.caption).foregroundStyle(.secondary)
-        .frame(width:18,height:28).contentShape(Rectangle())
-    }.help("Choose microphone").accessibilityLabel("Choose microphone")
-  }
-
   var captureControls: some View {
     VStack(alignment: .leading, spacing: 9) {
       if mic.finishing || (mic.active && book.active == nil) {
@@ -937,10 +927,7 @@ struct SessionView: View {
       if mic.denied {
         Link("Open Microphone settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
       }
-      HStack(spacing: 6) {
-        micButton
-        micInput
-      }
+      micButton
     }.padding(.top, 12).padding(.bottom, 20)
   }
 
@@ -1031,17 +1018,13 @@ struct SessionView: View {
         }
       } else if book.ready {
         NotesView(book: book, people: { item in tagging = item; panel = .people }, share: reviewLink,
-                  wide: wide, edit: edit, removePhrase:confirmRemoval)
-        if book.active != nil {
-          HStack {
-            Button { browsingPrivate = false } label: {
-              Label(localTrack.status ?? (mic.active ? "Return to live transcript" : "Return to paused transcript"),systemImage:"waveform")
-            }.buttonStyle(InkAction())
-            StageButton(label:"Stop",icon:"stop.fill",destructive:true,perform:stopTranscript).disabled(ending || mic.finishing)
-          }.padding(.vertical,18)
-        } else if pilot.roster?.joined != nil {
+                  wide: wide, edit: edit, removePhrase:confirmRemoval,
+                  incoming:pilot.incoming,openIncoming:openFromLibrary,
+                  activeStatus:ending || mic.finishing ? "Finishing" : localTrack.status ?? (!mic.problem.isEmpty ? "Check Audio" : mic.active ? "Live" : "Paused"),
+                  openActive:{ browsingPrivate = false },stopActive:stopTranscript)
+        if book.active == nil, pilot.roster?.joined != nil {
           Button("Return to shared transcript") { workspace = true; browsingWorkspace = false }.buttonStyle(InkAction()).padding()
-        } else if !canStartInHeader && speechSetup.ready { captureControls.disabled(ending || pilot.entering != nil) }
+        } else if book.active == nil && !canStartInHeader && speechSetup.ready { captureControls.disabled(ending || pilot.entering != nil) }
       } else if book.problem.isEmpty {
         ProgressView().accessibilityLabel("Opening transcripts").frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -1055,20 +1038,37 @@ struct SessionView: View {
       .padding(.top, demo ? 0 : 8)
   }
 
+  private func openFromLibrary(_ id:String) {
+    guard pilot.incoming.contains(where:{ $0.id == id }) else { return }
+    sharedSearchTarget = nil
+    libraryDocument = id
+  }
+
   private var visibleTranscript: UInt64? {
-    guard !workspace, !demo else { return nil }
+    guard !workspace, !demo, libraryDocument == nil else { return nil }
     if let active = book.active, !browsingPrivate { return active }
     return book.expanded.last { $0 != book.active }
   }
 
+  private var searchableSharedLines:[PilotLine] {
+    guard let lines = pilot.vault?.store.lines.values else { return [] }
+    if privateBusy, let id = libraryDocument { return lines.filter { $0.room == id } }
+    return Array(lines)
+  }
+
   private var visibleSharedDocument: String? {
+    if !workspace, let libraryDocument { return libraryDocument }
     guard workspace, let roster = pilot.roster else { return nil }
     if !browsingWorkspace, let live = roster.joined { return live.id }
     return requestedDocument
   }
 
   private func openSearchDocument(_ room:String, phrase:UInt64?) {
-    if visibleSharedDocument != room { showShared(document:room) }
+    if visibleSharedDocument != room {
+      if !workspace && !demo && pilot.incoming.contains(where:{ $0.id == room }) {
+        openFromLibrary(room)
+      } else { showShared(document:room) }
+    }
     sharedSearchTarget = phrase.map { SharedSearchTarget(room:room,phrase:$0) }
   }
 
@@ -1100,7 +1100,7 @@ struct SessionView: View {
           } else if panel == .search || panel == .switcher {
             SearchPane(panel: $panel, room: workspace ? .solo : room,
                        workspaceName: !privateBusy && (!demo || workspace) ? workspaces.selected?.name : nil,
-                       roster: pilot.roster, sharedLines: Array(pilot.vault?.store.lines.values ?? [:].values),
+                       roster: pilot.roster, sharedLines: searchableSharedLines,
                        sharedFirst: workspace, openShared: { showShared($0) }, openDocument: openSearchDocument,
                        currentTranscript:visibleTranscript,currentDocument:visibleSharedDocument, select: select,
                        library: conversations.filter { $0.key != .solo }, audiences: audiences,
@@ -1130,6 +1130,7 @@ struct SessionView: View {
     if panel == .newSteno && draft.audioIndex != nil { draft.audioIndex = nil; return }
     if panel != nil { panel = nil; return }
     if workspace { sharedBack += 1; return }
+    if libraryDocument != nil { libraryDocument = nil; return }
     if demo {
       highlight = nil
       if readingPractice.remove(room) != nil { return }
@@ -1257,6 +1258,9 @@ struct SessionView: View {
           browsingWorkspace = false
         }
       }
+      .onChange(of:libraryDocument.map { id in pilot.incoming.contains { $0.id == id } }) { _, visible in
+        if visible == false { libraryDocument = nil }
+      }
       .onChange(of:requestedDocument) { _, id in
         if sharedSearchTarget?.room != id { sharedSearchTarget = nil }
       }
@@ -1269,6 +1273,7 @@ struct SessionView: View {
         if newValue != .people { tagging = nil }
       }
       .onChange(of: book.active) { _, id in
+        if id != nil { libraryDocument = nil }
         browsingPrivate = false
         if panel == .threadLink { panel = nil }
         if access.sharedRoom == nil && access.live && access.transcript != id { access.revoke() }
@@ -1306,7 +1311,7 @@ struct SessionView: View {
               openDocument: { showShared(document:$0) },
               directory: DemoAudience.Reader.allCases, joined: simulations.sorted { $0.title < $1.title },
               personal: book.items.filter { $0.kind == "session" && $0.id != book.active }, reveal: reveal, hasTranscript: book.active != nil,
-              stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: select, browse: browse, person: person, panel: $panel)
+              stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: selectLibrary, browse: browse, person: person, panel: $panel)
       Divider()
       if workspace, let profile = workspaces.selected {
         VStack(spacing:0) {
@@ -1316,6 +1321,11 @@ struct SessionView: View {
           workspaces.useLocally(); select(.solo)
           }.id(sharedPage)
         }
+      } else if let libraryDocument, let roster = pilot.roster {
+        SharedDocumentPage(pilot:pilot,roster:roster,history:libraryDocument,searchTarget:sharedSearchTarget) {
+          self.libraryDocument = nil
+        }.padding(26).frame(maxWidth:900,maxHeight:.infinity).frame(maxWidth:.infinity)
+          .background(ReadingPaper(reading:true))
       } else if practicing { liveScreen.id(room) }
       else if !demo, !browsingPrivate, let active = book.active { privateStage(active) }
       else { GeometryReader { geometry in

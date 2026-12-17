@@ -102,7 +102,7 @@ struct QuickStart: View {
             ForEach(recipients) { member in
               Button { draft.tags.remove(member.id); focused = true } label: {
                 HStack(spacing:6) {
-                  Text(roster?.display(member) ?? member.name)
+                  Text(member.alias ?? roster?.display(member) ?? member.name)
                   Image(systemName:"xmark").font(.caption2)
                 }.padding(.horizontal,10).padding(.vertical,5).background(.primary.opacity(0.06),in:Capsule())
               }.buttonStyle(.plain).help("Remove " + member.name)
@@ -191,6 +191,8 @@ struct QuickStart: View {
         Text("Ask everyone first. Includes all \(source.name) audio, even other tabs.  ⌘↩ for mic only.")
           .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
       }
-    }.padding(22).frame(width:512).onAppear { focused = true }
+    }.padding(22).frame(width:512)
+      .defaultFocus($focused, true)
+      .onAppear { DispatchQueue.main.async { focused = true } }
   }
 }

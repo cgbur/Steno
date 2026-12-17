@@ -1,8 +1,17 @@
 import SwiftUI
 
 @MainActor final class Pilot: ObservableObject {
-  @Published private(set) var roster: PilotRoster?
-  @Published private(set) var vault: PilotVault?
+  @Published private(set) var roster: PilotRoster? { didSet { incomingCache = nil } }
+  // Rebuild only on relay changes, never for microphone level or hover updates.
+  private var incomingCache:[IncomingSteno]?
+  var incoming:[IncomingSteno] {
+    if let incomingCache { return incomingCache }
+    guard let roster, let vault else { return [] }
+    let rows = IncomingSteno.list(roster,vault.store.lines.values)
+    incomingCache = rows
+    return rows
+  }
+  @Published private(set) var vault: PilotVault? { didSet { incomingCache = nil } }
   @Published var issue = ""
   @Published var connecting = false
   @Published var awaiting = Set<String>()

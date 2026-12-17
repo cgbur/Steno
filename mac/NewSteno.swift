@@ -54,8 +54,20 @@ struct StenoHeadline: View {
         Text(saved.isEmpty ? "Live transcript" : saved).lineLimit(1)
           .font(.system(size:19,weight:.medium,design:.serif))
         HStack {
-          Text(sharing ? "Sharing with " + selected.map(name).formatted() : "Updating sharing…")
-            .foregroundStyle(StageInk.accent).lineLimit(1).help(selected.map(name).formatted())
+          if sharing {
+            let audience = pilot.roster?.joined?.readers.filter { $0 != pilot.roster?.me } ?? []
+            ScrollView(.horizontal,showsIndicators:false) {
+              HStack(spacing:6) {
+                ForEach(audience,id:\.self) { key in
+                  let member = pilot.roster?.member(key)
+                  Text(member?.alias ?? pilot.roster?.displayName(key) ?? "Unavailable reader")
+                    .lineLimit(1).padding(.horizontal,9).padding(.vertical,4)
+                    .background(StageInk.accent.opacity(0.10),in:Capsule())
+                    .help(pilot.roster?.displayName(key) ?? "Unavailable reader")
+                }
+              }
+            }.frame(height:28).accessibilityLabel("Shared with")
+          } else { Text("Updating sharing…").foregroundStyle(.secondary) }
           Button("Stop sharing") { pilot.endBroadcast(id) }.disabled(busy)
         }.font(.callout)
       } else {
@@ -89,7 +101,7 @@ struct StenoHeadline: View {
             HStack {
               ForEach(selected) { m in
                 Button { tags.remove(m.id) } label: {
-                  HStack { Text(name(m)); Image(systemName:"xmark").font(.caption2) }
+                  HStack { Text(m.alias ?? name(m)); Image(systemName:"xmark").font(.caption2) }
                     .padding(.horizontal,9).padding(.vertical,5).background(.primary.opacity(0.06),in:Capsule())
                 }.buttonStyle(.plain).help("Remove " + name(m))
               }

@@ -625,6 +625,35 @@ extension SessionView {
       await SessionCheck.render("workspace-signin",compact:true)
       workspace = false
       let incomingDocs = try! ReadingFixture(pilot,folder:folder)
+      precondition(pilot.incoming.count == 2 && pilot.incoming.allSatisfy(\.live))
+      precondition(pilot.incoming.first { $0.id == incomingDocs.room.id }?.title == "The riverside trail")
+      precondition(pilot.incoming.contains { $0.date == nil })
+      precondition(IncomingSteno.list(incomingDocs.recording,incomingDocs.writer.store.lines.values).isEmpty)
+      select(.solo)
+      newSteno()
+      draft.text = "Studio planning"
+      startDraft()
+      let mine = book.active!
+      try? await Task.sleep(for:.milliseconds(100))
+      selectLibrary(.solo)
+      precondition(browsingPrivate && mic.active)
+      await SessionCheck.render("unified-live",dark:true,short:true)
+      openFromLibrary(incomingDocs.room.id)
+      await SessionCheck.render("unified-reader",compact:true)
+      precondition(visibleSharedDocument == incomingDocs.room.id && mic.active && book.active == mine && !pilot.mic.active)
+      SessionCheck.searchQuery = "wayfinding"
+      panel = .search
+      await SessionCheck.render("unified-find",compact:true)
+      precondition(SessionCheck.contentScope == .document(incomingDocs.room.id) && SessionCheck.visibleHits.count == 1)
+      panel = nil
+      SessionCheck.searchQuery = ""
+      goBack()
+      precondition(libraryDocument == nil && browsingPrivate && mic.active)
+      browsingPrivate = false
+      stopTranscript()
+      precondition(book.active == nil && !mic.active)
+      book.remove(mine)
+      print("My transcripts showed the local recorder and two live readers, including before speech")
       showShared()
       await SessionCheck.render("reader-overview")
       showShared(document:incomingDocs.room.id)
@@ -659,7 +688,16 @@ extension SessionView {
       precondition(!currentPayload.contains("marker at") && !currentPayload.contains("wayfinding"))
       panel = nil
       SessionCheck.searchQuery = ""
+      var closedRoster = try! JSONSerialization.jsonObject(with:JSONEncoder().encode(incomingDocs.open)) as! [String:Any]
+      closedRoster["version"] = 2
+      closedRoster["rooms"] = []
+      closedRoster["type"] = "workspace"
+      try! pilot.receiveFixture(JSONSerialization.data(withJSONObject:closedRoster))
+      selectLibrary(.solo)
+      precondition(pilot.incoming.count == 1 && !pilot.incoming[0].live)
+      await SessionCheck.render("unified-saved",compact:true)
       pilot.stop()
+      precondition(pilot.incoming.isEmpty)
       select(.solo)
       print("Passive reader saw two live Stenos, searched text locally and revoked the agent link on revision")
       let staging = folder.appendingPathComponent("mentions")
@@ -1010,7 +1048,13 @@ extension SessionView {
       precondition(!sanitized.contains("Trail marker") && !sanitized.contains("Edited waypoint"))
       precondition(handleCaptureKey(SessionCheck.shortcut("n")))
       precondition(panel == .newSteno && !mic.active)
-      draft.text = "Field review"
+      try? await Task.sleep(for:.milliseconds(100))
+      guard let titleEditor = SessionCheck.window.firstResponder as? NSTextView, titleEditor.isFieldEditor else {
+        fatalError("Command-N must focus the title field without clicking")
+      }
+      titleEditor.insertText("Field review",replacementRange:titleEditor.selectedRange())
+      try? await Task.sleep(for:.milliseconds(50))
+      precondition(draft.text == "Field review")
       startDraft()
       precondition(panel == nil && mic.active && book.items.first?.text == "Field review")
       let long = book.active!

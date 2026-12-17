@@ -289,46 +289,20 @@ struct PilotView: View {
 
   private var lobby: some View {
     VStack(alignment:.leading,spacing:18) {
-      HStack {
-        Label(name,systemImage:"person.2").font(.callout.weight(.medium)).foregroundStyle(.secondary)
-        Spacer()
-        #if STENO_UI_CHECK
-        if pilot.transport == nil { accountControls }
-        #else
-        accountControls
-        #endif
-      }.buttonStyle(.plain)
+      if pilot.roster != nil || pilot.connecting {
+        HStack {
+          Spacer()
+          #if STENO_UI_CHECK
+          if pilot.transport == nil { accountControls }
+          #else
+          accountControls
+          #endif
+        }.buttonStyle(.plain)
+      }
       if let roster = pilot.roster {
         if create != nil && roster.documents != 1 { Text("This workspace needs an update before sharing new Stenos.").foregroundStyle(.secondary) }
         if let history {
-          let live = roster.rooms.contains(where: { $0.id == history })
-          HStack {
-            Button("Back",systemImage:"chevron.left",action:goBack).buttonStyle(.plain)
-            Spacer()
-            if live { Label("Live",systemImage:"circle.fill").foregroundStyle(StageInk.accent) }
-            SharedLinkButton(pilot:pilot,roster:roster,room:history,live:live)
-          }
-          if let title = pilot.vault?.store.lines.values.first(where:{ $0.room == history })?.title, !title.isEmpty {
-            Text(title).font(.system(size:27,weight:.medium,design:.serif))
-          }
-          GeometryReader { bounds in
-            let match = searchTarget?.room == history ? searchTarget : nil
-            ScrollViewReader { reader in
-              ScrollView {
-                PilotText(pilot:pilot,roster:roster,room:history,highlight:match?.phrase)
-                  .frame(width:max(1,bounds.size.width - 18),alignment:.leading)
-              }
-              .frame(width:bounds.size.width,height:bounds.size.height)
-              .defaultScrollAnchor(live ? .bottom : .top,for:.initialOffset)
-              .defaultScrollAnchor(live && match == nil ? .bottom : .top,for:.sizeChanges)
-              .onChange(of:match,initial:true) { _, target in
-                guard let target else { return }
-                let blocks = Moment.group(pilot.speech(in:history,roster:roster).rows)
-                let id = Moment.anchor(for:target.phrase,in:blocks)
-                DispatchQueue.main.async { reader.scrollTo(id,anchor:.center) }
-              }
-            }
-          }.id(history)
+          SharedDocumentPage(pilot:pilot,roster:roster,history:history,searchTarget:searchTarget,goBack:goBack)
         } else {
           directory(roster)
         }
@@ -359,7 +333,7 @@ struct PilotView: View {
       inviteButton
     }
     if pilot.roster?.joined == nil {
-      Button(pilot.connecting ? "Cancel sign-in" : pilot.roster == nil ? "Use locally" : "Disconnect") {
+      Button(pilot.connecting ? "Cancel sign-in" : "Disconnect") {
         let cancel = pilot.connecting
         pilot.stop()
         if !cancel { close() }
@@ -462,6 +436,46 @@ private struct MicVersions: View {
       Button(original ? "Group duplicate speech" : "Show duplicate phrases") { original.toggle() }
         .buttonStyle(.plain).foregroundStyle(.secondary).font(.callout).padding(.vertical,10)
         .help("Matching phrases appear once. Both originals are kept.")
+    }
+  }
+}
+
+struct SharedDocumentPage: View {
+  @ObservedObject var pilot:Pilot
+  let roster:PilotRoster
+  let history:String
+  let searchTarget:SharedSearchTarget?
+  let goBack:()->Void
+  var body:some View {
+    VStack(alignment:.leading,spacing:18) {
+      let live = roster.rooms.contains(where: { $0.id == history })
+      HStack {
+        Button("Back",systemImage:"chevron.left",action:goBack).buttonStyle(.plain)
+        Spacer()
+        if live { Label("Live",systemImage:"circle.fill").foregroundStyle(StageInk.accent) }
+        SharedLinkButton(pilot:pilot,roster:roster,room:history,live:live)
+      }
+      if let title = pilot.vault?.store.lines.values.first(where:{ $0.room == history })?.title, !title.isEmpty {
+        Text(title).font(.system(size:27,weight:.medium,design:.serif))
+      }
+      GeometryReader { bounds in
+        let match = searchTarget?.room == history ? searchTarget : nil
+        ScrollViewReader { reader in
+          ScrollView {
+            PilotText(pilot:pilot,roster:roster,room:history,highlight:match?.phrase)
+              .frame(width:max(1,bounds.size.width - 18),alignment:.leading)
+          }
+          .frame(width:bounds.size.width,height:bounds.size.height)
+          .defaultScrollAnchor(live ? .bottom : .top,for:.initialOffset)
+          .defaultScrollAnchor(live && match == nil ? .bottom : .top,for:.sizeChanges)
+          .onChange(of:match,initial:true) { _, target in
+            guard let target else { return }
+            let blocks = Moment.group(pilot.speech(in:history,roster:roster).rows)
+            let id = Moment.anchor(for:target.phrase,in:blocks)
+            DispatchQueue.main.async { reader.scrollTo(id,anchor:.center) }
+          }
+        }
+      }.id(history)
     }
   }
 }

@@ -147,7 +147,7 @@ struct Sidebar: View {
         Spacer()
         Text(key).foregroundStyle(.secondary).font(.callout)
       }.padding(.horizontal, 9).frame(height: 31).contentShape(Rectangle())
-    }.buttonStyle(.plain)
+    }.buttonStyle(TranscriptRowStyle()).help(title + " (" + key + ")")
   }
 
   func workspaceRow(_ group:ReaderGroup,roster:PilotRoster) -> some View {
@@ -162,7 +162,7 @@ struct Sidebar: View {
         }
       }.padding(.horizontal,8).frame(height:34).contentShape(Rectangle())
         .background(workspace && group == workspaceSelection && (browsingWorkspace || roster.joined == nil) ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
-    }.buttonStyle(.plain).help(names.joined(separator:", "))
+    }.buttonStyle(TranscriptRowStyle()).help(names.joined(separator:", "))
   }
 
   func heading(_ text: String) -> some View {
@@ -190,15 +190,24 @@ struct Sidebar: View {
         Spacer()
       }.padding(.horizontal, 8).padding(.vertical, 6).contentShape(Rectangle())
         .background(selected ? Color.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 9))
-    }.buttonStyle(.plain)
+    }.buttonStyle(TranscriptRowStyle())
   }
 
+  @ViewState private var overSettings = false
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
       HStack {
         StenoWordmark()
         Spacer()
-        Button { panel = .settings } label: { Image(systemName: "gearshape") }
+        Button { panel = .settings } label: {
+          Image(systemName:"gearshape").frame(width:30,height:30).contentShape(Rectangle())
+            .background(.primary.opacity(overSettings ? 0.10 : 0),in:RoundedRectangle(cornerRadius:8))
+            .overlay(alignment:.trailing) {
+              if overSettings {
+                Text("⌘,").font(.callout.weight(.medium)).fixedSize().offset(x:-34).allowsHitTesting(false)
+              }
+            }
+        }.onHover { overSettings = $0 }
           .buttonStyle(.plain).help("Settings (⌘,)").accessibilityLabel("Settings")
       }.padding(10)
       shortcut("Quick open", "⌘K", "magnifyingglass", .switcher)
@@ -219,7 +228,7 @@ struct Sidebar: View {
               .lineLimit(1).fontWeight(workspace && workspaceSelection == nil ? .semibold : .regular)
               .padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:32,alignment:.leading)
               .contentShape(Rectangle())
-          }.buttonStyle(.plain)
+          }.buttonStyle(TranscriptRowStyle())
           if let compose {
             Button(action:compose) {
               Image(systemName:"square.and.pencil").font(.system(size:15,weight:.semibold))
@@ -244,7 +253,7 @@ struct Sidebar: View {
                   Text(label.isEmpty ? roster.displayName(recording.recorder ?? "") ?? "Live Steno" : label)
                     .lineLimit(1).fontWeight(.medium)
                 }.padding(.horizontal,10).frame(maxWidth:.infinity,minHeight:34,alignment:.leading).contentShape(Rectangle())
-              }.buttonStyle(.plain).help("View live transcript")
+              }.buttonStyle(TranscriptRowStyle()).help("View live transcript")
             }
             if roster.members.count > 1 { heading("People") }
             ForEach(ReaderGroup.people(Array(pilot.vault?.store.lines.values ?? [:].values),roster:roster).prefix(10)) { member in
@@ -276,7 +285,7 @@ struct Sidebar: View {
                   .foregroundStyle(.secondary).font(.caption)
               }.padding(.vertical, 6).padding(.horizontal, 9)
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(TranscriptRowStyle())
           }
         }
       }
