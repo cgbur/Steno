@@ -299,8 +299,16 @@ final class Microphone: ObservableObject {
 func microphonePCM(_ sample: CMSampleBuffer) throws -> AVAudioPCMBuffer {
   guard let description = sample.formatDescription,
     let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description),
-    let format = AVAudioFormat(streamDescription: asbd),
-    sample.numSamples > 0,
+    asbd.pointee.mFormatID == kAudioFormatLinearPCM,
+    asbd.pointee.mSampleRate.isFinite, asbd.pointee.mSampleRate > 0,
+    (1...65535).contains(asbd.pointee.mChannelsPerFrame),
+    sample.numSamples > 0, sample.numSamples <= Int(Int32.max)
+  else { throw AudioFailure("Invalid microphone format. Check Sound → Input.") }
+  // The ASBD-only initializer rejects >2 channels. Some built-in arrays
+  // supply no layout, so keep the device's channels in their original order.
+  let count = asbd.pointee.mChannelsPerFrame
+  let layout = count > 2 ? AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | count) : nil
+  guard let format = AVAudioFormat(streamDescription: asbd, channelLayout: layout),
     let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sample.numSamples))
   else { throw AudioFailure("Invalid microphone format. Check Sound → Input.") }
   buffer.frameLength = buffer.frameCapacity

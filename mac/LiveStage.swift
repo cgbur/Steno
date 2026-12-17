@@ -322,6 +322,8 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
               .lineLimit(compact ? 1 : 2).truncationMode(.head)
           }.opacity(contrast == .increased ? 0.85 : 0.57)
             .frame(width:size.width,height:baseline-(compact ? 21 : 40),alignment:.bottomLeading)
+            .contentShape(Rectangle()).onTapGesture { reveal(prior) }
+            .help("Read this part of the transcript")
         }
         let available = size.height-baseline-(compact ? 28 : 34)
         let lines = max(1,min(compact ? 3 : 4,Int(available/(fontSize*1.35))))
@@ -330,8 +332,9 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
           byline(item,earlier:false)
           SettlingText(text:excerpt,size:fontSize,animate:motion,lines:lines)
             .accessibilityLabel(item.entry.text)
-            .textSelection(.enabled)
         }.frame(width:size.width,height:size.height-baseline,alignment:.topLeading)
+          .contentShape(Rectangle()).onTapGesture { reveal(item) }
+          .help("Read this part of the transcript")
           .opacity(fading ? 0.16 : 1)
           .id(item.id).transition(.identity)
           .offset(y:baseline)

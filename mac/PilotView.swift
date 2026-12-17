@@ -36,6 +36,7 @@ struct PilotView: View {
   let zoom: CGFloat
   @Binding var compose: Bool
   let name: String
+  var backRequest = 0
   @Binding var selection: ReaderGroup?
   @Binding var browsing: Bool
   let close: () -> Void
@@ -56,9 +57,12 @@ struct PilotView: View {
   var body: some View {
     Group {
       if let roster = pilot.roster, let room = roster.joined, !browsing {
-        PilotLive(pilot:pilot,mic:pilot.mic,roster:roster,room:room,zoom:zoom,verify:{ verify = $0 })
+        PilotLive(pilot:pilot,mic:pilot.mic,roster:roster,room:room,zoom:zoom,verify:{ verify = $0 },
+                  backRequest:backRequest, browse:{ browsing = true })
           .id(room.id)
-      } else { lobby }
+      } else {
+        lobby.onChange(of:backRequest) { goBack() }
+      }
     }.frame(maxWidth:.infinity,maxHeight:.infinity)
       .onChange(of:pilot.roster?.me) { if pilot.roster != nil { invite = ""; joining = false } }
       .onChange(of:pilot.roster?.joined?.id) { _,id in
@@ -94,6 +98,18 @@ struct PilotView: View {
       }
   }
 
+  private func goBack() {
+    guard verify == nil, !pilot.connecting, pilot.entering == nil else { return }
+    if history != nil { history = nil; return }
+    if composing {
+      composing = false; chosen.removeAll(); query = ""; finding = false
+    } else if selection != nil {
+      selection = nil
+    } else if !query.isEmpty {
+      query = ""
+    }
+  }
+
   private func verificationButton(_ member:PilotMember) -> some View {
     let trusted = pilot.vault?.verified(member) == true
     return Button { verify = member } label: {
@@ -116,10 +132,7 @@ struct PilotView: View {
     let names = selection?.names(roster) ?? []
     HStack(spacing:10) {
       if composing || selection != nil {
-        StageButton(label:"All transcripts",icon:"chevron.left",iconOnly:true) {
-          if !composing { selection = nil }
-          composing = false; chosen.removeAll(); query = ""
-        }
+        StageButton(label:"Back",icon:"chevron.left",iconOnly:true,perform:goBack)
       }
       Text(composing ? "New transcript" : names.isEmpty ? "Shared transcripts" : names.formatted(.list(type:.and)))
         .font(.system(size:25,weight:.medium,design:.serif)).lineLimit(1)
@@ -242,9 +255,10 @@ struct PilotView: View {
           Text(line.text).font(.system(size:17,design:.serif)).lineLimit(1)
           Spacer()
           Text(line.date,style:.date).foregroundStyle(.secondary)
-          Image(systemName:"chevron.right")
-        }.contentShape(Rectangle())
-      }.buttonStyle(.plain)
+          Image(systemName:"chevron.right").foregroundStyle(.secondary)
+        }.frame(maxWidth:.infinity,minHeight:48).padding(.horizontal,10)
+          .contentShape(Rectangle())
+      }.buttonStyle(TranscriptRowStyle())
     }
   }
 
@@ -262,7 +276,7 @@ struct PilotView: View {
       if let roster = pilot.roster {
         if let history {
           HStack {
-            Button("Back to shared transcripts",systemImage:"chevron.left"){self.history = nil}.buttonStyle(.plain)
+            Button("Back",systemImage:"chevron.left",action:goBack).buttonStyle(.plain)
             Spacer()
             SharedLinkButton(pilot:pilot,roster:roster,room:history,live:false)
           }
@@ -345,18 +359,63 @@ struct PilotView: View {
   }
 }
 
-private extension Pilot {
-  func speech(in room:String, roster:PilotRoster) -> [Message] {
-    let rows = Array(vault?.store.lines.values ?? [:].values).filter { $0.room == room }
+// Match only in one room. Arrival order and decoder speed cannot establish who
+// spoke. Preserve both originals in the encrypted store for review.
+struct SharedSpeech {
+  let originals: [Message]
+  let rows: [Message]
+
+  init(lines: [PilotLine], room: String, roster: PilotRoster) {
+    let source = lines.filter { $0.room == room && $0.readers.contains(roster.me) }
       .sorted { ($0.date,$0.id) < ($1.date,$1.id) }
-    guard let origin = rows.first?.date else { return [] }
-    return rows.compactMap { line in
-      guard let id = UInt64(line.id.prefix(16),radix:16) else { return nil }
+    let start = source.first?.date ?? .distantPast
+    var raw: [Message] = [], result: [Message] = []
+    var recent: [(time:Date, words:[Substring], senders:Set<String>, index:Int)] = []
+    for line in source {
+      let wall = line.date.timeIntervalSince1970 * 1000
+      let offset = line.date.timeIntervalSince(start) * 1000
+      guard let id = UInt64(line.id.prefix(16),radix:16), wall >= 0, wall < Double(Int64.max),
+            offset >= 0, offset < Double(Int64.max), line.readers.contains(line.sender) else { continue }
       let name = roster.displayName(line.sender) ?? "Former member"
-      let entry = Entry(id:id, ms:UInt64(max(0,line.date.timeIntervalSince(origin)*1000)),
-                        unixMS:UInt64(max(0,line.date.timeIntervalSince1970*1000)),
-                        pending:false,text:line.text,speech:true)
-      return Message(entry:entry,author:name,displayName:name,sourceID:line.sender)
+      let entry = Entry(id:id,ms:UInt64(offset),unixMS:UInt64(wall),pending:false,text:line.text,speech:true)
+      let message = Message(entry:entry,author:name,displayName:name + " · mic",sourceID:line.sender)
+      raw.append(message)
+      // Keep internal punctuation (e.g. decimals, minus signs, contractions).
+      let words = line.text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
+        .trimmingCharacters(in:CharacterSet(charactersIn:".,!?…")).split(whereSeparator:\.isWhitespace)
+      recent.removeAll { line.date.timeIntervalSince($0.time) > 2.5 }
+      if words.count >= 5, let match = recent.lastIndex(where: { $0.words == words }),
+         !recent[match].senders.contains(line.sender) {
+        recent[match].senders.insert(line.sender)
+        let index = recent[match].index
+        result[index] = Message(entry:result[index].entry,author:"Multiple mics",displayName:"Multiple mics")
+      } else {
+        if words.count >= 5 {
+          if recent.count >= 12 { recent.removeFirst() }
+          recent.append((line.date,words,[line.sender],result.count))
+        }
+        result.append(message)
+      }
+    }
+    originals = raw
+    rows = result
+  }
+}
+
+private extension Pilot {
+  func speech(in room:String, roster:PilotRoster) -> SharedSpeech {
+    SharedSpeech(lines:Array(vault?.store.lines.values ?? [:].values),room:room,roster:roster)
+  }
+}
+
+private struct MicVersions: View {
+  let speech: SharedSpeech
+  @Binding var original: Bool
+  var body: some View {
+    if speech.originals.count != speech.rows.count {
+      Button(original ? "Group duplicate speech" : "Show separate mic captures") { original.toggle() }
+        .buttonStyle(.plain).foregroundStyle(.secondary).font(.callout).padding(.vertical,10)
+        .help("Matching phrases heard on multiple microphones appear once. Both originals are kept.")
     }
   }
 }
@@ -365,9 +424,12 @@ private struct PilotText: View {
   @ObservedObject var pilot: Pilot
   let roster: PilotRoster
   let room: String
+  @ViewState private var original = false
   var body: some View {
-    let rows = pilot.speech(in:room, roster:roster)
+    let speech = pilot.speech(in:room, roster:roster)
+    let rows = original ? speech.originals : speech.rows
     if !rows.isEmpty {
+      MicVersions(speech:speech,original:$original)
       TranscriptPage(blocks:Moment.group(rows),wide:false,highlight:nil,allowEdits:false,
                      edit:{ _ in },redact:{ _ in })
         .environment(\.liveNames,rows.reduce(into:[String]()){ names,line in
@@ -386,17 +448,22 @@ private struct PilotLive: View {
   let room: PilotRoom
   let zoom: CGFloat
   let verify: (PilotMember) -> Void
+  let backRequest: Int
+  let browse: () -> Void
   @ViewState private var expanded = false
   @ViewState private var ready = false
   @ViewState private var readFrom: UInt64?
   @ViewState private var readersOpen = false
+  @ViewState private var original = false
   var body: some View {
     let names = room.joined.compactMap(roster.displayName)
     let palette = ([roster.me] + room.readers.filter { $0 != roster.me }).compactMap(roster.displayName)
     let readers = room.readers.filter { $0 != roster.me }.compactMap { roster.member($0) }
     let unverified = readers.first { pilot.vault?.verified($0) != true }
     let ok = readers.count == room.readers.count - 1 && unverified == nil
-    let speech = pilot.speech(in:room.id,roster:roster)
+    let captures = pilot.speech(in:room.id,roster:roster)
+    let speech = captures.rows
+    let resume = pilot.canUnmute(room)
     let problem = pilot.leaving ? "Finishing…" : !mic.problem.isEmpty ? mic.problem : !ok ? "Verify to receive and share speech" :
       !pilot.issue.isEmpty ? pilot.issue : !pilot.awaiting.isEmpty ? "Sending…" :
       mic.active ? "Sharing my speech" : "Viewing · Mic off"
@@ -427,17 +494,24 @@ private struct PilotLive: View {
       if !mic.active, let unverified {
         StageButton(label:"Verify reader…",icon:"checkmark.shield") { verify(unverified) }
       } else {
-        StageButton(label:mic.active ? "Mute" : "Record",icon:mic.active ? "mic.slash.fill" : "mic.fill",primary:!mic.active,selected:mic.active) {
-          if mic.active { mic.stop() } else { ready = true }
+        if mic.active || resume {
+          SpeechIndicator(active:mic.active,speaking:mic.active && mic.status == Activity.speech.rawValue)
+            .frame(width:24,height:28).help(mic.active ? mic.deviceLabel + " · " + mic.status : "Muted")
+        }
+        StageButton(label:mic.active ? "Mute" : resume ? "Unmute" : "Record",icon:mic.active ? "mic.slash.fill" : "mic.fill",primary:!mic.active,selected:mic.active) {
+          if mic.active { mic.stop() }
+          else if resume { pilot.contribute(room) }
+          else { ready = true }
         }.disabled((!ok && !mic.active) || mic.finishing || pilot.leaving)
       }
       StageButton(label:"Leave",icon:"rectangle.portrait.and.arrow.right",destructive:true) {
         pilot.leave(room)
       }.disabled(mic.finishing || pilot.leaving)
     } reading: {
-      let blocks = Moment.group(speech)
+      let blocks = Moment.group(original ? captures.originals : speech)
       ScrollViewReader { reader in
         ScrollView {
+          MicVersions(speech:captures,original:$original)
           TranscriptPage(blocks:blocks,wide:false,highlight:readFrom,allowEdits:false,
                          edit:{ _ in },redact:{ _ in })
             .environment(\.readingSize,18+zoom*1.5)
@@ -449,6 +523,12 @@ private struct PilotLive: View {
           }
         }
       }
+    }
+    .onChange(of:backRequest) {
+      guard !ready, !pilot.leaveWarning else { return }
+      if readersOpen { readersOpen = false }
+      else if expanded { readFrom = nil; expanded = false }
+      else { browse() }
     }
     .onAppear {
       if pilot.takeMicRequest(for:room) {
@@ -463,6 +543,6 @@ private struct PilotLive: View {
     .confirmationDialog("Share your speech with " + readers.map(roster.display).formatted(.list(type:.and)) + "?",isPresented:$ready,titleVisibility:.visible) {
       Button("Turn on microphone") { pilot.contribute(room) }
       Button("Keep viewing",role:.cancel) {}
-    } message: { Text("Readers can receive the text even while offline.") }
+    } message: { Text("Offline readers get the transcript too. Use headphones to avoid recording other voices twice.") }
   }
 }

@@ -43,7 +43,9 @@ The [EN2002b recordings](https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorp
 
 Choose **Shared transcripts**. Sign in with Google on your enrolled Mac. Any member can choose **Copy invite**. Send the link privately. It works once within 24 hours and replaces your previous unused link. The recipient pastes it into Steno and chooses **Join with Google**. Both people select **Verify**, compare device codes over a separate call and choose **Codes match** only if they match.
 
-Use **⌘K** for a person or existing group. Use **⌘N** or the pencil beside **Shared transcripts** to choose a new group. **View** joins with your mic off. **Record** asks you to confirm who can read the transcript, including offline readers. Readers stay fixed for that transcript. **Leave** waits for pending delivery. **Disconnect** keeps membership and local history.
+Use **⌘K** for a person or existing group. Use **⌘N** or the pencil beside **Shared transcripts** to choose a new group. **View** joins with your mic off. **Record** asks you to confirm who can read the transcript, including offline readers. Readers stay fixed for that transcript. After you confirm, **Mute** and **Unmute** work with one click for the same join. **Leave** waits for pending delivery. **Disconnect** keeps membership and local history.
+
+Use headphones on calls or one active microphone per room. In a shared transcript a name identifies the microphone that captured the sound. Matching phrases of five or more words from separate mics within 2.5 seconds appear once as **Multiple mics**, including in copies and agent snapshots. Choose **Show separate mic captures** in the transcript to review the originals. Overlapping or differently transcribed speech can still appear twice.
 
 Under **My transcripts**, choose a row’s **••• → Delete transcript** to remove one item. The header’s **••• → Delete transcripts by date** previews completed private transcripts started before local midnight on the selected day, or all completed transcripts. Check the count before confirming. Shared transcripts stay untouched.
 

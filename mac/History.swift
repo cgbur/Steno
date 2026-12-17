@@ -169,7 +169,8 @@ final class Notebook: ObservableObject {
   @Published private(set) var pending: [Message] = []
   @Published private(set) var marks: [UInt64: [Record]] = [:]
   @Published private(set) var waitingMarks = Set<UInt64>()
-  @Published var expanded = Set<UInt64>()
+  // Preserve opening order so Escape closes the most recently viewed transcript.
+  @Published private(set) var expanded: [UInt64] = []
   @Published var target: UInt64?
   @Published var jump = UUID()
   private var accumulated: UInt64 = 0
@@ -298,7 +299,7 @@ final class Notebook: ObservableObject {
     guard let id = active else { return }
     let duration = max(accumulated, children[id]?.map(\.ms).max() ?? 0)
     guard write("stop", id: id, ms: duration) != nil else { return }
-    expanded.remove(id)
+    expanded.removeAll { $0 == id }
     children[id] = nil
     active = nil
     pending = []
@@ -370,8 +371,12 @@ final class Notebook: ObservableObject {
   }
 
   func toggle(_ item: Record) {
-    if expanded.contains(item.id) { expanded.remove(item.id) }
-    else { expanded.insert(item.id); reload(item.id); loadMarks(item.id) }
+    if expanded.contains(item.id) { collapse(item.id) }
+    else { expanded.append(item.id); reload(item.id); loadMarks(item.id) }
+  }
+
+  func collapse(_ id: UInt64) {
+    expanded.removeAll { $0 == id }
   }
 
   func setPeople(_ names: [String], for id: UInt64) throws {
@@ -391,7 +396,7 @@ final class Notebook: ObservableObject {
     for id in ids {
       children[id] = nil
       marks[id] = nil
-      expanded.remove(id)
+      expanded.removeAll { $0 == id }
       more.remove(id)
       waitingMarks.remove(id)
     }
@@ -403,7 +408,7 @@ final class Notebook: ObservableObject {
     guard id != active, write("delete", id: id) != nil else { return }
     children[id] = nil
     marks[id] = nil
-    expanded.remove(id)
+    expanded.removeAll { $0 == id }
     reload(refreshAll: true)
   }
 
@@ -427,8 +432,11 @@ final class Notebook: ObservableObject {
     while ready && !items.contains(where: { $0.id == root }) && more.contains(0) {
       reload(0, older: true)
     }
+    if expanded.contains(root) || record.parent != nil {
+      expanded.removeAll { $0 == root }
+      expanded.append(root)
+    }
     if let parent = record.parent {
-      expanded.insert(parent)
       loadMarks(parent)
       reload(parent, refreshAll: true)
       while ready && children[parent]?.contains(where: { $0.id == record.id }) == false && more.contains(parent) {

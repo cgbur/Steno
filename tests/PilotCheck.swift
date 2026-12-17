@@ -47,6 +47,21 @@ import CryptoKit
     let ids = people.map(\.id)
     let room = PilotRoom(room:"hills",readers:ids,joined:ids)
     let roster = PilotRoster(version:1,me:"0",owner:true,members:people,rooms:[room])
+    func capture(_ source:Int,_ offset:Double,_ text:String) -> PilotLine {
+      PilotLine(nonce:freshCode(),room:room.id,sender:ids[source],text:text,
+                date:Date(timeIntervalSince1970:1700000000+offset),readers:ids)
+    }
+    let phrase = "Can we meet by the lake?"
+    let original = capture(0,0,phrase)
+    let duplicate = capture(1,0.65,"Can we meet by the lake.")
+    let pair = SharedSpeech(lines:[duplicate,original],room:room.id,roster:roster)
+    precondition(pair.rows.count == 1 && pair.rows.first?.display == "Multiple mics")
+    precondition(pair.originals.count == 2 && !TranscriptCopy.text(pair.rows).contains(people[1].name))
+    for other in [capture(0,0.6,phrase),capture(1,4,phrase),capture(1,1,"Can we meet by the gate?")] {
+      precondition(SharedSpeech(lines:[original,other],room:room.id,roster:roster).rows.count == 2)
+    }
+    let short = [capture(0,1,"Yes"),capture(1,1.1,"Yes")]
+    precondition(SharedSpeech(lines:short,room:room.id,roster:roster).rows.count == 2)
     for i in stores.indices {
       try stores[i].identify(PilotRoster(version:1,me:ids[i],owner:i==0,members:people,rooms:[room]))
       for j in stores.indices where j != i { try stores[i].trust(people[j]) }
@@ -148,7 +163,15 @@ import CryptoKit
     let continuation = outbox[0]["command"] as! [String:Any]
     precondition(continuation["action"] as? String == "sync" && continuation["after"] as? String == cursor)
     try flush()
-    sender.contribute(sender.roster!.joined!)
+    let original = sender.roster!.joined!
+    precondition(!sender.canUnmute(original))
+    sender.contribute(original)
+    sender.mic.stop()
+    precondition(!sender.mic.active && sender.canUnmute(original))
+    precondition(!sender.canUnmute(changed))
+    precondition(!sender.canUnmute(PilotRoom(room:"different",readers:original.readers,joined:original.joined)))
+    sender.contribute(original)
+    precondition(sender.mic.active)
     for index in 0..<14 {
       if index == 1 {
         try roundTrip(["op":"disconnect","socket":"b"])
@@ -159,6 +182,7 @@ import CryptoKit
       sender.mic.commit("Private phrase \(index)",onset)
       if index == 13 {
         sender.leave(sender.roster!.joined!)
+        precondition(!sender.canUnmute(original))
         precondition(!sender.mic.active && sender.leaving && sender.awaiting.count == 1)
         precondition(outbox.count == 1,"Leave must wait for the last delivery receipt")
       }

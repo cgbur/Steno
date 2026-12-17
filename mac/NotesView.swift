@@ -1,5 +1,15 @@
 import SwiftUI
 
+struct TranscriptRowStyle: ButtonStyle {
+  @ViewState private var hover = false
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .background(Color.primary.opacity(configuration.isPressed ? 0.10 : hover ? 0.05 : 0),
+                  in: RoundedRectangle(cornerRadius: 9))
+      .onHover { hover = $0 }
+  }
+}
+
 struct NotesView: View {
   @ObservedObject var book: Notebook
   let people: (Record) -> Void
@@ -73,7 +83,7 @@ struct NotesView: View {
         }.frame(minHeight:46).padding(.vertical,10).contentShape(Rectangle())
       }.buttonStyle(.plain).help(open ? "Collapse transcript" : "Read transcript")
       Button { share(item) } label: {
-        Image(systemName: "link").frame(width: 24, height: 24).contentShape(Rectangle())
+        Image(systemName: "link").frame(width: 32, height: 36).contentShape(Rectangle())
       }.buttonStyle(.plain).foregroundStyle(.secondary).help("Copy thread link")
         .accessibilityLabel("Copy thread link")
       Menu {
@@ -87,7 +97,7 @@ struct NotesView: View {
         }
         Button("Rename…") { title = item.text; renaming = item }
         Button("Delete transcript…", role: .destructive) { deleting = item }.disabled(book.active == item.id)
-      } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Transcript options")
+      } label: { Image(systemName: "ellipsis").frame(width:32,height:36).contentShape(Rectangle()) }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Transcript options")
     }.padding(.horizontal,8)
       .background(Color.primary.opacity(hovered == item.id ? 0.065 : open ? 0.04 : 0),in:RoundedRectangle(cornerRadius:12))
       .onHover { inside in

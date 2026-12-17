@@ -12,7 +12,7 @@ Steno works alongside an existing call. Start a transcript, find a passage, then
 
 Choose a person or a previous group to see transcripts for that exact set of accounts. The pencil selects a different set. A transcript keeps the same readers from start to finish. People who are offline can collect encrypted phrases while the mail is retained. Device changes still require verification. Personal labels and agent grants are separate.
 
-The live card shows presence. **View** opens the conversation with the microphone off. **Record** asks for confirmation before sharing. Muting stops your input. Browsing preserves participation and the sidebar shows microphone status. **Leave** ends participation and the last departure closes the transcript. Each person can join one at a time.
+The live card shows presence. **View** opens the conversation with the microphone off. **Record** asks for confirmation before sharing. Muting stops your input. Approval lasts only for this join and its verified readers. The waveform follows speech detection on your own mic. Browsing preserves participation and the sidebar shows microphone status. **Leave** ends participation and the last departure closes the transcript. Each person can join one at a time.
 
 ## Personal history
 
@@ -38,7 +38,7 @@ Speech reserves its place at onset and receives a single final result or disappe
 
 Quick open matches name parts in any order, including initials, accent-insensitive prefixes, scattered letters and small spelling errors. It requires a distinct name component for each term in a people match. Title matches can also combine a topic with a name. The picker reads the name index when opened, then looks up at most 160 name matches and 160 full-text candidates beyond loaded history. ⌘Return on a personal result opens grant review and leaves access unchanged until approval. The With filter in content search narrows records before applying the search result limits. It finds every utterance in labeled conversations regardless of the microphone source.
 
-⌘F searches content. Tab keeps the query when switching. Escape closes the panel. ⇧⌘P opens app commands. ⇧⌘R starts, mutes or unmutes private capture. In the demo library it previews a scripted transcript or returns to the current practice. Slash outside a field opens search. ⌘+ and ⌘− adjust text size and ⌘0 resets it.
+⌘F searches content. Tab keeps the query when switching. Escape closes the panel first. In a transcript it backs out one level and keeps the mic and participation unchanged. Click either large live passage to open the full transcript at that phrase. ⇧⌘P opens app commands. ⇧⌘R starts, mutes or unmutes private capture. In the demo library it previews a scripted transcript or returns to the current practice. Slash outside a field opens search. ⌘+ and ⌘− adjust text size and ⌘0 resets it.
 
 One Filters menu holds scope, type and author. Demo content search scopes to here or all examples, with authors derived from visible messages. Personal content search uses the encrypted store. Examples are explicitly selectable as a separate scope. Newest-first pages contain 50 records. SQLite triggers maintain FTS5 in the same transaction as edits. Swift checks up to 160 indexed matches plus 240 recent records. Old approximate matches can be missed. Search jumps may load intervening pages synchronously. Large archives still need profiling.
 

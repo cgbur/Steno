@@ -281,6 +281,16 @@ extension SessionView {
       precondition(access.sharedRoom == nil && access.transcript == nil)
       await SessionCheck.render("workspace-small",dark:true,short:true)
       precondition(!pilot.mic.active && primaryAction == nil)
+      let joinedRoom = pilot.roster!.joined!
+      pilot.contribute(joinedRoom)
+      precondition(pilot.mic.active)
+      let onset = st_ms()
+      pilot.mic.update(.speech,onset)
+      await SessionCheck.render("workspace-mic",dark:true,short:true)
+      pilot.mic.commit("",onset)
+      pilot.mic.stop()
+      precondition(pilot.canUnmute(joinedRoom))
+      await SessionCheck.render("workspace-muted",short:true)
       browsingWorkspace = true
       await SessionCheck.render("workspace-browse",compact:true)
       precondition(!pilot.canSwitch && !pilot.disconnectForSwitch())
@@ -292,6 +302,12 @@ extension SessionView {
       SessionCheck.searchQuery = ""
       workspaceSelection = ReaderGroup(["1","2"],excluding:"0")
       await SessionCheck.render("workspace-group",short:true)
+      panel = .switcher
+      goBack()
+      precondition(panel == nil && workspaceSelection != nil)
+      goBack()
+      try! await Task.sleep(nanoseconds: 160_000_000)
+      precondition(workspaceSelection == nil && pilot.roster?.joined?.id == currentRoom)
       select(.solo)
       precondition(primaryAction == nil && pilot.roster?.joined != nil)
       workspace = true
@@ -448,6 +464,12 @@ extension SessionView {
       precondition(link.hasPrefix("steno://thread/") && link.count == 103 && !link.contains(" "))
       precondition(access.live && access.transcript == id)
       await SessionCheck.render("thread-link-copied", compact: true)
+      book.toggle(book.items.first { $0.id == id }!)
+      goBack()
+      precondition(!book.expanded.contains(id) && !browsingPrivate && mic.active && book.active == id)
+      goBack()
+      precondition(browsingPrivate && mic.active && book.active == id)
+      browsingPrivate = false
       book.toggle(book.items.first { $0.id == id }!)
       await SessionCheck.render("notes")
       precondition(primaryAction == .pauseMic)
@@ -642,7 +664,9 @@ extension SessionView {
       book.toggle(review)
       await SessionCheck.render("my-transcripts-open")
       precondition(book.children[review.id]?.first?.text == samples.last?.4)
-      book.toggle(review)
+      goBack()
+      precondition(!book.expanded.contains(review.id))
+      print("Escape preserved shared membership and active recording, closed overlays and collapsed history")
       try! FileManager.default.removeItem(at: file)
       print("Mounted UI passed: pending speech → join → leave → return → stop → reopen → search → edit → redact")
       exit(0)

@@ -318,20 +318,32 @@ import SwiftUI
       && roster?.joined?.id == room.id && roster?.joined?.readers == room.readers
   }
 
+  // Approval is scoped to this join. Mute stops capture without changing readers.
+  func canUnmute(_ room: PilotRoom) -> Bool {
+    guard !leaving, let approvedRoom, let current = roster?.joined else { return false }
+    return approvedRoom.id == room.id && current.id == room.id
+      && approvedRoom.readers == room.readers && current.readers == room.readers
+  }
+
   func contribute(_ room: PilotRoom) {
-    guard let roster, room.id == roster.joined?.id, room.readers == roster.joined?.readers else { return }
+    guard !leaving, let roster, room.id == roster.joined?.id, room.readers == roster.joined?.readers else { return }
     guard room.readers.count >= 2, room.readers.allSatisfy({ id in
       id == roster.me || roster.member(id).map { vault?.verified($0) == true } == true
     }) else { issue = "Verify every reader before sharing your speech."; return }
     issue = ""
     approvedRoom = room
-    mic.finalized = { [weak self] text,_ in self?.publish(text) }
+    mic.finalized = { [weak self] text, onset in
+      // Timestamp the speech, not the end of inference on this particular Mac.
+      let now = st_ms()
+      let age = Double(now - min(now, onset)) / 1000
+      self?.publish(text, spokenAt: Date().addingTimeInterval(-age))
+    }
     mic.refreshInputs()
     mic.start()
   }
-  private func publish(_ text: String) {
+  private func publish(_ text: String, spokenAt: Date) {
     guard let room = approvedRoom, let roster else { return }
-    let line = PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:text,date:Date(),readers:room.readers)
+    let line = PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:text,date:spokenAt,readers:room.readers)
     do {
       guard let boxes = try vault?.send(line,to:roster) else {throw PilotError.invalid}
       awaiting.insert(line.id)

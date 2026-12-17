@@ -135,6 +135,7 @@ struct SessionView: View {
   @ViewState private var workspace: Bool
   @ViewState private var invitationProblem = ""
   @ViewState private var sharedPage = UUID()
+  @ViewState private var sharedBack = 0
 
   init(panel:Binding<Panel?>) {
     self._panel = panel
@@ -153,7 +154,7 @@ struct SessionView: View {
   private func showShared(_ group:ReaderGroup? = nil, browse:Bool = true, compose:Bool = false) {
     guard !privateBusy, let profile = workspaces.selected else { return }
     workspaces.select(profile)
-    workspaceSelection = group
+    if !compose || !workspace { workspaceSelection = group }
     browsingWorkspace = browse
     if pilot.roster?.joined == nil && !pilot.connecting { sharedPage = UUID() }
     composingShared = compose && canCompose
@@ -806,6 +807,26 @@ struct SessionView: View {
     }
   }
 
+  // Escape only changes what is visible. Leaving, muting and stopping are explicit.
+  private func goBack() {
+    if panel != nil { panel = nil; return }
+    if workspace { sharedBack += 1; return }
+    if demo {
+      highlight = nil
+      if readingPractice.remove(room) != nil { return }
+      if room != .library { room = .library }
+      else if !group.isEmpty { group = [] }
+      else { person = nil }
+      return
+    }
+    if let active = book.active, !browsingPrivate {
+      if book.expanded.contains(active) { book.collapse(active) }
+      else { browsingPrivate = true }
+    } else if let last = book.expanded.last(where: { $0 != book.active }) {
+      book.collapse(last)
+    }
+  }
+
   var body: some View {
     libraryScreen.environmentObject(access).frame(minWidth: 740, minHeight: 540)
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
@@ -848,8 +869,10 @@ struct SessionView: View {
             return nil
           }
           if event.keyCode == 53 {
-            if panel != nil { panel = nil }
-            else { highlight = nil }
+            // Leave sheets, popovers and input-method composition to AppKit.
+            guard event.window?.isMainWindow == true,
+                  (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return event }
+            if !event.isARepeat { goBack() }
             return nil
           }
           if event.characters == "/", panel == nil,
@@ -930,7 +953,7 @@ struct SessionView: View {
       Divider()
       if workspace, let profile = workspaces.selected {
         PilotView(config:profile.config,pilot:pilot,zoom:CGFloat(zoom),compose:$composingShared,name:profile.name,
-                  selection:$workspaceSelection,browsing:$browsingWorkspace) {
+                  backRequest:sharedBack,selection:$workspaceSelection,browsing:$browsingWorkspace) {
           workspaces.useLocally(); select(.solo)
         }.id(sharedPage)
       } else if practicing { liveScreen.id(room) }

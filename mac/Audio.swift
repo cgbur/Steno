@@ -1,4 +1,5 @@
 import AVFoundation
+import Accelerate
 
 struct AudioFailure: LocalizedError {
   let errorDescription: String?
@@ -132,9 +133,67 @@ struct Phrases {
   }
 }
 
+// Arrays with three or more channels are discrete mic feeds. Let Core Audio
+// unpack samples without a channel mix, then pick one feed before resampling.
+// Averaging an array can cancel speech if its elements are out of phase.
+private struct MicChannels {
+  let input: AVAudioFormat
+  let output: AVAudioFormat
+  private let unpack: AVAudioConverter?
+  private var power: [Float] = []
+  private var selected = 0
+
+  init(_ format: AVAudioFormat) throws {
+    input = format
+    guard format.channelCount > 2 else {
+      output = format
+      unpack = nil
+      return
+    }
+    guard let layout = format.channelLayout,
+          let mono = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1)
+    else { throw AudioFailure("Invalid microphone channel layout.") }
+    let planar = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channelLayout: layout)
+    if format.isEqual(planar) { unpack = nil }
+    else if let converter = AVAudioConverter(from: format, to: planar) { unpack = converter }
+    else { throw AudioFailure("Unsupported multichannel microphone format.") }
+    power = Array(repeating: 0, count: Int(format.channelCount))
+    output = mono
+  }
+
+  mutating func prepare(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
+    guard !power.isEmpty else { return buffer }
+    let pcm: AVAudioPCMBuffer
+    if let unpack {
+      guard let scratch = AVAudioPCMBuffer(pcmFormat: unpack.outputFormat, frameCapacity: buffer.frameLength)
+      else { throw AudioFailure("Couldn’t allocate microphone conversion memory.") }
+      try unpack.convert(to: scratch, from: buffer)
+      pcm = scratch
+    } else { pcm = buffer }
+    guard let samples = pcm.floatChannelData, pcm.frameLength == buffer.frameLength,
+          let mono = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: pcm.frameLength),
+          let destination = mono.floatChannelData?[0]
+    else { throw AudioFailure("Couldn’t read microphone channels.") }
+    // Smooth over 80 ms and require a 6 dB lead to avoid switching between
+    // similarly loud elements on every packet. Silence decays the old choice.
+    let weight = Float(1 - exp(-Double(pcm.frameLength) / (input.sampleRate * 0.08)))
+    var best = selected
+    for i in power.indices {
+      var energy: Float = 0
+      vDSP_measqv(samples[i], 1, &energy, vDSP_Length(pcm.frameLength))
+      power[i] += weight * ((energy.isFinite ? energy : 0) - power[i])
+      if power[i] > power[best] { best = i }
+    }
+    if power[best] > power[selected] * 4 { selected = best }
+    mono.frameLength = pcm.frameLength
+    destination.update(from: samples[selected], count: Int(pcm.frameLength))
+    return mono
+  }
+}
+
 final class AudioPipeline {
   private var converter: AVAudioConverter
-  private var source: AVAudioFormat
+  private var channels: MicChannels
   private(set) var formatChanges = 0
   private let mono = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
   private var phrases: Phrases
@@ -143,10 +202,11 @@ final class AudioPipeline {
        inference: PhraseQueue? = nil,
        activity: @escaping (Activity, UInt64) -> Void = { _, _ in },
        result: @escaping (String, UInt64) -> Void) throws {
-    guard let converter = AVAudioConverter(from: format, to: mono) else {
+    let channels = try MicChannels(format)
+    guard let converter = AVAudioConverter(from: channels.output, to: mono) else {
       throw AudioFailure("Unsupported input format. Select another microphone.")
     }
-    source = format
+    self.channels = channels
     self.converter = converter
     phrases = Phrases(score: try VoiceDetector().probability, activity: activity) { samples, ms in
       let decode = { result(try decoder.decode(samples), ms) }
@@ -158,16 +218,17 @@ final class AudioPipeline {
   func push(_ buffer: AVAudioPCMBuffer) throws {
     // Compare the original source formats, not AVAudioConverter's normalized
     // input description. Flush only the resampler, keeping VAD and phrase time.
-    if !source.isEqual(buffer.format) {
-      guard let replacement = AVAudioConverter(from: buffer.format, to: mono) else {
+    if !channels.input.isEqual(buffer.format) {
+      let next = try MicChannels(buffer.format)
+      guard let replacement = AVAudioConverter(from: next.output, to: mono) else {
         throw AudioFailure("Unsupported audio input. Choose a different mic in Settings.")
       }
       try convert(nil)
       converter = replacement
-      source = buffer.format
+      channels = next
       formatChanges += 1
     }
-    try convert(buffer)
+    try convert(channels.prepare(buffer))
   }
 
   private func convert(_ buffer: AVAudioPCMBuffer?) throws {

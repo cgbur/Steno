@@ -161,16 +161,10 @@ struct SharedSnapshot {
     if live {
       guard roster.joined?.id == room else { throw HistoryError.unavailable }
     } else if roster.rooms.contains(where:{ $0.id == room }) { throw HistoryError.unavailable }
-    let lines = vault.store.lines.values.filter { $0.room == room && $0.readers.contains(account) }
-      .sorted { ($0.date,$0.id) < ($1.date,$1.id) }
-    guard let origin = lines.first?.date else { throw HistoryError.unavailable }
-    let rows: [[String:Any]] = try lines.map { line in
-      let wall = line.date.timeIntervalSince1970 * 1000
-      let offset = line.date.timeIntervalSince(origin) * 1000
-      guard wall.isFinite, wall >= 0, wall < Double(Int64.max), offset.isFinite, offset >= 0,
-            offset < Double(Int64.max), line.readers.contains(line.sender) else { throw HistoryError.invalid }
-      return ["text":line.text, "speaker":roster.displayName(line.sender) ?? "Former member",
-              "unixMS":UInt64(wall), "ms":UInt64(offset)]
+    let speech = SharedSpeech(lines:Array(vault.store.lines.values),room:room,roster:roster)
+    guard !speech.rows.isEmpty else { throw HistoryError.unavailable }
+    let rows: [[String:Any]] = speech.rows.map { line in
+      ["text":line.entry.text, "speaker":line.display, "unixMS":line.entry.unixMS, "ms":line.entry.ms]
     }
     return try JSONSerialization.data(withJSONObject:["live":live,"rows":rows])
   }

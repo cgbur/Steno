@@ -124,8 +124,70 @@ func checkAudio(_ paths: [String]) throws {
   precondition(rows.filter(\.speech).map { $0.text.lowercased() } == results)
   precondition(stream.formatChanges == (paths.count == 3 ? 2 : 0))
   print("Format changes: \(stream.formatChanges). Silence, pause split, stop flush and Rust timeline passed")
+  if stress { try checkThreeChannel(files, decoder: decoder) }
 }
 
+// Simulate raw capture on a three-channel laptop with no channel-layout
+// metadata. Only channel three carries speech, so silently dropping it fails.
+private func checkThreeChannel(_ files: [AVAudioFile], decoder: DecoderSession) throws {
+  let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 3)!
+  let planar = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000,
+                             interleaved: false, channelLayout: layout)
+  let packed = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48000,
+                             interleaved: true, channelLayout: layout)
+  var stream: AudioPipeline?
+  var results: [String] = []
+  func inject(_ pcm: AVAudioPCMBuffer) throws {
+    var asbd = pcm.format.streamDescription.pointee
+    var description: CMAudioFormatDescription?
+    guard CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil,
+        magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &description) == noErr,
+        let description else { throw AudioFailure("Couldn’t simulate microphone format.") }
+    let sample = try CMSampleBuffer(dataBuffer: nil, formatDescription: description,
+      numSamples: Int(pcm.frameLength), sampleTimings: [CMSampleTimingInfo(
+        duration: CMTime(value: 1, timescale: 48000), presentationTimeStamp: .zero, decodeTimeStamp: .invalid)],
+      sampleSizes: [Int(asbd.mBytesPerFrame)])
+    try sample.setDataBuffer(fromAudioBufferList: pcm.audioBufferList)
+    let input = try microphonePCM(sample)
+    if stream == nil {
+      stream = try AudioPipeline(input.format, decoder: decoder) { text, _ in results.append(text.lowercased()) }
+    }
+    try stream?.push(input)
+  }
+  for (i, file) in files.enumerated() {
+    file.framePosition = 0
+    let src = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 512)!
+    let pcm = AVAudioPCMBuffer(pcmFormat: i == 0 ? planar : packed, frameCapacity: 512)!
+    while file.framePosition < file.length {
+      try file.read(into: src)
+      pcm.frameLength = src.frameLength
+      for n in 0..<Int(src.frameLength) {
+        let value = src.floatChannelData![0][n]
+        if let dst = pcm.floatChannelData {
+          dst[0][n] = 0
+          dst[1][n] = 0
+          dst[2][n] = value
+        } else if let dst = pcm.int16ChannelData {
+          dst[0][3*n] = 0
+          dst[0][3*n+1] = 0
+          dst[0][3*n+2] = Int16(clamping: Int(value * 32768))
+        }
+      }
+      try inject(pcm)
+    }
+    // Change input layout while the decoder still owes the final phrase.
+    let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: i == 0 ? 1 : 2)!
+    let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800)!
+    silence.frameLength = silence.frameCapacity
+    for c in 0..<Int(format.channelCount) {
+      silence.floatChannelData![c].initialize(repeating: 0, count: Int(silence.frameLength))
+    }
+    for _ in 0..<10 { try inject(silence) }
+  }
+  try stream?.finish()
+  precondition(results == ["the quick brown fox jumps over the lazy dog.", "the train leaves tomorrow morning."])
+  print("48 kHz capture passed: three-channel planar Float32 → mono → three-channel interleaved Int16 → stereo")
+}
 
 // Keep a genuine short closing phrase. Never filter words by their spelling.
 func checkClosingPhrase(_ path: String) throws {
