@@ -181,8 +181,8 @@ struct Sidebar: View {
             .fontWeight(selected ? .semibold : .medium).lineLimit(1)
           if target == .solo && (hasTranscript || mic.active || mic.finishing || !mic.problem.isEmpty || storageFailed) {
             let error = !mic.problem.isEmpty || storageFailed
-            let status = error ? "Check capture" : mic.finishing ? "Finishing" : mic.active ? (hasTranscript ? "Mic on" : "Starting") : "Paused"
-            Label(status, systemImage: error ? "exclamationmark.triangle" : mic.active ? "mic.fill" : "mic.slash")
+            let status = error ? "Check capture" : mic.finishing ? "Finishing" : mic.active ? (hasTranscript ? "Live" : "Starting") : "Paused"
+            Label(status, systemImage: error ? "exclamationmark.triangle" : mic.active ? "waveform" : "pause.fill")
               .font(.caption.weight(.medium)).foregroundStyle(error ? Color.orange : mic.active ? Color.red : Color.secondary)
               .help(error ? "Open My transcripts for details" : mic.status)
           }
@@ -300,7 +300,7 @@ struct Sidebar: View {
         } else if let live = pilot.roster?.joined, let roster = pilot.roster {
           HStack {
             Button { openWorkspace(ReaderGroup(live.readers,excluding:roster.me),false) } label: {
-              Label(sharedMic.active ? "Live · Mic on" : "Live · Mic off",systemImage:"waveform")
+              Label(sharedMic.active ? "Live" : "Viewing",systemImage:"waveform")
                 .fontWeight(.semibold).frame(maxWidth:.infinity,alignment:.leading)
             }.buttonStyle(.plain)
             SharedLinkButton(pilot:pilot,roster:roster,room:live.id,live:true)

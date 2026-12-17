@@ -118,6 +118,40 @@ enum SessionCheck {
     return nil
   }
 
+  static func footprint() -> Int {
+    var stats = task_vm_info_data_t()
+    let count = MemoryLayout.size(ofValue:stats) / MemoryLayout<integer_t>.size
+    var size = mach_msg_type_number_t(count)
+    let result = withUnsafeMutablePointer(to:&stats) { p in
+      p.withMemoryRebound(to:integer_t.self,capacity:count) {
+        task_info(mach_task_self_,task_flavor_t(TASK_VM_INFO),$0,&size)
+      }
+    }
+    precondition(result == KERN_SUCCESS)
+    return Int(stats.phys_footprint)
+  }
+
+  static func checkActions() {
+    var hit = 0
+    weak var released: ActionMenu?
+    autoreleasepool {
+      let menu = ActionMenu()
+      released = menu
+      menu.autoenablesItems = false
+      menu.info("Phrase")
+      menu.option("First",checked:true) { hit = 1 }
+      menu.addItem(.separator())
+      menu.option("Second",destructive:true) { hit = 2 }
+      menu.option("Unavailable",enabled:false) { hit = 3 }
+      precondition(!menu.items[0].isEnabled && menu.items[1].state == .on && !menu.items[4].isEnabled)
+      menu.performActionForItem(at:1)
+      precondition(hit == 1)
+      menu.performActionForItem(at:3)
+      precondition(hit == 2)
+    }
+    precondition(released == nil)
+  }
+
   static func shortcut(_ symbol: String = "R") -> NSEvent {
     let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: symbol == "n" ? [.command] : [.command, .shift],
       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -392,11 +426,40 @@ extension SessionView {
     precondition(book.children[id]?.count == 50 && book.more.contains(id))
     let view = SessionCheck.transcript(in:SessionCheck.window.contentView)!
     precondition(view.string.contains("Proof 120"))
+    let cpuStart = clock()
+    let t0 = ProcessInfo.processInfo.systemUptime
+    try await Task.sleep(for:.seconds(2))
+    let cpu = Double(clock() - cpuStart) / Double(CLOCKS_PER_SEC)
+    let wall = ProcessInfo.processInfo.systemUptime - t0
+    print("Open transcript idle CPU, percent of one core:", 100 * cpu / wall)
+    precondition(cpu < wall * 0.6)
     let rows = try HistoryDB.transcript(id)
     let plain = TranscriptCopy.text(rows,timestamps:true)
     precondition(rows.count == 121 && rows.allSatisfy { $0.display.isEmpty && $0.canRedact })
     precondition(!plain.contains("Microphone") && !plain.contains("Meeting audio") && plain.contains("Proof 120"))
     book.collapse(id)
+    SessionCheck.checkActions()
+    let host = SessionCheck.window.contentView!
+    var baseline = 0, peak = 0
+    for i in 0..<24 {
+      SessionCheck.window.setContentSize(NSSize(width:i.isMultiple(of:2) ? 825 : 1100,height:735))
+      book.toggle(finished)
+      try await Task.sleep(for:.milliseconds(50))
+      host.layoutSubtreeIfNeeded()
+      precondition(book.children[id]?.count == 50)
+      guard let current = SessionCheck.transcript(in:host) else { fatalError("Missing transcript") }
+      precondition(current.string.contains("Proof 120"))
+      precondition(!current.positions.isEmpty)
+      book.collapse(id)
+      precondition(book.children[id] == nil && book.marks[id] == nil && !book.more.contains(id))
+      try await Task.sleep(for:.milliseconds(50))
+      host.layoutSubtreeIfNeeded()
+      if i == 3 { baseline = SessionCheck.footprint() }
+      if i >= 3 { peak = max(peak, SessionCheck.footprint()) }
+    }
+    let mib = 1024 * 1024
+    print("Repeated open/resize/close, 20 cycles after warm-up: baseline \(baseline/mib) MiB, highest sampled \(peak/mib) MiB")
+    precondition(peak < baseline + 96 * mib)
     book.remove(id)
     print("Eight-minute dual-input stop, immediate reopen, echo filtering and unlabelled copy passed")
   }
@@ -450,7 +513,9 @@ extension SessionView {
     try await Task.sleep(for:.milliseconds(90))
     book.toggle(session)
     await SessionCheck.render("long-reopen")
-    precondition(book.children[id]?.count == 145 && book.expanded.contains(id))
+    precondition(book.children[id]?.count == 50 && book.more.contains(id) && book.expanded.contains(id))
+    guard let reopened = SessionCheck.transcript(in:SessionCheck.window.contentView) else { fatalError("Blank after reopening a long transcript") }
+    precondition(!reopened.visibleRect.isEmpty && reopened.string.contains("Page 144."))
     book.collapse(id)
     book.remove(id)
     book.remove(other)

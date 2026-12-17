@@ -333,10 +333,12 @@ struct SessionView: View {
         Image(systemName:"chevron.down").font(.caption2).foregroundStyle(.secondary)
       }.padding(.horizontal,12).frame(height:36).contentShape(Capsule())
     }.buttonStyle(.plain).disabled(ending || pausing || changingAudio || mic.finishing)
-    .help("Microphone and app audio · " + mic.deviceLabel)
+    .help("Audio settings")
     .accessibilityValue(mic.active ? mic.status : "Paused")
     .popover(isPresented:$choosingApp,arrowEdge:.bottom) {
       VStack(alignment:.leading,spacing:12) {
+        if !localTrack.issue.isEmpty { Text(localTrack.issue).foregroundStyle(.orange) }
+        if !mic.problem.isEmpty { Text(mic.problem).foregroundStyle(.orange) }
         Text("Microphone").font(.headline)
         if mic.active {
           Text(mic.deviceLabel).lineLimit(2)
@@ -801,10 +803,8 @@ struct SessionView: View {
       Spacer()
       AccessIndicator(access: access)
       if !demo && book.ready && !privateBusy && !book.items.isEmpty {
-        Menu {
-          Button("Manage Stenos…") { cleaning = true }
-        } label: { Image(systemName:"ellipsis.circle").font(.title3) }
-          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Manage transcripts")
+        Button { cleaning = true } label: { Image(systemName:"ellipsis.circle").font(.title3) }
+          .buttonStyle(.plain).help("Manage transcripts")
           .accessibilityLabel("Manage transcripts")
       }
       if canStartInHeader && speechSetup.ready {
@@ -906,18 +906,24 @@ struct SessionView: View {
   }
 
   private var micInput: some View {
-    Menu {
-      if mic.active || mic.finishing {
-        Text(mic.deviceLabel)
-        Text(mic.finishing ? "Finishing…" : "Pause Steno to change input")
-        Divider()
+    ActionButton { menu in
+      let enabled = !mic.active && !mic.finishing
+      if !enabled {
+        menu.info(mic.deviceLabel)
+        menu.info(mic.finishing ? "Finishing…" : "Pause Steno to change input")
+        menu.addItem(.separator())
       }
-      inputPicker.pickerStyle(.inline)
+      menu.option("System default",checked:mic.selection.isEmpty,enabled:enabled) { mic.select("") }
+      if !mic.selection.isEmpty && mic.selected == nil {
+        menu.info(mic.savedName + " (disconnected)")
+      }
+      for device in mic.inputs.devices {
+        menu.option(device.name,checked:device.id == mic.selection,enabled:enabled) { mic.select(device.id) }
+      }
     } label: {
-      Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
-        .frame(width: 18, height: 28).contentShape(Rectangle())
-    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(mic.deviceLabel + (mic.active ? " · " + mic.status : " · Choose microphone"))
-      .accessibilityLabel("Microphone · " + mic.deviceLabel + " " + mic.status)
+      Image(systemName:"chevron.down").font(.caption).foregroundStyle(.secondary)
+        .frame(width:18,height:28).contentShape(Rectangle())
+    }.help("Choose microphone").accessibilityLabel("Choose microphone")
   }
 
   var captureControls: some View {
@@ -1029,7 +1035,7 @@ struct SessionView: View {
         if book.active != nil {
           HStack {
             Button { browsingPrivate = false } label: {
-              Label(localTrack.description ?? (mic.active ? "Return to live transcript" : "Return to paused transcript"),systemImage:"waveform")
+              Label(localTrack.status ?? (mic.active ? "Return to live transcript" : "Return to paused transcript"),systemImage:"waveform")
             }.buttonStyle(InkAction())
             StageButton(label:"Stop",icon:"stop.fill",destructive:true,perform:stopTranscript).disabled(ending || mic.finishing)
           }.padding(.vertical,18)
@@ -1328,9 +1334,9 @@ extension SessionView {
     let rows = records.map(\.message).sorted { ($0.entry.ms,$0.id) < ($1.entry.ms,$1.id) }
     let expanded = book.expanded.contains(id)
     let speaking = mic.active && mic.status == Activity.speech.rawValue
-    let status = !mic.problem.isEmpty ? mic.problem : mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Paused"
+    let status = !mic.problem.isEmpty ? "Check Audio" : mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Paused"
     let title = book.items.first(where:{ $0.id == id })?.text ?? ""
-    let state = localTrack.description.map { $0 + " · " + (mic.problem.isEmpty ? (mic.active ? "Mic on" : "Mic muted") : mic.problem) } ?? status
+    let state = localTrack.status ?? status
     let editor = StenoHeadline(pilot:pilot,book:book,id:id,initial:initialTags,draft:$liveTitle)
     return LiveStage(title:title,headline:AnyView(editor.disabled(ending).id(id)),status:ending ? "Finishing…" : state,
       people:[],rows:rows,

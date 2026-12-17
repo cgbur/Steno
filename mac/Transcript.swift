@@ -458,15 +458,16 @@ struct TranscriptPage: View {
     let echo = row.messages.contains { echoes.contains($0.id) }
     let editable = row.messages.contains(where: \.canRedact)
     let accented = emphasizeEdits && editable
-    return Menu {
-      ForEach(row.messages.filter { !$0.entry.pending }) { phrase in
-        Section((solo ? "" : phrase.display + " · ") + phrase.date.formatted(date: .abbreviated, time: .standard)) {
-          if echoes.contains(phrase.id) { Text("Possible echo from another microphone") }
-          Text(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
-          if allowEdits && phrase.canRedact {
-            Button("Edit…") { edit(phrase) }
-            Button("Redact", role: .destructive) { redact(phrase) }
-          }
+    return ActionButton { menu in
+      for phrase in row.messages where !phrase.entry.pending {
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+        let prefix = solo ? "" : phrase.display + " · "
+        menu.info(prefix + phrase.date.formatted(date:.abbreviated,time:.standard))
+        if echoes.contains(phrase.id) { menu.info("Possible echo") }
+        menu.info(clock(phrase.entry.ms) + "  " + String(phrase.entry.text.prefix(50)))
+        if allowEdits && phrase.canRedact {
+          menu.option("Edit…") { edit(phrase) }
+          menu.option("Redact",destructive:true) { redact(phrase) }
         }
       }
     } label: {
@@ -475,8 +476,7 @@ struct TranscriptPage: View {
         if echo { Image(systemName:"square.on.square").font(.caption2).accessibilityLabel("Possible echo") }
       }
         .foregroundStyle(accented ? StageInk.accent : Color.secondary)
-    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-      .tint(solo && !accented ? .secondary : StageInk.accent)
+    }.fixedSize().accessibilityLabel("Phrase options at " + clock(row.first.entry.ms))
       .disabled(row.messages.allSatisfy { $0.entry.pending } || (emphasizeEdits && !editable))
       .help(echo ? "Possible echo from another microphone. Both versions are kept." : emphasizeEdits ? (editable ? "Edit or redact this phrase" : "Only the speaker can make changes") : "Phrase times, edits and redaction")
   }

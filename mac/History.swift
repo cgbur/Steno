@@ -343,9 +343,8 @@ final class Notebook: ObservableObject {
     guard let id = active else { return }
     let duration = max(accumulated, children[id]?.map(\.ms).max() ?? 0)
     guard write("stop", id: id, ms: duration) != nil else { return }
-    expanded.removeAll { $0 == id }
-    children[id] = nil
     active = nil
+    collapse(id)
     pending = []
     waitingMarks = []
     st_reset()
@@ -459,6 +458,12 @@ final class Notebook: ObservableObject {
 
   func collapse(_ id: UInt64) {
     expanded.removeAll { $0 == id }
+    // The live outline and its pending edits still need this recording's rows.
+    // Finished transcripts can reopen from their newest encrypted page.
+    guard active != id else { return }
+    children[id] = nil
+    marks[id] = nil
+    more.remove(id)
   }
 
   func setPeople(_ names: [String], for id: UInt64) throws {

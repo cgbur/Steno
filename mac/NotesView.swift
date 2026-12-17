@@ -138,18 +138,18 @@ struct NotesView: View {
         Image(systemName: "link").frame(width: 32, height: 36).contentShape(Rectangle())
       }.buttonStyle(.plain).foregroundStyle(.secondary).help("Copy thread link")
         .accessibilityLabel("Copy thread link")
-      Menu {
-        Button("Copy Transcript") {
+      ActionButton { menu in
+        menu.option("Copy Transcript") {
           do { TranscriptCopy.copy(try HistoryDB.transcript(item.id)) }
           catch { copyError = true }
         }
-        Divider()
+        menu.addItem(.separator())
         if item.people?.isEmpty == false {
-          Button("Edit saved labels…") { people(item) }
+          menu.option("Edit saved labels…") { people(item) }
         }
-        Button("Rename…") { title = item.text; renaming = item }
-        Button("Delete transcript…", role: .destructive) { deleting = item }.disabled(book.active == item.id)
-      } label: { Image(systemName: "ellipsis").frame(width:32,height:36).contentShape(Rectangle()) }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().tint(.secondary).help("Transcript options")
+        menu.option("Rename…") { title = item.text; renaming = item }
+        menu.option("Delete transcript…",enabled:book.active != item.id,destructive:true) { deleting = item }
+      } label: { Image(systemName: "ellipsis").frame(width:32,height:36).contentShape(Rectangle()) }.foregroundStyle(.secondary).accessibilityLabel("Transcript options").help("Transcript options")
     }.padding(.horizontal,10)
       .background(Color.primary.opacity(hovered == item.id ? 0.05 : open ? 0.028 : 0),in:RoundedRectangle(cornerRadius:12))
       .onHover { inside in
@@ -218,6 +218,10 @@ struct NotesView: View {
           Color.clear.frame(height: 1).id("last")
         }.id(book.active).padding(.vertical, activeOnly ? 16 : 6).padding(.trailing, 16)
       }
+      // Expanding or collapsing a saved transcript can remove thousands of
+      // points of height. Discard the stale viewport along with those pages.
+      // New phrases and paging keep the same scroll view.
+      .id(activeOnly ? [] : book.expanded)
       .onScrollPhaseChange { _, phase in
         if phase == .interacting { following = false }
         if phase == .idle && !awayFromEnd { following = true }
@@ -239,6 +243,19 @@ struct NotesView: View {
         if let active = book.active, previous.contains(active), !expanded.contains(active) {
           selected = nil; following = true
           DispatchQueue.main.async { reader.scrollTo("last", anchor: .bottom) }
+        } else if !activeOnly, book.target == nil {
+          // A deep search jump can leave LazyVStack's old scroll offset past
+          // the end when the document is unloaded. Anchor back to its header.
+          let closed = previous.last { !expanded.contains($0) }
+          let opened = expanded.last { !previous.contains($0) }
+          if let id = opened ?? closed, id != book.active {
+            selected = nil
+            let jump = book.jump
+            DispatchQueue.main.async {
+              guard book.jump == jump, book.target == nil, book.items.contains(where:{ $0.id == id }) else { return }
+              reader.scrollTo(id, anchor:.top)
+            }
+          }
         }
       }
       .onChange(of: book.revision, initial: true) { _, _ in

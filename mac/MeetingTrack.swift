@@ -13,10 +13,9 @@ import SwiftUI
 
   var pausedSource: MeetingSource?
   var active: Bool { engine != nil }
-  var description: String? {
-    if !issue.isEmpty { return issue }
-    guard let source else { return nil }
-    return preparing ? "Connecting to " + source.name + "…" : "Audio from " + source.name
+  var status: String? {
+    if !issue.isEmpty { return "Check Audio" }
+    return preparing ? "Connecting…" : nil
   }
 
   func start(_ selected: MeetingSource, receive: @escaping (String, UInt64) -> Void) {

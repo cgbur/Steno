@@ -52,11 +52,11 @@ struct MessageOptions: View {
   let remove: () -> Void
   var standalone = false
   var body: some View {
-    Menu {
-      Button("Edit…", action: edit)
-      Divider()
-      Button(standalone ? "Delete note…" : "Redact", role: .destructive, action: remove)
+    ActionButton { menu in
+      menu.option("Edit…",run:edit)
+      menu.addItem(.separator())
+      menu.option(standalone ? "Delete note…" : "Redact",destructive:true,run:remove)
     } label: { Image(systemName: "ellipsis").frame(width: 22, height: 16) }
-      .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Message options")
+      .accessibilityLabel("Message options").help("Message options")
   }
 }
