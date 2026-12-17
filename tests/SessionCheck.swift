@@ -90,9 +90,18 @@ extension SessionView {
     panel = nil
     select(.library)
     await SessionCheck.render("active-channel",compact:true)
+    browse(.maya)
+    precondition(person == .maya && panel == nil && room == .library)
+    await SessionCheck.render("person-home",compact:true)
+    select(.library)
     let invitation = live[.group]!
     joinDemo(invitation,withMic:true)
     precondition(!mic.active && demoMic.contains(invitation) && messages.last?.author == "You")
+    select(.library)
+    joinDemo(preview:true)
+    precondition(switchAction != nil && simulations == [invitation])
+    switchAction = nil
+    select(invitation)
     endDemo()
     precondition(!mic.active && demoMic.isEmpty && live[.group] == invitation)
     conversations[invitation] = nil

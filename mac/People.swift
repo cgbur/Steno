@@ -168,7 +168,7 @@ struct PeopleEditor: View {
           guard add(draft) else { return }
           do { try book.setPeople(selected, for: record.id); dismiss() }
           catch { self.error = "Couldn’t save names. Your transcript is unchanged." }
-        }.buttonStyle(.borderedProminent).keyboardShortcut("s", modifiers: .command)
+        }.buttonStyle(InkAction()).keyboardShortcut("s", modifiers: .command)
       }
     }.frame(width: 378).padding(24)
       .onAppear {

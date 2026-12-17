@@ -25,6 +25,8 @@ import SwiftUI
   private var heartbeat: Task<Void,Never>?
   func stop() {
     generation = UUID()
+    entering = nil
+    wantsMic = false
     approvedRoom = nil
     mic.stop()
     login?.cancel()
@@ -179,10 +181,28 @@ import SwiftUI
         #endif
       }
     default:
+      entering = nil
+      wantsMic = false
       mic.stop()
       issue = "The relay declined a request. Reconnect to check access."
     }
   }
+  func begin(with readers:Set<String>) {
+    guard let roster, roster.joined == nil, entering == nil, !readers.isEmpty,
+          !readers.contains(roster.me), readers.allSatisfy({ id in
+            roster.member(id).map { vault?.verified($0) == true } == true
+          }) else { return }
+    let audience = readers.union([roster.me])
+    if let existing = roster.rooms.first(where:{ Set($0.readers) == audience }) {
+      enter(existing,withMic:false)
+      return
+    }
+    let room = PilotRoom(room:freshCode(), readers:audience.sorted(), joined:[])
+    entering = room
+    wantsMic = false
+    send(["action":"start","room":room.id,"readers":room.readers])
+  }
+
   // Joining only announces presence. A matching acknowledgement can present a
   // local consent dialog once, never enable capture on the relay's authority.
   func enter(_ room: PilotRoom, withMic: Bool) {

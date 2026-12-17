@@ -161,11 +161,11 @@ struct OfflinePreview: View {
       if model.busy { ProgressView().controlSize(.small) }
       switch copy.stage {
       case .writing:
-        Button("Take both speakers offline") { model.send("close") }.buttonStyle(.borderedProminent)
+        Button("Take both speakers offline") { model.send("close") }.buttonStyle(InkAction())
       case .waiting:
-        Button("Open Nora’s copy") { model.send("receive") }.buttonStyle(.borderedProminent)
+        Button("Open Nora’s copy") { model.send("receive") }.buttonStyle(InkAction())
       case .received:
-        Button("Copy thread link…") { consent = true }.buttonStyle(.borderedProminent)
+        Button("Copy thread link…") { consent = true }.buttonStyle(InkAction())
       }
     }
   }

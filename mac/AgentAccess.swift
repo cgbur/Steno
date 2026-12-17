@@ -189,7 +189,7 @@ struct ThreadLinkConsent: View {
         Button("Allow and copy link") {
           do { try access.copyLink(source); dismiss() }
           catch { failed = true }
-        }.buttonStyle(.borderedProminent)
+        }.buttonStyle(InkAction())
       }
     }.padding(24).frame(width: 425)
   }

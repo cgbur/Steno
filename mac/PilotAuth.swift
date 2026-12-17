@@ -17,8 +17,10 @@ struct PilotConfig: Decodable {
   struct Credentials: Decodable { let client_id, client_secret: String }
   var endpoint: URL { URL(string: "wss://\(api).execute-api.us-west-2.amazonaws.com/pilot")! }
   static let current: PilotConfig? = {
+    let local = URL.applicationSupportDirectory.appendingPathComponent("Steno Pilot/Pilot.json")
     guard let url = Bundle.main.url(forResource: "Pilot", withExtension: "json")
-      ?? ProcessInfo.processInfo.environment["STENO_PILOT_FILE"].map({ URL(fileURLWithPath: $0) }),
+      ?? ProcessInfo.processInfo.environment["STENO_PILOT_FILE"].map({ URL(fileURLWithPath: $0) })
+      ?? (FileManager.default.fileExists(atPath:local.path) ? local : nil),
       let data = try? Data(contentsOf: url), let config = try? JSONDecoder().decode(Self.self, from: data),
       config.api.range(of: "^[a-z0-9]{10}$", options: .regularExpression) != nil,
       config.installed.client_id.hasSuffix(".apps.googleusercontent.com") else { return nil }

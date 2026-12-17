@@ -4,10 +4,9 @@ struct NotesView: View {
   @ObservedObject var book: Notebook
   let people: (Record) -> Void
   let share: (Record) -> Void
-  let captureTitle: String
-  let speaking: Bool
   let wide: Bool
   let edit: (Message, UInt64?) -> Void
+  var activeOnly = false
   @ViewState private var renaming: Record?
   @ViewState private var deleting: Record?
   @ViewState private var title = ""
@@ -34,16 +33,15 @@ struct NotesView: View {
       Button { book.toggle(item) } label: {
         HStack(spacing: 10) {
           Image(systemName: book.expanded.contains(item.id) ? "chevron.down" : "chevron.right").foregroundStyle(.secondary)
-          Image(systemName: "waveform").foregroundStyle(Color.accentColor)
           VStack(alignment: .leading, spacing: 4) {
-            Text(item.text.isEmpty ? (item.preview ?? item.title) : item.title).font(.headline).lineLimit(1)
+            Text(item.text.isEmpty ? (item.preview ?? item.title) : item.title).font(.system(size:20,weight:.medium,design:.serif)).lineLimit(1)
             if let names = item.people, !names.isEmpty {
               Text(verbatim: names.joined(separator: ", ")).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
           }
           Spacer()
           if book.active != item.id && book.expanded.contains(item.id) { Text(clock(item.ms)).monospacedDigit().foregroundStyle(.secondary) }
-          Text(item.date, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
+          Text(item.date, format: .dateTime.month().day().hour().minute()).font(.callout).foregroundStyle(.secondary)
         }.contentShape(Rectangle())
       }.buttonStyle(.plain).help(item.id == book.active ? "Hide live words" : "Toggle transcript")
       Button { share(item) } label: {
@@ -77,13 +75,13 @@ struct NotesView: View {
         }
         let blocks = moments(item.id)
         if blocks.isEmpty {
-          if item.id != book.active { Text("No speech").foregroundStyle(.secondary) }
+          Text(activeOnly ? "Ready for the first phrase" : "No speech").foregroundStyle(.secondary)
         } else {
           TranscriptPage(blocks: blocks, wide: wide, highlight: selected, solo: true,
             edit: { edit($0, item.id) }, redact: { book.redact($0.id, parent: item.id) },
             visibility: { id, shown in
               if shown { seen.insert(id); visible.insert(id) } else { visible.remove(id) }
-            }, selecting: { following = false })
+            }, selecting: { following = false }).environment(\.liveNames, ["You"])
         }
       } else if !item.text.isEmpty {
         Text(item.preview ?? "No speech").foregroundStyle(.secondary).lineLimit(2)
@@ -108,27 +106,19 @@ struct NotesView: View {
     ScrollViewReader { reader in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 12, pinnedViews: [.sectionHeaders]) {
-          if book.more.contains(0) {
-            Button("Load older items") { book.reload(older: true); following = false }
-          }
-          ForEach(book.items.reversed()) { item in
-            if item.id == book.active {
-              Section {
-                VStack(alignment: .leading, spacing: 12) { row(item) }.id(item.id)
-              } header: {
-                VoiceEntry(title: captureTitle, date: item.date, expanded: book.expanded.contains(item.id),
-                           speech: (book.children[item.id] ?? []).reversed().map(\.message), speaking: speaking) {
-                  following = true
-                  book.toggle(item)
-                }.contextMenu {
-                  Button("Copy Transcript") {
-                    do { TranscriptCopy.copy(try HistoryDB.transcript(item.id)) }
-                    catch { copyError = true }
-                  }
-                }.padding(.vertical, 6).background(.background)
-              }
-            } else {
-              VStack(alignment: .leading, spacing: 12) { row(item) }.id(item.id)
+          if activeOnly {
+            if let active = book.active, let item = book.items.first(where: { $0.id == active }) {
+              row(item).id(item.id)
+            }
+          } else {
+            ForEach(book.items.filter { $0.id != book.active }) { item in
+              VStack(alignment: .leading, spacing: 8) {
+                row(item)
+                Divider().opacity(0.55)
+              }.id(item.id)
+            }
+            if book.more.contains(0) {
+              Button("Load older items") { book.reload(older: true); following = false }
             }
           }
           Color.clear.frame(height: 1).id("last")
@@ -158,7 +148,7 @@ struct NotesView: View {
         }
       }
       .onChange(of: book.revision, initial: true) { _, _ in
-        if following { DispatchQueue.main.async { if following { reader.scrollTo("last", anchor: .bottom) } } }
+        if activeOnly && following { DispatchQueue.main.async { if following { reader.scrollTo("last", anchor: .bottom) } } }
       }
       .overlay {
         if book.items.isEmpty {
@@ -172,7 +162,7 @@ struct NotesView: View {
         }
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
-        if !following && awayFromEnd {
+        if activeOnly && !following && awayFromEnd {
           Button {
             selected = nil; following = true; reader.scrollTo("last", anchor: .bottom)
           } label: {
@@ -183,7 +173,7 @@ struct NotesView: View {
         }
       }
       .overlay(alignment: .bottomTrailing) {
-        if following, wide, let active = book.active, book.expanded.contains(active), let note = liveNotes.first(where: { !$0.removed }), seen.contains(note.id), !visible.contains(note.id) {
+        if activeOnly, following, wide, let active = book.active, book.expanded.contains(active), let note = liveNotes.first(where: { !$0.removed }), seen.contains(note.id), !visible.contains(note.id) {
           Button {
             following = false; selected = note.id; reader.scrollTo(locate(note.id), anchor: .center)
           } label: {

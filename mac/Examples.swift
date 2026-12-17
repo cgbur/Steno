@@ -120,6 +120,7 @@ struct ExampleShelf: View {
   let audiences: [Room:DemoAudience]
   let open: (Room) -> Void
   let review: (([String]) -> Void)?
+  var person: String? = nil
   @ViewState private var selected = Set<String>()
 
   private func speakers(_ target: Room) -> [String] {
@@ -134,14 +135,14 @@ struct ExampleShelf: View {
     }
   }
   var body: some View {
-    let results = archives.filter { selected.isSubset(of: speakers($0)) }
+    let results = archives.filter { selected.isSubset(of: speakers($0)) && (person == nil || speakers($0).contains(person!)) }
     let summary = people.filter(selected.contains).joined(separator: " + ")
     VStack(alignment: .leading, spacing: 12) {
-      if let review { StartAgain(groups: StartAgain.ranked(archives.map(speakers)), review: review) }
+      if person == nil, let review { StartAgain(groups: StartAgain.ranked(archives.map(speakers)), review: review) }
       HStack {
-        Text("Past transcripts").font(.title3.weight(.semibold))
+        Text(person == nil ? "Past transcripts" : "Together").font(.title3.weight(.semibold))
         Spacer()
-        Menu {
+        if person == nil { Menu {
           ForEach(people, id: \.self) { name in
             Button { if !selected.insert(name).inserted { selected.remove(name) } } label: {
               if selected.contains(name) { Label(name, systemImage: "checkmark") }
@@ -152,11 +153,11 @@ struct ExampleShelf: View {
           Button("Clear filter") { selected = [] }.disabled(selected.isEmpty)
         } label: {
           Label(summary.isEmpty ? "Filter" : summary, systemImage: "line.3.horizontal.decrease")
-        }.menuStyle(.borderlessButton).fixedSize()
+        }.menuStyle(.borderlessButton).fixedSize() }
         Text(results.count.formatted()).foregroundStyle(.secondary)
       }.padding(.top, 12)
       if results.isEmpty {
-        Text("No past transcripts with everyone selected.").foregroundStyle(.secondary)
+        Text(person.map { "No transcripts with \($0) yet." } ?? "No past transcripts with everyone selected.").foregroundStyle(.secondary)
       }
       ForEach(results, id: \.self) { target in
         Button { open(target) } label: {

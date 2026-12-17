@@ -8,6 +8,8 @@ struct PilotView: View {
   @ViewState private var chosen = Set<String>()
   @ViewState private var verify: PilotMember?
   @ViewState private var query = ""
+  @ViewState private var contact: String?
+  @ViewState private var composing = false
   @ViewState private var history: String?
   @FocusState private var finding: Bool
   var body: some View {
@@ -27,6 +29,100 @@ struct PilotView: View {
       }
   }
 
+  private func begin(_ ids:Set<String>) {
+    pilot.begin(with:ids)
+    chosen.removeAll()
+    composing = false
+    query = ""
+  }
+
+  @ViewBuilder private func directory(_ roster:PilotRoster) -> some View {
+    let person = contact.flatMap { roster.member($0) }
+    HStack {
+      if composing || person != nil {
+        StageButton(label:"All",icon:"chevron.left") {
+          contact = nil; composing = false; chosen.removeAll(); query = ""
+        }
+      }
+      if let person, !composing { Avatar(name:person.name) }
+      Text(composing ? "New transcript" : person?.name ?? "Shared transcripts")
+        .font(.system(size:22,weight:.medium,design:.serif)).lineLimit(1)
+      Spacer()
+      if !composing {
+        if let person {
+          if pilot.vault?.verified(person) == true {
+            Button("Start transcript") { begin([person.id]) }.buttonStyle(InkAction())
+          } else { Button("Verify device…") { verify = person }.buttonStyle(InkAction()) }
+        }
+        StageButton(label:"New transcript",icon:"square.and.pencil",iconOnly:true,selected:true) {
+          chosen.removeAll()
+          if let person, pilot.vault?.verified(person) == true { chosen.insert(person.id) }
+          composing = true; query = ""; finding = true
+        }
+      }
+    }.disabled(pilot.entering != nil)
+    ScrollView {
+      VStack(alignment:.leading,spacing:14) {
+        if !composing {
+          ForEach(roster.rooms.filter { person == nil || $0.readers.contains(person!.id) }) { room in
+            let names = room.joined.compactMap { roster.member($0)?.name }
+            OpenThread(title:"Shared transcript",names:names,joined:false,disabled:pilot.entering != nil,
+                       withMic:{ pilot.enter(room,withMic:true) }) { pilot.enter(room,withMic:false) }
+          }
+        }
+        if composing || person == nil {
+          TextField("Find people",text:$query).textFieldStyle(.roundedBorder).focused($finding)
+          ForEach(roster.members.filter { m in m.id != roster.me && (query.isEmpty || PeopleIndex.score(query,names:[m.name]) != nil) }) { m in
+            Button {
+              if !composing { contact = m.id; query = "" }
+              else if pilot.vault?.verified(m) != true { verify = m }
+              else if !chosen.insert(m.id).inserted { chosen.remove(m.id) }
+            } label: {
+              HStack(spacing:12) {
+                Avatar(name:m.name)
+                Text(m.name).fontWeight(.medium)
+                Spacer()
+                if composing && pilot.vault?.verified(m) != true { Text("Verify device…") }
+                else { Image(systemName:composing ? chosen.contains(m.id) ? "checkmark.circle.fill" : "circle" : "chevron.right") }
+              }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+          }
+          if roster.members.count == 1 { Text("Invite someone to share your first transcript.").foregroundStyle(.secondary) }
+        }
+        if !composing { historyList(roster,person:person) }
+      }.padding(.trailing,12)
+    }
+    if composing {
+      HStack {
+        Text(roster.members.filter { chosen.contains($0.id) }.map(\.name).formatted(.list(type:.and))).lineLimit(1)
+        Spacer()
+        Button("Start transcript") { begin(chosen) }.buttonStyle(InkAction()).disabled(chosen.isEmpty || pilot.entering != nil)
+      }
+    }
+    Button("Find people") { contact = nil; finding = true }.keyboardShortcut("k").frame(height:0).hidden()
+  }
+
+  @ViewBuilder private func historyList(_ roster:PilotRoster,person:PilotMember?) -> some View {
+    let active = Set(roster.rooms.map(\.id))
+    let lines = Array(pilot.vault?.store.lines.values ?? [:].values)
+    let groups = Dictionary(grouping:lines.filter { line in
+      !active.contains(line.room) && (person.map { line.readers.contains($0.id) } ?? true)
+    },by:\.room)
+    let past = groups.compactMap { $0.value.min { $0.date < $1.date } }.sorted { $0.date > $1.date }
+    if !past.isEmpty { Text("Saved on this Mac").font(.headline).padding(.top,10) }
+    else if person != nil { Text("No past transcripts together yet.").foregroundStyle(.secondary) }
+    ForEach(past) { line in
+      Button { history = line.room } label: {
+        HStack {
+          Text(line.text).font(.system(size:17,design:.serif)).lineLimit(1)
+          Spacer()
+          Text(line.date,style:.date).foregroundStyle(.secondary)
+          Image(systemName:"chevron.right")
+        }.contentShape(Rectangle())
+      }.buttonStyle(.plain)
+    }
+  }
+
   private var lobby: some View {
     VStack(alignment:.leading,spacing:18) {
       HStack {
@@ -41,56 +137,7 @@ struct PilotView: View {
           Button("Back to workspace",systemImage:"chevron.left"){self.history = nil}.buttonStyle(.plain)
           ScrollView { PilotText(pilot:pilot,roster:roster,room:history) }
         } else {
-          ScrollView {
-            VStack(alignment:.leading,spacing:16) {
-              ForEach(roster.rooms) { room in
-                let names = room.joined.compactMap { roster.member($0)?.name }
-                OpenThread(title: "Shared transcript", names:names, joined:false) {
-                  pilot.send(["action":"join","room":room.id])
-                }
-              }
-              TextField("Find people",text:$query).textFieldStyle(.roundedBorder).focused($finding)
-              ForEach(roster.members.filter { m in m.id != roster.me && (query.isEmpty || PeopleIndex.score(query,names:[m.name]) != nil) }) { m in
-                HStack(spacing:12) {
-                  Avatar(name:m.name)
-                  Text(m.name).fontWeight(.medium)
-                  Spacer()
-                  if pilot.vault?.verified(m) == true {
-                    Button(chosen.contains(m.id) ? "Selected" : "Select") {
-                      if !chosen.insert(m.id).inserted { chosen.remove(m.id) }
-                    }
-                  } else { Button("Verify device…") { verify = m } }
-                }
-              }
-              if roster.members.count == 1 {
-                Text("Invite someone to share your first transcript.").foregroundStyle(.secondary)
-              }
-              let active = Set(roster.rooms.map(\.id))
-              let lines = Array(pilot.vault?.store.lines.values ?? [:].values)
-              let groups = Dictionary(grouping:lines.filter { !active.contains($0.room) },by:\.room)
-              let past = groups.compactMap { $0.value.min { $0.date < $1.date } }.sorted { $0.date > $1.date }
-              if !past.isEmpty { Text("Saved on this Mac").font(.headline).padding(.top,10) }
-              ForEach(past) { line in
-                Button { history = line.room } label: {
-                  HStack {
-                    Text(line.text).lineLimit(1)
-                    Spacer()
-                    Text(line.date,style:.date).foregroundStyle(.secondary)
-                    Image(systemName:"chevron.right")
-                  }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-              }
-            }.padding(.trailing,12)
-          }
-          HStack {
-            Text(roster.members.filter { chosen.contains($0.id) }.map(\.name).formatted(.list(type:.and))).lineLimit(1)
-            Spacer()
-            Button("Start transcript") {
-              pilot.send(["action":"start","room":freshCode(),"readers":Array(chosen.union([roster.me]))])
-              chosen.removeAll()
-            }.buttonStyle(.borderedProminent).disabled(chosen.isEmpty)
-          }
-          Button("Find people") { finding = true }.keyboardShortcut("k").frame(height:0).hidden()
+          directory(roster)
         }
       } else {
         Spacer()
@@ -101,7 +148,7 @@ struct PilotView: View {
           SecureField("Invitation code for first sign-in",text:$invite).textFieldStyle(.roundedBorder).frame(width:300)
           Button(pilot.connecting ? "Connecting…" : "Sign in with Google") {
             pilot.connect(config,invite:invite.trimmingCharacters(in:.whitespacesAndNewlines));invite = ""
-          }.disabled(pilot.connecting).buttonStyle(.borderedProminent).controlSize(.large)
+          }.disabled(pilot.connecting).buttonStyle(InkAction()).controlSize(.large)
           Text(config.endpoint.host ?? "").font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth:.infinity)
         Spacer()

@@ -93,6 +93,9 @@ struct SessionView: View {
     Room.all.map { ($0, Library.seed($0)) })
   @ViewState private var audiences: [Room:DemoAudience] = [:]
   @ViewState private var readingPractice = Set<Room>()
+  @ViewState private var person: DemoAudience.Reader?
+  @ViewState private var browsingPrivate = false
+  @ViewState private var switchAction: (() -> Void)?
   @ViewState private var hikingStep = 0
   @ViewState private var demoMic = Set<Room>()
   @ViewState private var simulations = Set<Room>()
@@ -161,7 +164,15 @@ struct SessionView: View {
     return available + Appearance.allCases.map(Action.theme)
   }
 
+  func browse(_ reader: DemoAudience.Reader?) {
+    guard let reader else { openPeople([]); return }
+    select(.library)
+    person = reader
+  }
+
   func select(_ target: Room) {
+    person = nil
+    if target == .solo { browsingPrivate = false }
     room = target
     highlight = nil
     if target == .solo { book.open() }
@@ -211,6 +222,7 @@ struct SessionView: View {
   func reveal(_ record: Record) {
     panel = nil
     select(.solo)
+    browsingPrivate = book.active != nil && (record.parent ?? record.id) != book.active
     if record.kind == "session" && !book.expanded.contains(record.id) { book.toggle(record) }
     DispatchQueue.main.async { book.reveal(record) }
   }
@@ -239,7 +251,7 @@ struct SessionView: View {
   }
 
   func openPeople(_ readers: Set<DemoAudience.Reader>) {
-    if demo, let existing = live[.night], audiences[existing] != nil {
+    if demo, let existing = live[.night], audiences[existing] != nil, !readers.isEmpty {
       if let person = readers.first, readers.count == 1, audiences[existing]?.choices.contains(person) == true {
         audiences[existing]?.selected = person
       }
@@ -252,8 +264,24 @@ struct SessionView: View {
     panel = .directory
   }
 
+  private func switchIfNeeded(to target:Room?, then action:@escaping () -> Void) -> Bool {
+    guard let prior = simulations.first, prior != target else { return false }
+    switchAction = {
+      guard simulations.contains(prior) else { return }
+      leaveDemo(prior)
+      action()
+    }
+    return true
+  }
+
   func startShared() {
-    guard demo, panel == .directory, live[.night] == nil, !selectedReaders.isEmpty else { return }
+    guard demo, panel == .directory, !selectedReaders.isEmpty else { return }
+    if let existing = live[.night], Set(audiences[existing]?.readers ?? []) == selectedReaders {
+      panel = nil
+      select(existing)
+      return
+    }
+    if switchIfNeeded(to:nil,then:startShared) { return }
     let target = Room(destination: .night, day: nil, simulatedAt: Date().addingTimeInterval(-90),
                       directoryDemo: true)
     conversations[target] = []
@@ -271,6 +299,7 @@ struct SessionView: View {
     let start = now.addingTimeInterval(preview ? -180 : 0)
     if let invited, live[invited.destination] != invited { return }
     let target = invited ?? current ?? Room(destination: .night, day: nil, simulatedAt: start)
+    if switchIfNeeded(to:target,then:{ joinDemo(invited,preview:preview,withMic:withMic) }) { return }
     if conversations[target] == nil {
       conversations[target] = preview && current == nil ? Room.practice(start) : target.simulation(joinedAt: now)
     }
@@ -346,13 +375,16 @@ struct SessionView: View {
 
   func endDemo() {
     guard practicing else { return }
-    let target = room
+    leaveDemo(room)
+    select(.library)
+  }
+
+  private func leaveDemo(_ target:Room) {
     demoMic.remove(target)
     simulations.remove(target)
     readingPractice.remove(target)
     // The incoming hikers example has two other participants who remain.
     if target.destination != .group { finishDemo(target) }
-    select(.library)
   }
 
   func finishDemo(_ target: Room) {
@@ -382,7 +414,7 @@ struct SessionView: View {
   }
 
   private var subtitle: String {
-    if room == .library { return "Demo library" }
+    if room == .library { return person == nil ? "Demo library" : "Shared transcripts · Demo" }
     guard let audience = audiences[room], practicing && audience.custom else { return room.name + "  ·  Demo" }
     let names = audience.readers.map(\.first)
     return names.isEmpty ? "Only you  ·  Demo" : "With " + names.formatted(.list(type: .and)) + "  ·  Demo"
@@ -390,13 +422,16 @@ struct SessionView: View {
 
   var header: some View {
     HStack(spacing: 12) {
-      if demo && room != .library {
-        Button { select(.library) } label: { Image(systemName: "chevron.left") }
+      if room == .library, let person {
+        Button { self.person = nil } label: { Image(systemName:"chevron.left") }.buttonStyle(.plain)
+        Avatar(name:person.rawValue,size:40)
+      } else if demo && room != .library {
+        Button { room = .library } label: { Image(systemName: "chevron.left") }.buttonStyle(.plain)
           .help("Browse examples without leaving")
       }
       VStack(alignment: .leading, spacing: 3) {
-        Text(room == .solo || room == .library ? room.name : room.title)
-          .font(.system(size: 23, weight: .semibold)).lineLimit(1)
+        Text(room == .library ? person?.rawValue ?? room.name : room == .solo ? room.name : room.title)
+          .font(.system(size: 26, weight: .medium,design:.serif)).lineLimit(1)
         if demo {
           Text(subtitle).lineLimit(1).help(subtitle)
             .font(.callout).foregroundStyle(.secondary)
@@ -412,15 +447,25 @@ struct SessionView: View {
           .accessibilityLabel("Edit people in this transcript")
       }
       AccessIndicator(access: access)
-      if room == .library && actions.contains(.pair) {
+      if room == .library && person == nil && actions.contains(.pair) {
         Menu("Try sharing") {
           if current == nil { Button("Practice transcript…") { panel = .invite } }
           Button("Offline delivery…") { perform(.offline) }
           Button("Pairing demo…") { perform(.pair) }
         }.fixedSize()
       }
-      if room == .library && current == nil {
-        Button("Start with people…") { openPeople([]) }.buttonStyle(.borderedProminent)
+      if room == .library {
+        if let person {
+          Button {
+            selectedReaders = [person]
+            panel = .directory
+            startShared()
+          } label: { Label("Start with " + person.first,systemImage:"waveform") }.buttonStyle(InkAction())
+        }
+        Button { selectedReaders = person.map { [$0] } ?? []; panel = .directory } label: {
+          Label("New transcript", systemImage:"square.and.pencil")
+            .fontWeight(.medium).labelStyle(.iconOnly).frame(width:35,height:35).background(.primary.opacity(0.07),in:Circle())
+        }.buttonStyle(.plain).help("New transcript with people (⇧⌘R)")
       }
       if audiences[room] != nil {
         Button { panel = .audience } label: {
@@ -438,10 +483,13 @@ struct SessionView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
         ForEach(live.values.sorted { $0.title < $1.title }, id: \.self) { target in
-          sharedTile(target)
+          if person == nil || joinedNames(target).contains(person?.first ?? "") ||
+              audiences[target]?.readers.contains(where:{ $0 == person }) == true {
+            sharedTile(target)
+          }
         }
         ExampleShelf(archives: archives, library: conversations, audiences: audiences, open: select,
-                     review: live[.night] == nil ? reviewGroup : nil)
+                     review: live[.night] == nil ? reviewGroup : nil, person:person?.first).id(person)
       }.padding(.top, 20).padding(.trailing, 16).padding(.bottom, 22)
     }
   }
@@ -480,18 +528,12 @@ struct SessionView: View {
   }
 
   private var micButton: some View {
-    let label = mic.active ? "Mute" : !mic.problem.isEmpty ? "Retry" : book.active == nil ? "Start" : "Unmute"
-    return Button {
+    Button {
       if panel == nil, let primaryAction { perform(primaryAction) }
     } label: {
-      HStack(spacing: 5) {
-        Image(systemName: mic.active ? "mic.slash.fill" : "mic.fill")
-        Text(label == "Start" ? "Start transcript" : label)
-      }.fontWeight(.medium).padding(.horizontal, 10).frame(minWidth: book.active == nil ? 0 : 98).frame(height: 30)
-        .foregroundStyle(mic.active ? Color.primary : Color.white)
-        .background(mic.active ? Color.secondary.opacity(0.1) : Color.accentColor, in: Capsule())
-    }.buttonStyle(.plain).fixedSize().disabled(mic.finishing)
-      .help(book.active == nil ? "Start transcript (⇧⌘R)" : label + " Steno only (⇧⌘R)")
+      Label(mic.problem.isEmpty ? "Start transcript" : "Retry",systemImage:"mic.fill")
+    }.buttonStyle(InkAction()).disabled(mic.active || mic.finishing || !book.ready)
+      .help("Start a private transcript (⇧⌘R)")
   }
 
   private var micInput: some View {
@@ -526,26 +568,10 @@ struct SessionView: View {
       if mic.denied {
         Link("Open Microphone settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
       }
-      HStack(spacing: 8) {
+      HStack(spacing: 6) {
         micButton
-        if book.active != nil {
-          Button(action: stopTranscript) {
-            Image(systemName: "stop.fill").foregroundStyle(.red).frame(width: 28, height: 28)
-              .background(Color.red.opacity(0.09), in: Circle())
-          }.buttonStyle(.plain).disabled(ending || mic.finishing).help("Stop transcript").accessibilityLabel("Stop transcript")
-        }
-        if book.active != nil {
-          SpeechIndicator(active: mic.active, speaking: mic.active && mic.status == Activity.speech.rawValue)
-            .frame(width: 26, height: 28).help(mic.status)
-        }
         micInput
-        if book.active != nil {
-          Divider().frame(height: 18).padding(.horizontal, 5)
-          ThreadLinkButton { perform(.threadLink) }.padding(.horizontal, 6)
-        }
-      }.padding(11)
-        .background(.background, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary))
+      }
     }.padding(.top, 12).padding(.bottom, 20)
   }
 
@@ -634,9 +660,15 @@ struct SessionView: View {
         }
       } else if book.ready {
         NotesView(book: book, people: { item in tagging = item; panel = .people }, share: reviewLink,
-                  captureTitle: mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Muted",
-                  speaking: mic.active && mic.status == Activity.speech.rawValue, wide: wide, edit: edit)
-        captureControls.disabled(ending)
+                  wide: wide, edit: edit)
+        if book.active != nil {
+          HStack {
+            Button { browsingPrivate = false } label: {
+              Label(mic.active ? "Return to live transcript" : "Return to muted transcript",systemImage:"waveform")
+            }.buttonStyle(InkAction())
+            StageButton(label:"Stop",icon:"stop.fill",destructive:true,perform:stopTranscript).disabled(ending || mic.finishing)
+          }.padding(.vertical,18)
+        } else { captureControls.disabled(ending) }
       } else if book.problem.isEmpty {
         ProgressView("Opening encrypted notes…").frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -657,7 +689,8 @@ struct SessionView: View {
           if panel == .directory {
             DirectoryPicker(demo: demo, localNames: localLabels,
                             selection: $selectedReaders, find: { initialPerson = $0; self.panel = .search },
-                            explore: { select(.library); openPeople([]) }, start: startShared) {
+                            privateItems:book.items.filter { $0.kind == "session" },
+                            label:{ tagging = $0; self.panel = .people }, start: startShared) {
               self.panel = nil
             }.id(demo)
           } else if panel == .offline {
@@ -705,10 +738,16 @@ struct SessionView: View {
 
   var body: some View {
     Group {
-      if practicing { liveScreen } else { libraryScreen }
+      if practicing { liveScreen }
+      else if !demo, !browsingPrivate, let active = book.active { privateStage(active) }
+      else { libraryScreen }
     }.frame(minWidth: 740, minHeight: 540)
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
       .overlay { overlay }
+      .alert("Leave the current transcript?",isPresented:Binding(get:{ switchAction != nil },set:{ if !$0 {switchAction = nil} }),presenting:switchAction) { action in
+        Button("Leave and switch") { action() }
+        Button("Cancel",role:.cancel) {}
+      } message: { _ in Text("Only one shared transcript can be live at a time. Your saved words stay in the library.") }
       .sheet(isPresented: $workspace) {
         if let config = PilotConfig.current { PilotView(config: config) }
       }
@@ -760,6 +799,7 @@ struct SessionView: View {
         if newValue != .people { tagging = nil }
       }
       .onChange(of: book.active) { _, id in
+        browsingPrivate = false
         if panel == .threadLink { panel = nil }
         if access.live && access.transcript != id { access.revoke() }
       }
@@ -782,15 +822,49 @@ struct SessionView: View {
 
   private var libraryScreen: some View {
     HStack(spacing: 0) {
-      Sidebar(room: room, mic: mic, openWorkspace: { workspace = true }, directory: managedChoices.isEmpty ? DemoAudience.Reader.allCases : managedChoices, joined: simulations.sorted { $0.title < $1.title },
+      Sidebar(room: room, mic: mic, openWorkspace: { workspace = true }, directory: DemoAudience.Reader.allCases, joined: simulations.sorted { $0.title < $1.title },
               personal: book.items.filter { $0.kind == "session" && $0.id != book.active }, reveal: reveal, hasTranscript: book.active != nil,
-              stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: select, openPeople: openPeople, panel: $panel)
+              stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: select, browse: browse, person: person, panel: $panel)
       Divider()
       GeometryReader { geometry in
         detail(wide: geometry.size.width >= 790)
-          .environment(\.readingSize, 15.5 + CGFloat(zoom) * 1.5)
+          .environment(\.readingSize, 18 + CGFloat(zoom) * 1.5)
           .frame(maxWidth: 1160).frame(maxWidth: .infinity)
       }
     }
+  }
+}
+
+extension SessionView {
+  private func privateStage(_ id: UInt64) -> some View {
+    let records = (book.children[id] ?? []).reversed().filter { $0.kind == "phrase" && !$0.removed }
+    let rows = records.map(\.message)
+    let expanded = book.expanded.contains(id)
+    let speaking = mic.active && mic.status == Activity.speech.rawValue
+    let status = !mic.problem.isEmpty ? mic.problem : mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Muted"
+    return LiveStage(title:"Private transcript",status:status,people:["You"],rows:rows,
+      speaking:speaking ? "You" : nil,zoom:CGFloat(zoom),expanded:expanded,toggle:{
+        if let item = book.items.first(where:{ $0.id == id }) { book.toggle(item) }
+      },reveal:{ phrase in
+        if let record = records.first(where: { $0.id == phrase.id }) { book.reveal(record) }
+      }) {
+        StageButton(label:"Library",icon:"chevron.left") { browsingPrivate = true }
+      } trailing: {
+        AccessIndicator(access:access)
+        StageButton(label:"Label people",icon:"tag",iconOnly:true) { perform(.people) }
+        StageButton(label:"Copy thread link",icon:"link",iconOnly:true) { perform(.threadLink) }
+      } controls: {
+        SpeechIndicator(active:mic.active,speaking:speaking).frame(width:24,height:28).help(mic.status)
+        StageButton(label:mic.active ? "Mute" : "Unmute",icon:mic.active ? "mic.fill" : "mic.slash") {
+          if let primaryAction { perform(primaryAction) }
+        }.disabled(ending || mic.finishing)
+        micInput
+        StageButton(label:"Stop",icon:"stop.fill",destructive:true,perform:stopTranscript)
+          .disabled(ending || mic.finishing)
+      } reading: {
+        NotesView(book:book,people:{ tagging = $0; panel = .people },share:reviewLink,
+                  wide:true, edit:edit,activeOnly:true)
+          .environment(\.readingSize,20 + CGFloat(zoom)*1.5)
+      }
   }
 }

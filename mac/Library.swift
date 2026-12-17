@@ -109,7 +109,9 @@ struct Sidebar: View {
   let stop: () -> Void
   let storageFailed: Bool
   let select: (Room) -> Void
-  let openPeople: (Set<DemoAudience.Reader>) -> Void
+  let browse: (DemoAudience.Reader?) -> Void
+  let person: DemoAudience.Reader?
+  @Environment(\.colorScheme) private var scheme
   @Binding var panel: Panel?
 
   func shortcut(_ title: String, _ key: String, _ icon: String, _ target: Panel) -> some View {
@@ -129,11 +131,11 @@ struct Sidebar: View {
   }
 
   func item(_ target: Room) -> some View {
-    let selected = target == room
+    let selected = target == room && person == nil
     return Button { select(target) } label: {
       HStack(spacing: 10) {
         Image(systemName: target == .solo ? "note.text" : target == .library ? "square.stack" : "waveform")
-          .frame(width: 20).foregroundStyle(selected ? Color.accentColor : .secondary)
+          .frame(width: 20).foregroundStyle(selected ? StageInk.color(0,dark:scheme == .dark) : .secondary)
         VStack(alignment: .leading, spacing: 3) {
           Text(target == .solo ? "My transcripts" : target == .library ? "Shared examples" : target.title)
             .fontWeight(selected ? .semibold : .medium).lineLimit(1)
@@ -147,14 +149,14 @@ struct Sidebar: View {
         }
         Spacer()
       }.padding(.horizontal, 8).padding(.vertical, 6).contentShape(Rectangle())
-        .background(selected ? Color.accentColor.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
+        .background(selected ? StageInk.color(0,dark:scheme == .dark).opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
     }.buttonStyle(.plain)
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
       HStack {
-        Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(Color.accentColor)
+        Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(StageInk.color(0,dark:scheme == .dark))
         Text("Steno").font(.title2.bold())
         Spacer()
         Button { panel = .settings } label: { Image(systemName: "gearshape") }
@@ -172,26 +174,25 @@ struct Sidebar: View {
             .accessibilityLabel("Stop private transcript")
         }
       }
-      Button { openPeople([]) } label: {
-        HStack(spacing: 10) {
-          Image(systemName: "person.2").frame(width: 20).foregroundStyle(.secondary)
-          Text("People").fontWeight(.medium)
-          Spacer()
-          Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-        }.padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
-      }.buttonStyle(.plain)
+      if room == .solo {
+        Button { browse(nil) } label: {
+          Label("People",systemImage:"person.2").frame(maxWidth:.infinity,alignment:.leading)
+            .padding(.horizontal,9).frame(height:32).contentShape(Rectangle())
+        }.buttonStyle(.plain).help("Find or label a private transcript")
+      }
       ScrollView {
         VStack(alignment: .leading, spacing: 4) {
           if room != .solo {
-            heading("Demo directory")
+            heading("People · Demo")
             ForEach(directory, id: \.self) { reader in
-              Button { openPeople([reader]) } label: {
+              Button { browse(reader) } label: {
                 HStack(spacing: 9) {
                   Avatar(name: reader.rawValue, size: 26)
                   Text(reader.rawValue)
                   Spacer()
                 }.padding(.horizontal, 8).frame(height: 33).contentShape(Rectangle())
-              }.buttonStyle(.plain).help("Review access for " + reader.first)
+                .background(person == reader ? StageInk.color(0,dark:scheme == .dark).opacity(0.12) : .clear,in:RoundedRectangle(cornerRadius:9))
+              }.buttonStyle(.plain).help("Transcripts with " + reader.first)
             }
           } else if !personal.isEmpty { heading("Recent transcripts") }
           ForEach(personal.prefix(room == .solo ? 8 : 0)) { record in

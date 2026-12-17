@@ -7,7 +7,8 @@ struct DirectoryPicker: View {
   let localNames: [String]
   @Binding var selection: Set<Reader>
   let find: (String) -> Void
-  let explore: () -> Void
+  let privateItems: [Record]
+  let label: (Record) -> Void
   let start: () -> Void
   let close: () -> Void
   @ViewState private var query = ""
@@ -49,9 +50,9 @@ struct DirectoryPicker: View {
     let count = max(1, names.count)
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Text(demo ? "Start with people" : "People").font(.title2.weight(.semibold))
+        Text(demo ? "New transcript" : "People").font(.title2.weight(.semibold))
         Spacer()
-        Label(demo ? "Demo directory" : "On this Mac", systemImage: demo ? "person.2" : "lock")
+        Label(demo ? "Demo" : "Private labels", systemImage: demo ? "person.2" : "tag")
           .font(.callout).foregroundStyle(.secondary)
         Button(action: close) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
           .buttonStyle(.plain).help("Close (Esc)")
@@ -78,7 +79,7 @@ struct DirectoryPicker: View {
             .onChange(of: query) { _, _ in index = 0; proxy.scrollTo(0) }
         }
       } else {
-        Text("Label a transcript to find it by name. Sharing needs a server connection. You can try it with fictional people here.")
+        Text(privateItems.isEmpty ? "Once you record a transcript, you can add names here." : "Choose a transcript to add names. Only you see these labels.")
           .fixedSize(horizontal: false, vertical: true)
           .foregroundStyle(.secondary)
       }
@@ -90,15 +91,28 @@ struct DirectoryPicker: View {
         HStack {
           Text("Scripted speech. No invites or mic access.").font(.callout).foregroundStyle(.secondary)
           Spacer()
-          Button("Start demo transcript", action: start).buttonStyle(.borderedProminent)
+          Button("Start demo transcript", action: start).buttonStyle(InkAction())
             .keyboardShortcut(.return, modifiers: .command).disabled(selection.isEmpty)
         }
       } else {
-        HStack {
-          Label("Private library", systemImage: "lock").foregroundStyle(.secondary)
-          Spacer()
-          Button("Try demo directory", action: explore)
-        }
+        if !privateItems.isEmpty {
+          if !localNames.isEmpty { Text("Edit names on a transcript").font(.headline) }
+          ScrollView {
+            VStack(spacing:4) {
+              ForEach(privateItems) { item in
+                Button { label(item) } label: {
+                  HStack(spacing:10) {
+                    Image(systemName:"tag").foregroundStyle(.secondary)
+                    Text(item.text.isEmpty ? item.preview ?? item.title : item.title).lineLimit(1)
+                    Spacer()
+                    Text(item.date,format:.dateTime.month().day().hour().minute()).font(.callout).foregroundStyle(.secondary)
+                    Image(systemName:"chevron.right").font(.caption).foregroundStyle(.tertiary)
+                  }.padding(10).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+              }
+            }
+          }.frame(height:min(150,CGFloat(privateItems.count)*42))
+        } else { Button("Done",action:close).buttonStyle(InkAction()) }
       }
     }.padding(22).frame(width: 492)
       .onAppear { focused = true }

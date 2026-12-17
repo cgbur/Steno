@@ -102,3 +102,17 @@ struct StartAgain: View {
     }
   }
 }
+
+// A compact primary action for both light and dark paper.
+struct InkAction: ButtonStyle {
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.isEnabled) private var enabled
+  func makeBody(configuration:Configuration) -> some View {
+    configuration.label.font(.system(size:13,weight:.semibold))
+      .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+      .padding(.horizontal,16).frame(height:35)
+      .background(StageInk.color(0,dark:scheme == .dark),in:Capsule())
+      .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1)
+      .contentShape(Capsule())
+  }
+}
