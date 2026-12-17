@@ -33,7 +33,16 @@ final class DecoderSession {
     }
   }
 
+  // The streaming detector can carry speech confidence over a chunk boundary.
+  // Recheck short candidates in isolation on the decoder queue. A rejected
+  // phrase still completes its pending slot, just like an empty ASR result.
+  private var verifier: VoiceDetector?
+
   func decode(_ samples: [Float]) throws -> String {
+    if samples.count <= 32_000 {
+      if verifier == nil { verifier = try VoiceDetector() }
+      guard try verifier?.confirmsSpeech(samples) == true else { return "" }
+    }
     var params = transcribe_run_params()
     transcribe_run_params_init(&params)
     try "en".withCString {
@@ -69,6 +78,19 @@ final class VoiceDetector {
   deinit {
     transcribe_vad_session_free(vad)
     transcribe_model_free(model)
+  }
+
+  func confirmsSpeech(_ samples: [Float]) throws -> Bool {
+    transcribe_vad_stream_reset(vad)
+    var confident = 0
+    for start in stride(from:0,to:samples.count,by:512) where start + 512 <= samples.count {
+      let frame = samples[start..<(start+512)]
+      if try probability(frame) >= 0.5 && frame.contains(where:{ abs($0) >= 1.0 / 32768 }) {
+        confident += 1
+        if confident == 3 { return true }
+      }
+    }
+    return false
   }
 
   func probability(_ frame: ArraySlice<Float>) throws -> Float {

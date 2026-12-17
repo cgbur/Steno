@@ -498,6 +498,43 @@ extension SessionView {
     let mib = 1024 * 1024
     print("Repeated open/resize/close, 20 cycles after warm-up: baseline \(baseline/mib) MiB, highest sampled \(peak/mib) MiB")
     precondition(peak < baseline + 96 * mib)
+    overview = id
+    savedMode = .reading(nil)
+    await SessionCheck.render("saved-editor")
+    precondition(SessionCheck.transcript(in:host)?.string.contains("Proof 0 ") == true)
+    let all = try HistoryDB.transcript(id)
+    save(changeFor(all[0],parent:id),"Updated first sentence.")
+    let changed = try HistoryDB.transcript(id)
+    precondition(changed[0].entry.text == "Updated first sentence.")
+    savedMode = .trim(all[116].id)
+    await SessionCheck.render("range-editor",dark:true,short:true)
+    goBack()
+    precondition(overview == id && savedMode == .reading(all[116].id))
+    var cuts = RangeReview(rows:changed,duration:finished.ms)
+    cuts.toggle(5)
+    cuts.toggle(2,extending:true)
+    cuts.toggle(3)
+    cuts.addMatches(cuts.matching("Proof 8 "))
+    precondition(cuts.selected == Set([2,4,5,8]))
+    let thank = RangeReview(rows:["Thank you.","Thank you for your time.","THANK YOU!"].enumerated().map { index,text in
+      Message(entry:Entry(id:UInt64(index+1),ms:0,unixMS:0,pending:false,text:text,speech:true),author:"")
+    },duration:200_000)
+    precondition(thank.matching("thank you") == [0,1,2])
+    precondition(thank.matching("thank you",whole:true) == [0,2])
+    precondition(thank.tail(minutes:2) == nil)
+    cuts.clear()
+    precondition(cuts.selected.isEmpty && cuts.anchor == nil)
+    cuts.selectTail(cuts.tail(minutes:2)!)
+    precondition((90...91).contains(cuts.selected.min()!))
+    cuts.toggle(7)
+    cuts.toggle(9,extending:true)
+    try book.changeSaved(id,phrases:cuts.phrases)
+    let clean = try HistoryDB.transcript(id)
+    precondition(clean.filter { $0.fixture == .removed }.count == cuts.selected.count)
+    let after = TranscriptCopy.text(clean,timestamps:false)
+    precondition(after.contains("Proof 6 ") && !after.contains("Proof 7 ") && !after.contains("Proof 120 "))
+    goBack()
+    savedMode = .outline
     book.remove(id)
     print("Eight-minute dual-input stop, immediate reopen, echo filtering and unlabelled copy passed")
   }
@@ -672,7 +709,7 @@ extension SessionView {
         precondition(savedText == body[0].text)
         reveal(body[0])
         await SessionCheck.render("import-result")
-        precondition(overview == nil && book.expanded.contains(row.id))
+        precondition(overview == row.id && savedMode == .reading(body[0].id))
         goBack()
       }
     }
@@ -1227,6 +1264,8 @@ extension SessionView {
       precondition(!edited.contains { $0.text == "Trail marker" })
       book.redact(record.id, parent: id)
       save(change, "No restoration")
+      precondition(stalePhrase)
+      stalePhrase = false
       try! HistoryDB.open(file.path, key, false)
       let final = try! HistoryDB.call("page", id: id).rows!
       precondition(final.first { $0.id == record.id }!.removed)

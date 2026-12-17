@@ -196,6 +196,26 @@ func checkClosingPhrase(_ path: String) throws {
   let format = file.processingFormat
   let decoder = try DecoderSession()
   var results: [String] = []
+  // Even if stale streaming state passes four noisy frames through the
+  // first gate, a fresh detector should stop them before recognition.
+  var seed:UInt32 = 15
+  let noise:[Float] = (0..<(4*512)).map { _ in
+    seed = seed &* 1664525 &+ 1013904223
+    return (Float(seed)/2147483648-1)*0.003
+  }
+  var dropped = 0
+  var falseStart = Phrases(score:{ _ in 1 },activity:{ _,_ in }) { samples,_ in
+    let text = try decoder.decode(samples)
+    precondition(text.isEmpty)
+    dropped += 1
+  }
+  for _ in 0..<3 {
+    try noise.withUnsafeBufferPointer { try falseStart.push($0) }
+    try [Float](repeating:0,count:18*512).withUnsafeBufferPointer { try falseStart.push($0) }
+  }
+  try falseStart.finish()
+  precondition(dropped == 3)
+  print("Rejected three short noise clips after a simulated false speech trigger")
   let audio = try AudioPipeline(format, decoder: decoder) { text, _ in results.append(text) }
   let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length))!
   try file.read(into: pcm)

@@ -99,7 +99,7 @@ struct NotesView: View {
   @ObservedObject var book: Notebook
   @Binding var selection:TranscriptSelection
   var importing = false
-  var overview: ((Record)->Void)? = nil
+  var openSaved: ((Record,SavedMode)->Void)? = nil
   let people: (Record) -> Void
   let share: (Record) -> Void
   let wide: Bool
@@ -122,7 +122,7 @@ struct NotesView: View {
   private func moments(_ id: UInt64) -> [Moment] {
     var messages = (book.children[id] ?? []).map(\.message)
     if book.active == id { messages += book.pending }
-    return Moment.group(messages.sorted { ($0.entry.unixMS, $0.id) < ($1.entry.unixMS, $1.id) })
+    return Moment.group(messages.sorted { ($0.entry.unixMS, $0.id) < ($1.entry.unixMS, $1.id) }).filter { $0.notice?.fixture != .removed }
   }
 
   @Environment(\.calendar) private var calendar
@@ -161,7 +161,8 @@ struct NotesView: View {
         let flags = NSApp.currentEvent?.modifierFlags ?? []
         if book.active == nil && (selection.enabled || flags.contains(.command) || flags.contains(.shift)) {
           selection.toggle(item.id,among:book.selectable,extending:flags.contains(.shift))
-        } else { book.toggle(item) }
+        } else if let openSaved { openSaved(item,.reading(nil)) }
+        else { book.toggle(item) }
       } label: {
         HStack(spacing:0) {
           if selection.enabled {
@@ -190,15 +191,19 @@ struct NotesView: View {
               Text(duration).font(.callout).monospacedDigit().foregroundStyle(secondary)
             }.fixedSize().padding(.leading,12)
           }
-          if !selection.enabled {
-            Image(systemName:open ? "chevron.down" : "chevron.right")
-              .font(.caption.weight(.medium)).foregroundStyle(open ? accent : Color.secondary).frame(width:12).padding(.leading,12)
-          }
         }.frame(minHeight:48).padding(.vertical,12).contentShape(Rectangle())
       }.buttonStyle(.plain)
         .accessibilityAddTraits(checked ? .isSelected : [])
-        .help(selection.enabled ? (checked ? "Deselect" : "Select") : open ? "Collapse transcript" : "Read transcript")
-      if !selection.enabled { rowActions(item) }
+        .help(selection.enabled ? (checked ? "Deselect" : "Select") : "Open transcript")
+      if !selection.enabled {
+        Button { book.toggle(item) } label: {
+          Image(systemName:open ? "chevron.down" : "chevron.right")
+            .font(.caption.weight(.medium)).foregroundStyle(open ? accent : Color.secondary)
+            .frame(width:28,height:36).contentShape(Rectangle())
+        }.buttonStyle(TranscriptRowStyle()).help(open ? "Collapse preview" : "Expand preview")
+          .accessibilityLabel(open ? "Collapse preview" : "Expand preview")
+        rowActions(item)
+      }
     }.padding(.horizontal,10)
       .background(checked ? accent.opacity(0.12) : open ? accent.opacity(0.06) : Color.primary.opacity(hovered == item.id ? 0.055 : 0),in:RoundedRectangle(cornerRadius:11))
       .onHover { inside in
@@ -207,8 +212,8 @@ struct NotesView: View {
   }
 
   @ViewBuilder private func rowActions(_ item:Record) -> some View {
-      if let overview {
-        StageButton(label:"Overview",icon:"text.alignleft",iconOnly:!book.expanded.contains(item.id)) { overview(item) }
+      if let openSaved {
+        StageButton(label:"Overview",icon:"text.alignleft",iconOnly:!book.expanded.contains(item.id)) { openSaved(item,.outline) }
           .foregroundStyle(.secondary)
       }
       if wide && !book.expanded.contains(item.id) {
@@ -218,7 +223,11 @@ struct NotesView: View {
           .accessibilityLabel("Copy thread link")
       }
       ActionButton { menu in
-        if let overview { menu.option("Overview") { overview(item) } }
+        if let openSaved {
+          menu.option("Open Transcript") { openSaved(item,.reading(nil)) }
+          menu.option("Overview") { openSaved(item,.outline) }
+          menu.option("Redact Range…") { openSaved(item,.trim(nil)) }
+        }
         menu.option("Copy thread link…") { share(item) }
         for action in [Action.copyTranscript,.saveText] {
           menu.option(action.label,enabled:!output.busy) {

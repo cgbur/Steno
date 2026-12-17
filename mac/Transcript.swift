@@ -451,6 +451,7 @@ struct TranscriptPage: View {
   var allowEdits = true
   let edit: (Message) -> Void
   let redact: (Message) -> Void
+  var cutFrom: ((Message)->Void)? = nil
   var visibility: (UInt64, Bool) -> Void = { _, _ in }
   var selecting: () -> Void = {}
   @Environment(\.readingSize) private var readingSize
@@ -473,6 +474,9 @@ struct TranscriptPage: View {
         if allowEdits && phrase.canRedact {
           menu.option("Edit…") { edit(phrase) }
           menu.option("Redact",destructive:true) { redact(phrase) }
+          if let cutFrom, phrase.entry.speech {
+            menu.option("Redact from Here to End…") { cutFrom(phrase) }
+          }
         }
       }
     } label: {

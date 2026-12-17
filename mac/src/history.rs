@@ -205,6 +205,46 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         tx.commit()?;
         return Ok(json!({"id":thread}));
     }
+    if op == "redactRange" || op == "editSaved" {
+        // Use only the exact phrases that appeared in the review. Even a
+        // single stale correction, duplicate, or different parent aborts all.
+        let rows = q["lines"]
+            .as_array()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(invalid)?;
+        let edit = op == "editSaved";
+        if id <= 0 || edit && (rows.len() != 1 || body.is_empty()) {
+            return Err(invalid());
+        }
+        let tx = db.transaction()?;
+        {
+            let mut change = tx.prepare(
+                "UPDATE records SET body=?1,removed=?2
+                 WHERE parent=?3 AND id=?4 AND elapsed=?5 AND body=?6
+                 AND kind='phrase' AND removed=0 AND (typed=0 OR ?7)
+                 AND EXISTS(SELECT 1 FROM records WHERE id=?3 AND kind='session' AND closed=1)",
+            )?;
+            for line in rows {
+                let phrase = line["id"].as_i64().ok_or_else(invalid)?;
+                let ms = line["ms"].as_i64().ok_or_else(invalid)?;
+                let original = line["text"].as_str().ok_or_else(invalid)?;
+                if change.execute(params![
+                    if edit { body } else { "" },
+                    !edit,
+                    id,
+                    phrase,
+                    ms,
+                    original,
+                    edit
+                ])? != 1
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        tx.commit()?;
+        return Ok(json!({"id":id}));
+    }
     if op == "deleteSelected" {
         let ids = q["threads"]
             .as_array()
@@ -539,6 +579,75 @@ mod tests {
         );
         run(&mut db, &json!({"op":"delete","id":1}))?;
         assert!(run(&mut db, &edit)?["id"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn range_review_is_atomic_scoped_and_final() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir.path().join("cut"), &[26; 32], true)?;
+        run(&mut db, &json!({"op":"session","text":"Test","unixMS":1}))?;
+        for word in ["keep", "remove", "last"] {
+            run(
+                &mut db,
+                &json!({"op":"phrase","id":1,"text":word,"ms":500,"unixMS":501,"captured":true}),
+            )?;
+        }
+        let first = json!({"id":3,"text":"remove","ms":500});
+        let last = json!({"id":4,"text":"last","ms":500});
+        let cut = json!({"op":"redactRange","id":1,"lines":[first,last]});
+        assert!(run(&mut db, &cut).is_err());
+        run(&mut db, &json!({"op":"stop","id":1,"ms":1000}))?;
+        let other = run(
+            &mut db,
+            &json!({"op":"import","text":"Other","ms":1000,"unixMS":1,
+            "lines":[{"text":"other","ms":900}]}),
+        )?;
+        let foreign = run(&mut db, &json!({"op":"snapshot","id":other["id"]}))?["rows"][0].clone();
+        for invalid in [
+            first.clone(),
+            foreign,
+            json!({"id":4,"text":"stale","ms":500}),
+        ] {
+            assert!(run(
+                &mut db,
+                &json!({"op":"redactRange","id":1,"lines":[first,invalid]})
+            )
+            .is_err());
+            assert_eq!(
+                db.query_row(
+                    "SELECT rowid FROM terms WHERE terms MATCH 'remove'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                3
+            );
+        }
+        let edit = json!({"op":"editSaved","id":1,"text":"updated","lines":[last]});
+        run(&mut db, &edit)?;
+        assert!(run(&mut db, &cut).is_err());
+        let mut reviewed = cut.clone();
+        reviewed["lines"][1]["text"] = json!("updated");
+        run(&mut db, &reviewed)?;
+        assert!(run(&mut db, &reviewed).is_err());
+        for word in ["updated", "remove"] {
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*) FROM terms WHERE terms MATCH ?",
+                    [word],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                0
+            );
+        }
+        run(
+            &mut db,
+            &json!({"op":"syncCorrection","id":3,"text":"stale"}),
+        )?;
+        let rows = run(&mut db, &json!({"op":"snapshot","id":1}))?;
+        assert_eq!(rows["rows"][0]["text"], "keep");
+        assert_eq!(rows["rows"][1]["text"], "");
+        assert_eq!(rows["rows"][2]["removed"], true);
         Ok(())
     }
 

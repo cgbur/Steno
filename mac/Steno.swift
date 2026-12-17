@@ -163,6 +163,8 @@ struct SessionView: View {
   @ViewState private var cleaning = false
   @ViewState private var selection = TranscriptSelection()
   @ViewState private var overview: UInt64?
+  @ViewState private var savedMode: SavedMode = .outline
+  @ViewState private var stalePhrase = false
   @StateObject private var imports = ImportQueue()
   @StateObject private var output = TranscriptOutput()
 
@@ -610,6 +612,10 @@ struct SessionView: View {
 
   func reveal(_ record: Record) {
     panel = nil
+    if let overview, (record.parent ?? record.id) == overview {
+      savedMode = .reading(record.parent == nil ? nil : record.id)
+      return
+    }
     select(.solo)
     browsingPrivate = book.active != nil && (record.parent ?? record.id) != book.active
     if record.kind == "session" && !book.expanded.contains(record.id) { book.toggle(record) }
@@ -645,10 +651,25 @@ struct SessionView: View {
     correction = changeFor(message,parent:parent)
   }
 
+  private func invalidateAccess(_ parent:UInt64) {
+    if access.sharedRoom == nil && access.transcript == parent { access.revoke() }
+  }
+
+  private func modifySaved(_ change:Correction, parent:UInt64, text:String? = nil) {
+    do {
+      try book.changeSaved(parent,phrases:[change.message],replacement:text)
+      invalidateAccess(parent)
+    } catch { stalePhrase = true }
+  }
+
   func save(_ change: Correction, _ text: String) {
     let owner = change.room
     let id = change.id
     if let line = change.sharedLine { pilot.correct(line,text:text); return }
+    if owner == .solo, let parent = change.parent, parent != book.active {
+      modifySaved(change,parent:parent,text:text)
+      return
+    }
     if owner == .solo { book.edit(id, parent: change.parent, text: text); return }
     guard let index = conversations[owner]?.firstIndex(where: { $0.id == id }),
           let replacement = conversations[owner]?[index].corrected(text) else { return }
@@ -1083,7 +1104,7 @@ struct SessionView: View {
         }
       } else if book.ready {
         if selection.enabled { SelectionBar(book:book,selection:$selection) }
-        NotesView(book: book,selection:$selection,importing:imports.running,overview:{ overview = $0.id }, people: { item in tagging = item; panel = .people }, share: reviewLink,
+        NotesView(book: book,selection:$selection,importing:imports.running,openSaved:{ savedMode = $1; overview = $0.id }, people: { item in tagging = item; panel = .people }, share: reviewLink,
                   wide: wide, edit: edit, removePhrase:confirmRemoval,
                   incoming:pilot.incoming,openIncoming:openFromLibrary,
                   activeStatus:ending || mic.finishing ? "Finishing" : localTrack.status ?? (!mic.problem.isEmpty ? "Check Audio" : mic.active ? "Live" : "Paused"),
@@ -1198,6 +1219,7 @@ struct SessionView: View {
     if panel == .newSteno && draft.audioIndex != nil { draft.audioIndex = nil; return }
     if panel != nil { panel = nil; return }
     if selection.enabled { selection = TranscriptSelection(); return }
+    if overview != nil, case .trim(let start) = savedMode { savedMode = .reading(start); return }
     if overview != nil { overview = nil; return }
     if workspace { sharedBack += 1; return }
     if libraryDocument != nil { libraryDocument = nil; return }
@@ -1262,12 +1284,17 @@ struct SessionView: View {
         CorrectionSheet(correction:change,maxBytes:change.sharedLine == nil ? nil : 1024,
                         shared:change.sharedLine != nil) { save(change, $0) }
       }
+      .alert("Couldn’t change that phrase",isPresented:$stalePhrase) {
+        Button("OK") {}
+      } message: { Text("Reopen the transcript and check the text before trying again.") }
       .alert(removeRequest?.sharedLine == nil ? "Remove from this Mac?" : "Redact for everyone?",
              isPresented:Binding(get:{ removeRequest != nil },set:{ if !$0 { removeRequest = nil } }),
              presenting:removeRequest) { change in
         Button("Redact",role:.destructive) {
           if let line = change.sharedLine { pilot.redact(line) }
-          else { book.redact(change.id,parent:change.parent) }
+          else if let parent = change.parent, parent != book.active, change.message.entry.speech {
+            modifySaved(change,parent:parent)
+          } else { book.redact(change.id,parent:change.parent) }
         }
         Button("Cancel",role:.cancel) {}
       } message: { change in
@@ -1412,7 +1439,10 @@ struct SessionView: View {
         }.padding(26).frame(maxWidth:900,maxHeight:.infinity).frame(maxWidth:.infinity)
           .background(ReadingPaper(reading:true))
       } else if let overview, book.ready, let item = book.items.first(where:{ $0.id == overview }) {
-        SavedOverview(item:item,book:book,pilot:pilot,back:{ self.overview = nil },read:reveal,link:{ reviewLink(item) })
+        SavedOverview(item:item,book:book,pilot:pilot,back:{ self.overview = nil },mode:$savedMode,
+                      edit:{ edit($0,parent:item.id) },redact:{ confirmRemoval($0,item.id) },
+                      revoke:{ invalidateAccess(item.id) },link:{ reviewLink(item) })
+          .environment(\.readingSize,18 + CGFloat(zoom)*1.5)
           .id(overview)
       } else if practicing { liveScreen.id(room) }
       else if !demo, !browsingPrivate, let active = book.active { privateStage(active) }
