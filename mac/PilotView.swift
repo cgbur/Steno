@@ -7,7 +7,17 @@ struct ReaderGroup: Identifiable, Hashable {
     id = Set(readers).subtracting([me]).sorted()
   }
   func names(_ roster:PilotRoster) -> [String] {
-    id.map { roster.member($0)?.name ?? "Former member" }
+    id.map { roster.displayName($0) ?? "Former member" }
+  }
+  static func people(_ lines:[PilotLine],roster:PilotRoster) -> [PilotMember] {
+    var last = [String:Date]()
+    for line in lines {
+      for id in line.readers { last[id] = max(last[id] ?? .distantPast,line.date) }
+    }
+    return roster.members.filter { $0.id != roster.me }.sorted {
+      let a = last[$0.id] ?? .distantPast, b = last[$1.id] ?? .distantPast
+      return a == b ? $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending : a > b
+    }
   }
   static func recent(_ lines:[PilotLine], roster:PilotRoster) -> [Self] {
     var seen = Set<Self>()
@@ -24,14 +34,19 @@ struct PilotView: View {
   let config: PilotConfig
   @ObservedObject var pilot: Pilot
   let zoom: CGFloat
-  let find: Int
+  @Binding var compose: Bool
+  let name: String
   @Binding var selection: ReaderGroup?
   @Binding var browsing: Bool
   let close: () -> Void
-  // Only the local owner launch supplies the initial invite on stdin.
-  // Keep it out of process arguments, defaults and the disk image.
   @ViewState private var invite = ""
-  @ViewState private var ownerSetup = false
+  @ViewState private var joining = false
+  private var ownerCode: String? { pilot.ownerCode(for:config.api) }
+  private var inviteCode: String? {
+    let value = invite.trimmingCharacters(in:.whitespacesAndNewlines)
+    if let parsed = WorkspaceInvite(value), parsed.api == config.api { return parsed.code }
+    return value.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil ? value : nil
+  }
   @ViewState private var chosen = Set<String>()
   @ViewState private var verify: PilotMember?
   @ViewState private var query = ""
@@ -45,22 +60,18 @@ struct PilotView: View {
           .id(room.id)
       } else { lobby }
     }.frame(maxWidth:.infinity,maxHeight:.infinity)
-      .onChange(of:pilot.roster?.me) { if pilot.roster != nil { ownerSetup = false; invite = "" } }
-      .onAppear {
-        if CommandLine.arguments.contains("--setup-workspace"),
-           let code = readLine(), code.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil {
-          ownerSetup = true
-          invite = code
-        }
-      }
+      .onChange(of:pilot.roster?.me) { if pilot.roster != nil { invite = ""; joining = false } }
       .onChange(of:pilot.roster?.joined?.id) { _,id in
         browsing = false
         if id != nil { history = nil; composing = false; query = "" }
       }
       .onChange(of:selection) { history = nil; composing = false; query = ""; chosen.removeAll() }
-      .onChange(of:find) {
-        guard pilot.roster != nil else { return }
-        browsing = true; history = nil; selection = nil; composing = false
+      .onChange(of:compose, initial:true) { _,value in
+        guard value else { return }
+        compose = false
+        guard pilot.roster != nil, pilot.roster?.joined == nil else { return }
+        browsing = true; history = nil; composing = true
+        chosen.removeAll(); query = ""
         DispatchQueue.main.async { finding = true }
       }
       .alert("Verify \(verify?.name ?? "device")",isPresented:Binding(get:{verify != nil},set:{if !$0 {verify = nil}}),
@@ -103,17 +114,13 @@ struct PilotView: View {
             Button { begin(Set(ids)) } label: { Label("Record",systemImage:"mic.fill") }.buttonStyle(InkAction())
           }
         }
-        StageButton(label:"New transcript",icon:"square.and.pencil",iconOnly:true,selected:true) {
-          chosen = Set(ids.filter { id in roster.member(id).map { pilot.vault?.verified($0) == true } == true })
-          composing = true; query = ""; finding = true
-        }
       }
     }
     ScrollView {
       VStack(alignment:.leading,spacing:14) {
         if !composing {
           ForEach(rooms) { room in
-            let names = room.joined.compactMap { roster.member($0)?.name }
+            let names = room.joined.compactMap(roster.displayName)
             let mine = roster.joined?.id == room.id
             let group = ReaderGroup(room.readers,excluding:roster.me)
             OpenThread(title:selection == nil ? group.names(roster).formatted(.list(type:.and)) : "Live transcript",names:names,joined:mine,
@@ -122,7 +129,7 @@ struct PilotView: View {
             }
           }
         }
-        if composing || selection == nil {
+        if composing || (selection == nil && roster.members.count > 1 && rooms.isEmpty) {
           HStack(spacing:9) {
             Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
             TextField("Find people",text:$query).textFieldStyle(.plain).focused($finding)
@@ -143,7 +150,8 @@ struct PilotView: View {
               }.buttonStyle(.plain)
             }
           }
-          ForEach(roster.members.filter { m in m.id != roster.me && (query.isEmpty || PeopleIndex.score(query,names:[m.name]) != nil) }) { m in
+          ForEach(ReaderGroup.people(Array(pilot.vault?.store.lines.values ?? [:].values),roster:roster)
+            .filter { query.isEmpty || PeopleIndex.score(query,names:$0.searchNames) != nil }) { m in
             Button {
               if !composing { selection = ReaderGroup([m.id],excluding:roster.me); query = "" }
               else if pilot.vault?.verified(m) != true { verify = m }
@@ -151,21 +159,29 @@ struct PilotView: View {
             } label: {
               HStack(spacing:12) {
                 Avatar(name:m.name)
-                Text(m.name).fontWeight(.medium)
+                Text(roster.display(m)).fontWeight(.medium)
                 Spacer()
                 if composing && pilot.vault?.verified(m) != true { Text("Verify device…") }
                 else { Image(systemName:composing ? chosen.contains(m.id) ? "checkmark.circle.fill" : "circle" : "chevron.right") }
               }.contentShape(Rectangle())
             }.buttonStyle(.plain)
           }
-          if roster.members.count == 1 { Text("Invite someone to share your first transcript.").foregroundStyle(.secondary) }
+        }
+        if roster.members.count == 1 && !composing && selection == nil {
+          VStack(spacing:14) {
+            StenoWordmark(initial:true).opacity(0.24).accessibilityHidden(true)
+            Text("Invite your first collaborator").font(.system(size:23,weight:.medium,design:.serif))
+            if roster.owner {
+              Button("Copy invite") { pilot.invite() }.buttonStyle(InkAction())
+            }
+          }.frame(maxWidth:.infinity).padding(.top,64)
         }
         if !composing && query.isEmpty { historyList(roster) }
       }.padding(.trailing,12)
     }
     if composing {
       HStack {
-        Text(roster.members.filter { chosen.contains($0.id) }.map(\.name).formatted(.list(type:.and))).lineLimit(1)
+        Text(roster.members.filter { chosen.contains($0.id) }.map(roster.display).formatted(.list(type:.and))).lineLimit(1)
         Spacer()
         Button("Record") { begin(chosen) }.buttonStyle(InkAction()).disabled(chosen.isEmpty || locked)
 
@@ -198,45 +214,77 @@ struct PilotView: View {
   private var lobby: some View {
     VStack(alignment:.leading,spacing:18) {
       HStack {
-        Label("Workspace",systemImage:"person.2").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+        Label(name,systemImage:"person.2").font(.callout.weight(.medium)).foregroundStyle(.secondary)
         Spacer()
-        if pilot.roster?.owner == true { Button("Copy invite") { pilot.invite() } }
-        if pilot.roster?.joined == nil {
-          Button(pilot.roster == nil ? "Use locally" : "Disconnect") { pilot.stop();close() }
-            .disabled(pilot.entering != nil || pilot.mic.active || pilot.mic.finishing)
-        }
+        #if STENO_UI_CHECK
+        if pilot.transport == nil { accountControls }
+        #else
+        accountControls
+        #endif
       }.buttonStyle(.plain)
       if let roster = pilot.roster {
         if let history {
-          Button("Back to workspace",systemImage:"chevron.left"){self.history = nil}.buttonStyle(.plain)
+          Button("Back to shared transcripts",systemImage:"chevron.left"){self.history = nil}.buttonStyle(.plain)
           ScrollView { PilotText(pilot:pilot,roster:roster,room:history) }
         } else {
           directory(roster)
         }
       } else {
-        Spacer()
-        VStack(spacing:20) {
-          Image(systemName:"person.2.wave.2").font(.system(size:36)).foregroundStyle(.secondary)
-          Text("Transcribe together").font(.system(size:36,weight:.medium,design:.serif))
-          Text("Everyone you select can read the transcript, even if they’re offline.").foregroundStyle(.secondary)
-          if ownerSetup {
-            Label("Owner invitation ready",systemImage:"checkmark.shield").foregroundStyle(.secondary)
-          } else {
-            SecureField("Invite code · first sign-in only",text:$invite)
-              .textFieldStyle(.plain).padding(12).frame(width:300)
-              .background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
-          }
-          Button(pilot.connecting ? "Connecting…" : "Sign in with Google") {
-            pilot.connect(config,invite:invite.trimmingCharacters(in:.whitespacesAndNewlines))
-            if !ownerSetup { invite = "" }
-          }.disabled(pilot.connecting).buttonStyle(InkAction()).controlSize(.large)
-          Text(config.endpoint.host ?? "").font(.caption).foregroundStyle(.secondary)
-        }.frame(maxWidth:.infinity)
-        Spacer()
+        loginForm
       }
       if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout).foregroundStyle(.secondary) }
     }.padding(26).frame(maxWidth:900,maxHeight:.infinity)
       .frame(maxWidth:.infinity).background(ReadingPaper(reading:true).ignoresSafeArea())
+  }
+
+  @ViewBuilder private var accountControls:some View {
+        if pilot.roster?.owner == true && (pilot.roster?.members.count != 1 || composing) {
+          Button { pilot.invite() } label: { Label("Copy invite",systemImage:"link") }
+            .help("Copy a single-use workspace link, valid for 15 minutes")
+        }
+        if pilot.roster?.joined == nil {
+          Button(pilot.roster == nil ? "Use locally" : "Disconnect") { pilot.stop();close() }
+            .disabled(pilot.entering != nil || pilot.mic.active || pilot.mic.finishing)
+        }
+  }
+
+  @ViewBuilder private var loginForm:some View {
+        Spacer()
+        VStack(spacing:20) {
+          Image(systemName:"person.2.wave.2").font(.system(size:36)).foregroundStyle(.secondary)
+          Text(name).font(.system(size:36,weight:.medium,design:.serif)).lineLimit(1)
+            .onAppear {
+              if let link = pilot.reviewInvite, link.api == config.api, ownerCode == nil {
+                invite = link.link
+                joining = true
+                pilot.reviewInvite = nil
+              } else {
+                joining = ownerCode == nil && (!invite.isEmpty || !PilotVault.exists(config.api))
+              }
+            }
+          if ownerCode != nil {
+            Label("Owner invitation ready",systemImage:"checkmark.shield").foregroundStyle(.secondary)
+          } else if joining {
+            SecureField("Paste your invite link",text:$invite)
+              .textFieldStyle(.plain).padding(12).frame(width:300)
+              .background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
+            Text("Ask the owner for a link. It expires in 15 minutes.").foregroundStyle(.secondary)
+          }
+          if joining && !invite.isEmpty && inviteCode == nil {
+            Text("Check the link and workspace name.").foregroundStyle(.secondary)
+          }
+          Button(pilot.connecting ? "Connecting…" : joining ? "Join with Google" : "Sign in with Google") {
+            pilot.connect(config,invite:ownerCode ?? (joining ? (inviteCode ?? "") : ""))
+          }.disabled(pilot.connecting || (joining && inviteCode == nil))
+            .buttonStyle(InkAction()).controlSize(.large)
+          if ownerCode == nil && !pilot.connecting {
+            Button(joining ? "Already a member? Sign in" : "First time? Join with an invite") {
+              joining.toggle(); invite = ""; pilot.issue = ""
+            }.buttonStyle(.plain).fontWeight(.medium)
+          }
+          Text(config.endpoint.host ?? "").font(.caption).foregroundStyle(.secondary)
+        }.frame(maxWidth:.infinity)
+        Spacer()
   }
 }
 
@@ -247,7 +295,7 @@ private extension Pilot {
     guard let origin = rows.first?.date else { return [] }
     return rows.compactMap { line in
       guard let id = UInt64(line.id.prefix(16),radix:16) else { return nil }
-      let name = roster.member(line.sender)?.name ?? "Former member"
+      let name = roster.displayName(line.sender) ?? "Former member"
       let entry = Entry(id:id, ms:UInt64(max(0,line.date.timeIntervalSince(origin)*1000)),
                         unixMS:UInt64(max(0,line.date.timeIntervalSince1970*1000)),
                         pending:false,text:line.text,speech:true)
@@ -286,8 +334,8 @@ private struct PilotLive: View {
   @ViewState private var readFrom: UInt64?
   @ViewState private var readersOpen = false
   var body: some View {
-    let names = room.joined.compactMap { roster.member($0)?.name }
-    let palette = ([roster.me] + room.readers.filter { $0 != roster.me }).compactMap { roster.member($0)?.name }
+    let names = room.joined.compactMap(roster.displayName)
+    let palette = ([roster.me] + room.readers.filter { $0 != roster.me }).compactMap(roster.displayName)
     let readers = room.readers.filter { $0 != roster.me }.compactMap { roster.member($0) }
     let unverified = readers.first { pilot.vault?.verified($0) != true }
     let ok = readers.count == room.readers.count - 1 && unverified == nil
@@ -295,8 +343,8 @@ private struct PilotLive: View {
     let problem = !mic.problem.isEmpty ? mic.problem : !ok ? "Mic off · Verify readers to share" :
       !pilot.issue.isEmpty ? pilot.issue : !pilot.awaiting.isEmpty ? "Sending…" :
       mic.active ? "Sharing my speech" : "Viewing · Mic off"
-    LiveStage(title:readers.map(\.name).formatted(.list(type:.and)),status:problem,people:names,rows:speech,palette:palette,
-      speaking:mic.status == Activity.speech.rawValue ? roster.member(roster.me)?.name : nil,
+    LiveStage(title:readers.map(roster.display).formatted(.list(type:.and)),status:problem,people:names,rows:speech,palette:palette,
+      speaking:mic.status == Activity.speech.rawValue ? roster.displayName(roster.me) : nil,
       zoom:zoom,expanded:expanded,toggle:{ readFrom = nil; expanded.toggle() },
       reveal:{ item in readFrom = item.id; expanded = true }) {
       EmptyView()
@@ -305,7 +353,7 @@ private struct PilotLive: View {
         .popover(isPresented:$readersOpen) {
           VStack(alignment:.leading,spacing:10) {
             Text("Can read this transcript").font(.headline)
-            ForEach(readers) { member in Text(member.name) }
+            ForEach(readers) { member in Text(roster.display(member)) }
           }.padding()
         }
       StageButton(label:"Copy transcript",icon:"doc.on.doc",iconOnly:true) { TranscriptCopy.copy(speech) }.disabled(speech.isEmpty)
@@ -342,7 +390,7 @@ private struct PilotLive: View {
         else if let unverified { verify(unverified) }
       }
     }
-    .confirmationDialog("Share your speech with " + readers.map(\.name).formatted(.list(type:.and)) + "?",isPresented:$ready,titleVisibility:.visible) {
+    .confirmationDialog("Share your speech with " + readers.map(roster.display).formatted(.list(type:.and)) + "?",isPresented:$ready,titleVisibility:.visible) {
       Button("Turn on microphone") { pilot.contribute(room) }
       Button("Keep viewing",role:.cancel) {}
     } message: { Text("Readers can receive the text even while offline.") }

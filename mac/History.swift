@@ -54,6 +54,7 @@ struct Record: Decodable, Identifiable {
 }
 
 struct HistoryReply: Decodable {
+  var threads: [UInt64]?
   var labels: [String:[String]]?
   var reference: String?
   var lifetime: UInt64?
@@ -382,6 +383,20 @@ final class Notebook: ObservableObject {
 
   func rename(_ id: UInt64, _ text: String) {
     if write("rename", id: id, text: text) != nil { reload(refreshAll: true) }
+  }
+
+  func removePreview(_ ids:[UInt64], before cutoff:UInt64) throws {
+    guard ready, active == nil, !ids.isEmpty,
+          try HistoryDB.call("deletePreview",before:cutoff,threads:ids).threads == ids else { throw HistoryError.invalid }
+    for id in ids {
+      children[id] = nil
+      marks[id] = nil
+      expanded.remove(id)
+      more.remove(id)
+      waitingMarks.remove(id)
+    }
+    target = nil
+    reload(refreshAll:true)
   }
 
   func remove(_ id: UInt64) {

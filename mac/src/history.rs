@@ -124,6 +124,33 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         agent::revoke();
         return Ok(json!({}));
     }
+    if matches!(op, "previewCleanup" | "deletePreview") {
+        let cutoff = q["before"]
+            .as_i64()
+            .filter(|t| *t > 0)
+            .ok_or_else(invalid)?;
+        let tx = db.transaction()?;
+        let ids = tx
+            .prepare(
+                "SELECT id FROM records WHERE kind='session' AND closed=1 AND wall < ? ORDER BY id",
+            )?
+            .query_map([cutoff], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>>>()?;
+        if op == "deletePreview" {
+            if ids.is_empty() || q["threads"] != json!(ids) {
+                return Err(invalid());
+            }
+            let n = tx.execute(
+                "DELETE FROM records WHERE kind='session' AND closed=1 AND wall < ?",
+                [cutoff],
+            )?;
+            if n != ids.len() {
+                return Err(invalid());
+            }
+        }
+        tx.commit()?;
+        return Ok(json!({"threads":ids}));
+    }
     // Private labels for recall, independent of authorship and access grants.
     if op == "setPeople" && id > 0 {
         let names = q["names"]
@@ -339,6 +366,55 @@ pub unsafe extern "C" fn st_history(input: *const c_char) -> *mut c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cleanup_requires_exact_preview_and_preserves_open_and_boundary() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir.path().join("cleanup"), &[23; 32], true)?;
+        for wall in [1, 2, 10] {
+            let id = run(&mut db, &json!({"op":"session","unixMS":wall}))?["id"].clone();
+            run(
+                &mut db,
+                &json!({"op":"phrase","id":id,"text":"oldphrase","unixMS":wall}),
+            )?;
+            if wall != 2 {
+                run(&mut db, &json!({"op":"stop","id":id}))?;
+            }
+        }
+        run(&mut db, &json!({"op":"note","text":"legacy","unixMS":1}))?;
+        run(
+            &mut db,
+            &json!({"op":"setPeople","id":1,"names":["Example"]}),
+        )?;
+        let preview = json!({"op":"previewCleanup","before":10});
+        assert_eq!(run(&mut db, &preview)?["threads"], json!([1]));
+        assert!(run(&mut db, &json!({"op":"deletePreview","threads":[1]})).is_err());
+        let stale = json!({"op":"deletePreview","before":10,"threads":[1]});
+        run(&mut db, &json!({"op":"stop","id":3}))?;
+        assert!(run(&mut db, &stale).is_err());
+        assert_eq!(run(&mut db, &preview)?["threads"], json!([1, 3]));
+        run(
+            &mut db,
+            &json!({"op":"deletePreview","before":10,"threads":[1,3]}),
+        )?;
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM people", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM records", [], |r| r.get::<_, i64>(0))?,
+            3
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM terms WHERE terms MATCH 'oldphrase'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?,
+            1
+        );
+        Ok(())
+    }
+
     #[test]
     fn private_people_follow_threads_and_filter_before_limits() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();

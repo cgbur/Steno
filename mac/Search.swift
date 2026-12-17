@@ -105,6 +105,11 @@ struct Hit: Identifiable {
 struct SearchPane: View {
   @Binding var panel: Panel?
   let room: Room
+  let workspaceName: String?
+  let roster: PilotRoster?
+  let sharedLines: [PilotLine]
+  let sharedFirst: Bool
+  let openShared: (ReaderGroup?) -> Void
   let select: (Room) -> Void
   let library: [Room: [Message]]
   let audiences: [Room:DemoAudience]
@@ -132,8 +137,9 @@ struct SearchPane: View {
     let detail: String
     var names: [String] = []
     var readers: Set<DemoAudience.Reader>?
-    struct Key: Hashable { let room: Room; let record: UInt64?; let readers: Set<DemoAudience.Reader>? }
-    var id: Key { Key(room: room, record: local?.id, readers: readers) }
+    struct Key: Hashable { let room: Room; let record: UInt64?; let readers: Set<DemoAudience.Reader>?; let group:ReaderGroup? }
+    var group: ReaderGroup?
+    var id: Key { Key(room: room, record: local?.id, readers: readers, group:group) }
   }
 
   var destinations: [ResultItem] {
@@ -146,7 +152,20 @@ struct SearchPane: View {
         detail: record.id == notes.active ? "In progress" : record.date.formatted(date: .abbreviated, time: .shortened),
         names: record.people ?? lookupNames.threads[record.id] ?? []))
     }
-    options.append(ResultItem(room: .library, local: nil, title: "Shared examples", detail: "Demo"))
+    if let workspaceName {
+      var shared = [ResultItem(room:.solo,local:nil,title:"Shared transcripts",detail:workspaceName,
+                               group:ReaderGroup([],excluding:""))]
+      if let roster {
+        let people = ReaderGroup.people(sharedLines,roster:roster).map { ReaderGroup([$0.id],excluding:roster.me) }
+        for group in people + ReaderGroup.recent(sharedLines,roster:roster) {
+          let names = group.names(roster)
+          shared.append(ResultItem(room:.solo,local:nil,title:names.joined(separator:", "),
+                                   detail:names.count == 1 ? "Person" : "Group",names:names,group:group))
+        }
+      }
+      options = sharedFirst ? shared + options : options + shared
+    }
+    if BuildFeatures.examples { options.append(ResultItem(room: .library, local: nil, title: "Shared examples", detail: "Demo")) }
     let demoOrder = library.keys.sorted {
       let a = library[$0]?.last?.entry.unixMS ?? 0
       let b = library[$1]?.last?.entry.unixMS ?? 0
@@ -165,7 +184,8 @@ struct SearchPane: View {
     let terms = query.split(whereSeparator: { $0.isWhitespace })
     let matches = options.compactMap { option -> (ResultItem, Int)? in
       let title = Fuzzy.score(query, in: option.title)
-      let names = PeopleIndex.score(query, names: option.names)
+      let searchNames = option.group?.id.compactMap { roster?.member($0) }.flatMap(\.searchNames) ?? option.names
+      let names = PeopleIndex.score(query, names: searchNames)
       if title == 0 { return (option, 0) }
       if let names { return (option, 1 + names) }
       // Allow a topic plus a person's name, without matching fragments
@@ -193,6 +213,7 @@ struct SearchPane: View {
   }
 
   func choose(_ item: ResultItem) {
+    if let group = item.group { openShared(group.id.isEmpty ? nil : group); close(); return }
     if let readers = item.readers { directory(readers); return }
     if let record = item.local { reveal(record) } else { select(item.room) }
     close()
@@ -209,11 +230,11 @@ struct SearchPane: View {
               Button { choose(target) } label: {
                 HStack(spacing: 12) {
                   if target.names.isEmpty {
-                    Image(systemName: target.room == .solo && target.readers == nil ? "text.document" : "person.2")
+                    Image(systemName: target.room == .solo && target.readers == nil && target.group == nil ? "text.document" : "person.2")
                       .frame(width: 30).foregroundStyle(.secondary)
                   } else {
                     HStack(spacing: -7) {
-                      ForEach(target.names.prefix(3), id: \.self) { name in
+                      ForEach(Array(target.names.prefix(3).enumerated()), id: \.offset) { _, name in
                         Avatar(name: name, size: 27)
                           .background(Color(nsColor: .controlBackgroundColor), in: Circle())
                           .overlay(Circle().stroke(Color(nsColor: .controlBackgroundColor), lineWidth: 1.5))
@@ -222,7 +243,7 @@ struct SearchPane: View {
                   }
                   VStack(alignment: .leading, spacing: 3) {
                     Text(target.title).fontWeight(.medium).lineLimit(1)
-                    if !target.names.isEmpty {
+                    if target.group == nil && !target.names.isEmpty {
                       Text(verbatim: target.names.joined(separator: ", ")).font(.callout)
                         .foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -282,7 +303,7 @@ struct SearchPane: View {
 
   private func filterMenu(_ people: [String]) -> some View {
     Menu {
-      if room != .library {
+      if BuildFeatures.examples && room != .library {
         Picker("Search in", selection: $all) {
           Text(room == .solo ? "My transcripts" : "This transcript").tag(false)
           Text("All examples").tag(true)
@@ -400,11 +421,11 @@ struct SearchPane: View {
           .buttonStyle(.plain).help("Close (Esc)")
       }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 6)
       HStack(spacing: 18) {
-        tab("Transcripts", .switcher).help("⌘K")
-        tab("Content", .search).help("⌘F")
+        tab(workspaceName == nil ? "Transcripts" : "Quick open", .switcher).help("⌘K")
+        tab(workspaceName == nil ? "Content" : "Private content", .search).help("⌘F")
         Spacer()
         if !switching {
-          filterMenu(people)
+          if BuildFeatures.examples || !lookupNames.names.isEmpty || people.count > 1 { filterMenu(people) }
           if !filters.isEmpty {
             Button(action: clearFilters) { Image(systemName: "xmark") }
               .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear filters")

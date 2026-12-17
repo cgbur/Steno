@@ -14,6 +14,23 @@ import SwiftUI
   private var receiveTask: Task<Void,Never>?
   private var queue: Task<Void,Never>?
   private var pendingInvite: String?
+  var reviewInvite: WorkspaceInvite?
+  // Read the local setup pipe once, even if SwiftUI recreates the login page.
+  private var bootstrap: (api:String,code:String)? = {
+    guard CommandLine.arguments.contains("--setup-workspace"), let api = PilotConfig.current?.api,
+          let value = readLine(), value.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else { return nil }
+    return (api,value)
+  }()
+  func ownerCode(for api:String) -> String? { bootstrap?.api == api ? bootstrap?.code : nil }
+  var canSwitch: Bool {
+    !connecting && entering == nil && roster?.joined == nil && !mic.active && !mic.finishing && awaiting.isEmpty && pendingInvite == nil
+  }
+  func disconnectForSwitch() -> Bool {
+    guard canSwitch else { return false }
+    stop()
+    issue = ""
+    return true
+  }
   @Published private(set) var entering: PilotRoom?
   private var wantsMic = false
   private var approvedRoom: PilotRoom?
@@ -42,6 +59,7 @@ import SwiftUI
     roster = nil
     vault = nil
     pendingInvite = nil
+    reviewInvite = nil
     if !awaiting.isEmpty { issue = "Some phrases were saved locally without delivery confirmation." }
     awaiting.removeAll()
   }
@@ -138,13 +156,14 @@ import SwiftUI
         self.entering = nil
         wantsMic = false
       }
+      if vault?.api == bootstrap?.api { bootstrap = nil }
       roster = next
       connecting = false
     case "invited":
-      if let code = pendingInvite, raw["digest"] as? String == fingerprint(code) {
+      if let code = pendingInvite, let api = vault?.api, raw["digest"] as? String == fingerprint(code) {
         let board = NSPasteboard.general
         board.clearContents()
-        board.setString(code,forType:.string)
+        board.setString(WorkspaceInvite(api:api,code:code).link,forType:.string)
         let count = board.changeCount
         DispatchQueue.main.asyncAfter(deadline:.now()+900){ if board.changeCount == count { board.clearContents() } }
         pendingInvite = nil
@@ -184,6 +203,7 @@ import SwiftUI
       entering = nil
       wantsMic = false
       mic.stop()
+      pendingInvite = nil
       issue = "The relay declined a request. Reconnect to check access."
     }
   }

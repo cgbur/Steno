@@ -11,11 +11,24 @@ func freshCode() -> String {
 }
 
 // Enabled only for a specifically configured pilot. No sign-in in a local build.
-struct PilotConfig: Decodable {
+struct PilotConfig: Codable {
   let api: String
   let installed: Credentials
-  struct Credentials: Decodable { let client_id, client_secret: String }
+  struct Credentials: Codable { let client_id, client_secret: String }
   var endpoint: URL { URL(string: "wss://\(api).execute-api.us-west-2.amazonaws.com/pilot")! }
+  var valid: Bool {
+    func matches(_ value:String, _ pattern:String) -> Bool {
+      value.range(of:pattern,options:.regularExpression) == value.startIndex..<value.endIndex
+    }
+    return matches(api,"^[a-z0-9]{10}$")
+      && matches(installed.client_id,#"^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$"#)
+      && matches(installed.client_secret,"^GOCSPX-[A-Za-z0-9_-]{20,48}$")
+  }
+  static func parse(_ data:Data) -> Self? {
+    guard data.count <= 16384, let config = try? JSONDecoder().decode(Self.self,from:data),
+          config.valid else { return nil }
+    return config
+  }
   #if STENO_UI_CHECK
   static let current: PilotConfig? = PilotConfig(api:"simulation",installed:Credentials(client_id:"",client_secret:""))
   #else
@@ -24,10 +37,8 @@ struct PilotConfig: Decodable {
     guard let url = Bundle.main.url(forResource: "Pilot", withExtension: "json")
       ?? ProcessInfo.processInfo.environment["STENO_PILOT_FILE"].map({ URL(fileURLWithPath: $0) })
       ?? (FileManager.default.fileExists(atPath:local.path) ? local : nil),
-      let data = try? Data(contentsOf: url), let config = try? JSONDecoder().decode(Self.self, from: data),
-      config.api.range(of: "^[a-z0-9]{10}$", options: .regularExpression) != nil,
-      config.installed.client_id.hasSuffix(".apps.googleusercontent.com") else { return nil }
-    return config
+      let data = try? Data(contentsOf: url) else { return nil }
+    return parse(data)
   }()
   #endif
 }

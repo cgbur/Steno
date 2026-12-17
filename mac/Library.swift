@@ -120,6 +120,9 @@ struct Sidebar: View {
   let workspace: Bool
   let workspaceSelection: ReaderGroup?
   let browsingWorkspace: Bool
+  let workspaceName: String?
+  let switchWorkspace: () -> Void
+  let compose: (() -> Void)?
   let openWorkspace: (ReaderGroup?,Bool) -> Void
   let directory: [DemoAudience.Reader]
   let joined: [Room]
@@ -153,7 +156,7 @@ struct Sidebar: View {
         Text(names.count > 1 ? names.map { String($0.prefix { $0 != " " }) }.joined(separator:", ") : names[0]).lineLimit(1)
         Spacer(minLength:0)
       }.padding(.horizontal,8).frame(height:34).contentShape(Rectangle())
-        .background(group == workspaceSelection && (browsingWorkspace || roster.joined == nil) ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
+        .background(workspace && group == workspaceSelection && (browsingWorkspace || roster.joined == nil) ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
     }.buttonStyle(.plain).help(names.joined(separator:", "))
   }
 
@@ -205,11 +208,27 @@ struct Sidebar: View {
             .accessibilityLabel("Stop private transcript")
         }
       }
+      if workspaceName != nil && joined.isEmpty {
+        HStack(spacing:2) {
+          Button { openWorkspace(nil,true) } label: {
+            Label("Shared transcripts",systemImage:"person.2")
+              .lineLimit(1).fontWeight(workspace && workspaceSelection == nil ? .semibold : .regular)
+              .padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:32,alignment:.leading)
+              .contentShape(Rectangle())
+          }.buttonStyle(.plain)
+          if let compose {
+            Button(action:compose) { Image(systemName:"square.and.pencil").frame(width:28,height:28) }
+              .buttonStyle(.plain).help("New shared transcript").accessibilityLabel("New shared transcript")
+          }
+        }.background(workspace && workspaceSelection == nil ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
+          .disabled(hasTranscript || mic.active || mic.finishing)
+      }
       ScrollView {
         VStack(alignment: .leading, spacing: 4) {
-          if workspace, let roster = pilot.roster {
+          if let roster = pilot.roster, !hasTranscript && !mic.active && !mic.finishing && joined.isEmpty {
+
             heading("People")
-            ForEach(roster.members.filter { $0.id != roster.me }) { member in
+            ForEach(ReaderGroup.people(Array(pilot.vault?.store.lines.values ?? [:].values),roster:roster).prefix(10)) { member in
               workspaceRow(ReaderGroup([member.id],excluding:roster.me), roster:roster)
             }
             let recent = ReaderGroup.recent(Array(pilot.vault?.store.lines.values ?? [:].values),roster:roster)
@@ -247,7 +266,7 @@ struct Sidebar: View {
         heading("Joined · Demo")
         ForEach(joined, id: \.self) { item($0) }
       }
-      if PilotConfig.current != nil && joined.isEmpty {
+      if joined.isEmpty {
         if let live = pilot.roster?.joined, let roster = pilot.roster {
           HStack {
             Button { openWorkspace(ReaderGroup(live.readers,excluding:roster.me),false) } label: {
@@ -260,13 +279,17 @@ struct Sidebar: View {
           }.padding(.horizontal,9).frame(height:40)
             .background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
         }
-        Button { openWorkspace(nil,true) } label: {
-          Label("Workspace", systemImage: "person.2.wave.2").padding(.horizontal, 9)
-            .frame(maxWidth:.infinity,minHeight:32,alignment:.leading).contentShape(Rectangle())
-            .background(workspace && workspaceSelection == nil && (browsingWorkspace || pilot.roster?.joined == nil) ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
-        }.buttonStyle(.plain).disabled(hasTranscript || mic.active || mic.finishing)
+        Button(action:switchWorkspace) {
+          HStack(spacing:9) {
+            Image(systemName:"square.stack.3d.up").frame(width:20)
+            Text(workspaceName ?? "Workspaces").lineLimit(1)
+            Spacer()
+            Image(systemName:"chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+          }.padding(.horizontal,9).frame(minHeight:36).contentShape(Rectangle())
+        }.buttonStyle(.plain).help("Switch workspaces").accessibilityLabel("Workspaces")
+          .disabled(hasTranscript || mic.active || mic.finishing)
       }
-      if pilot.roster?.joined == nil && pilot.entering == nil { item(.library) }
+      if BuildFeatures.examples && pilot.roster?.joined == nil && pilot.entering == nil { item(.library) }
     }.padding(.horizontal, 12).padding(.vertical, 12).frame(width: 216).background(Color(nsColor: .windowBackgroundColor))
   }
 }

@@ -53,6 +53,7 @@ if $pilot; then
   # configuration. Never import a credential directory or an owner invite.
   config="$HOME/Library/Application Support/Steno Pilot/Pilot.json"
   python3 tools/pilot_config.py "$config" "$contents/Resources/Pilot.json"
+  plutil -insert CFBundleURLTypes -json '[{"CFBundleURLName":"local.steno.invitation","CFBundleURLSchemes":["steno"]}]' "$contents/Info.plist"
 else
   plutil -replace CFBundleIdentifier -string local.steno.pilot "$contents/Info.plist"
 fi
@@ -96,6 +97,7 @@ if $pilot; then
 else
   test ! -e "$mounted/Steno.app/Contents/Resources/Pilot.json"
 fi
+"$mounted/Steno.app/Contents/MacOS/Steno" --check-distribution --demo --pair-demo --mailbox-demo
 "$mounted/Steno.app/Contents/MacOS/Steno" --check
 "$mounted/Steno.app/Contents/MacOS/Steno" --check-pair
 STENO_MCP_TEST_BIN="$mounted/Steno.app/Contents/Helpers/steno-mcp" cargo test --locked -p steno-mac --test agent

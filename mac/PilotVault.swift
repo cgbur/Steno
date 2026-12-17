@@ -1,7 +1,16 @@
 import CryptoKit
 import Foundation
 
-struct PilotMember: Codable, Identifiable { let id, name, key: String }
+struct PilotMember: Codable, Identifiable {
+  let id, name, key: String
+  // Optional directory metadata only. Device verification and addressing use id and key.
+  var handle: String? = nil
+  var alias: String? {
+    guard let handle, handle.range(of:"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",options:.regularExpression) != nil else { return nil }
+    return "@" + handle
+  }
+  var searchNames: [String] { [name] + (alias.map { [$0,String($0.dropFirst())] } ?? []) }
+}
 struct PilotRoom: Codable, Identifiable {
   let room: String
   let readers, joined: [String]
@@ -13,6 +22,14 @@ struct PilotRoster: Codable {
   let owner: Bool
   let members: [PilotMember]
   let rooms: [PilotRoom]
+  func display(_ m:PilotMember) -> String {
+    if let alias = m.alias { return m.name + " " + alias }
+    if members.contains(where:{ $0.id != m.id && Fuzzy.fold($0.name) == Fuzzy.fold(m.name) }) {
+      return m.name + " · " + String(m.id.prefix(6))
+    }
+    return m.name
+  }
+  func displayName(_ id:String) -> String? { member(id).map(display) }
   func member(_ id: String) -> PilotMember? { members.first { $0.id == id } }
   var joined: PilotRoom? { rooms.first { $0.joined.contains(me) } }
 }
@@ -41,6 +58,12 @@ struct PilotVault {
   private let device: Curve25519.KeyAgreement.PrivateKey
   var publicKey: String { device.publicKey.rawRepresentation.base64EncodedString() }
 
+  static func exists(_ api:String) -> Bool {
+    guard let bundle = Bundle.main.bundleIdentifier else { return false }
+    let url = URL.applicationSupportDirectory.appendingPathComponent(bundle)
+      .appendingPathComponent("Pilot").appendingPathComponent(api + ".sealed")
+    return FileManager.default.fileExists(atPath:url.path)
+  }
   static func open(_ api: String) throws -> Self {
     guard let bundle = Bundle.main.bundleIdentifier else { throw PilotError.invalid }
     let folder = URL.applicationSupportDirectory.appendingPathComponent(bundle).appendingPathComponent("Pilot")

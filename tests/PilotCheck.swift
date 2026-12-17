@@ -72,22 +72,15 @@ import CryptoKit
     try pilot.receiveFixture(JSONSerialization.data(withJSONObject:frame))
   }
 
-  func run() throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-    defer { try? FileManager.default.removeItem(at:folder) }
+  private let readerKey = SymmetricKey(size:.bits256)
+  private func startClients(_ folder:URL) throws {
     engine.executableURL = URL(fileURLWithPath:FileManager.default.currentDirectoryPath)
       .appendingPathComponent("infra/relay/target/debug/examples/rehearsal")
     engine.standardInput = requests
     engine.standardOutput = replies
     try engine.run()
-    defer { try? requests.fileHandleForWriting.close(); engine.waitUntilExit() }
-    let key = SymmetricKey(size:.bits256)
-    func readerStore() throws -> PilotVault {
-      try PilotVault(api:"fixture",file:folder.appendingPathComponent("b"),key:key)
-    }
     sender.useFixture(try PilotVault(api:"fixture",file:folder.appendingPathComponent("a"),key:SymmetricKey(size:.bits256)))
-    reader.useFixture(try readerStore())
+    reader.useFixture(try PilotVault(api:"fixture",file:folder.appendingPathComponent("b"),key:readerKey))
     sender.transport = { [weak self] op in self?.outbox.append(["socket":"a","command":op]) }
     reader.transport = { [weak self] op in self?.outbox.append(["socket":"b","command":op]) }
     try roundTrip(["op":"connect","socket":"a","name":"Maya","key":sender.vault!.publicKey,"invite":fingerprint("fixture")])
@@ -97,6 +90,17 @@ import CryptoKit
     sender.send(["action":"invite","digest":fingerprint(code)])
     try flush()
     try roundTrip(join.merging(["invite":code]){_,x in x})
+  }
+  func run() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+    defer { try? FileManager.default.removeItem(at:folder) }
+    try startClients(folder)
+    defer { try? requests.fileHandleForWriting.close(); engine.waitUntilExit() }
+    func readerStore() throws -> PilotVault {
+      try PilotVault(api:"fixture",file:folder.appendingPathComponent("b"),key:readerKey)
+    }
+    let join = ["op":"connect","socket":"b","name":"Leo","key":reader.vault!.publicKey]
     let me = sender.roster!.me, peer = reader.roster!.me
     let a = reader.roster!.member(me)!, b = sender.roster!.member(peer)!
     precondition(sender.vault!.code(b) == reader.vault!.code(a))
@@ -171,5 +175,117 @@ import CryptoKit
     precondition(outstanding == 0 && stored.store.lines.count == 14 && reader.roster!.rooms.isEmpty)
     precondition(Set(stored.store.lines.values.map(\.text)) == Set((0..<14).map { "Private phrase \($0)" }))
     print("Pilot rehearsal passed: invite, trust, mic consent, live speech, 13 offline phrases across three pages, writer exit and reader restart")
+  }
+}
+
+import SwiftUI
+
+// Two native clients, ephemeral encrypted vaults and the Rust relay state
+// machine. This file only enters the developer test executable.
+extension PilotCheck {
+  @MainActor func rehearse() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+    defer { try? FileManager.default.removeItem(at:folder) }
+    try startClients(folder)
+    let first = sender.roster!, second = reader.roster!
+    sender.verify(first.member(second.me)!)
+    reader.verify(second.member(first.me)!)
+    try flush()
+    sender.begin(with:[second.me])
+    try flush()
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let window = NSWindow(contentRect:NSRect(x:0,y:0,width:1160,height:710),
+                          styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
+    window.title = "Steno · Local rehearsal · Simulated microphones"
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(rootView:HStack(spacing:0) {
+      RehearsalSide(pilot:sender,mic:sender.mic,name:"A · Maya")
+      Divider()
+      RehearsalSide(pilot:reader,mic:reader.mic,name:"B · Leo")
+    })
+    window.minSize = NSSize(width:1040,height:580)
+    window.center()
+    window.makeKeyAndOrderFront(nil)
+    app.activate(ignoringOtherApps:true)
+    let timer = Timer.scheduledTimer(withTimeInterval:0.1,repeats:true) { [weak self] _ in
+      MainActor.assumeIsolated {
+        if !window.isVisible && !window.isMiniaturized { app.stop(nil); return }
+        guard let self, !self.outbox.isEmpty else { return }
+        do { try self.flush() }
+        catch { self.sender.issue = "Rehearsal interrupted. Relaunch to retry." }
+      }
+    }
+    app.run()
+    timer.invalidate()
+    try requests.fileHandleForWriting.close()
+    engine.waitUntilExit()
+  }
+}
+
+private struct RehearsalSide: View {
+  @ObservedObject var pilot:Pilot
+  @ObservedObject var mic:Microphone
+  let name:String
+  @ViewState private var index = 0
+  @ViewState private var selection:ReaderGroup?
+  @ViewState private var browsing = false
+  @ViewState private var compose = false
+  var body: some View {
+    VStack(spacing:0) {
+      HStack {
+        Text(name).font(.headline)
+        Spacer()
+        if pilot.roster?.joined == nil {
+          Button("New transcript") { selection = nil; compose = true }
+        } else {
+          Button("Speak sample") {
+            let lines = Room.opening.filter { $0.1 == (name.hasPrefix("A") ? "Maya" : "Leo") }
+            guard !lines.isEmpty else { return }
+            let ms = st_ms()
+            mic.update(.speech,ms)
+            mic.commit(lines[index % lines.count].2,ms)
+            index += 1
+          }.disabled(!mic.active)
+        }
+      }.padding()
+      Divider()
+      PilotView(config:PilotConfig.current!,pilot:pilot,zoom:0,compose:$compose,name:"Local rehearsal",
+                selection:$selection,browsing:$browsing) {}
+    }.frame(maxWidth:.infinity,maxHeight:.infinity)
+  }
+}
+
+extension WorkspaceDirectory {
+  static func check() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let suite = UUID().uuidString
+    let prefs = UserDefaults(suiteName:suite)!
+    defer { try? FileManager.default.removeItem(at:root); prefs.removePersistentDomain(forName:suite) }
+    func config(_ id:String) -> PilotConfig {
+      PilotConfig(api:id,installed:.init(client_id:"123-\(id).apps.googleusercontent.com",client_secret:"GOCSPX-" + String(repeating:"x",count:24)))
+    }
+    let person = PilotMember(id:"001",name:"Sample Name",key:"",handle:"sample.handle")
+    precondition(PeopleIndex.score("@sample",names:person.searchNames) != nil)
+    precondition(PeopleIndex.score("sn",names:person.searchNames) != nil)
+    let other = PilotMember(id:"002",name:person.name,key:"")
+    let roster = PilotRoster(version:1,me:"001",owner:false,members:[person,other],rooms:[])
+    precondition(roster.display(person) != roster.display(other))
+    let a = config("0123456789")
+    let b = WorkspaceProfile(name:"Studio",config:config("0123456780"))
+    var list = Self(seed:a,folder:root,defaults:prefs)
+    try list.add(b)
+    precondition((try? list.add(b)) == nil)
+    precondition((try? list.add(.init(name:"Duplicate",config:PilotConfig(api:"1111111111",installed:a.installed)))) == nil)
+    precondition((try? list.add(.init(name:"Bad",config:config("bad.host/other")))) == nil)
+    list.select(b)
+    let restored = Self(seed:a,folder:root,defaults:prefs)
+    precondition(restored.selected?.id == b.id && restored.profiles.count == 2)
+    precondition(Self(seed:a,folder:root,defaults:prefs,setup:true).selected?.id == a.api)
+    let invite = WorkspaceInvite(api:a.api,code:freshCode())
+    precondition(WorkspaceInvite(invite.link) == invite && WorkspaceInvite(invite.link + "?evil") == nil)
+    precondition(WorkspaceInvite(invite.link.replacingOccurrences(of:a.api,with:"evil.test/")) == nil)
+    print("Workspace profile validation, isolation, restore and invite parsing passed")
   }
 }

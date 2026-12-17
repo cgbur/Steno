@@ -48,6 +48,11 @@ func clock(_ ms: UInt64) -> String {
       print("Bundled workspace and Google Desktop configuration verified")
       exit(0)
     }
+    if CommandLine.arguments.contains("--check-distribution") {
+      precondition(!BuildFeatures.examples && !BuildFeatures.demoLaunch)
+      print("Distribution excludes example navigation and launch modes")
+      exit(0)
+    }
     if CommandLine.arguments.contains("--check") {
       st_add("Typed ✓", false, 0)
       st_add("Speech fixture", true, 0)
@@ -95,9 +100,9 @@ func clock(_ ms: UInt64) -> String {
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 struct SessionView: View {
-  @ViewState private var room: Room = (CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--pair-demo") || CommandLine.arguments.contains("--mailbox-demo")) ? .library : .solo
+  @ViewState private var room: Room = BuildFeatures.demoLaunch ? .library : .solo
   @ViewState private var conversations = Dictionary(uniqueKeysWithValues:
-    Room.all.map { ($0, Library.seed($0)) })
+    (BuildFeatures.examples ? Room.all : []).map { ($0, Library.seed($0)) })
   @ViewState private var audiences: [Room:DemoAudience] = [:]
   @ViewState private var readingPractice = Set<Room>()
   @ViewState private var group = Set<DemoAudience.Reader>()
@@ -126,12 +131,43 @@ struct SessionView: View {
   @StateObject private var pilot = Pilot()
   @ViewState private var workspaceSelection: ReaderGroup?
   @ViewState private var browsingWorkspace = false
-  @ViewState private var workspace = PilotConfig.current != nil &&
-    (CommandLine.arguments.contains("--setup-workspace") ||
-      (Bundle.main.url(forResource:"Pilot",withExtension:"json") != nil &&
-       !CommandLine.arguments.contains("--demo") && !CommandLine.arguments.contains("--pair-demo") &&
-       !CommandLine.arguments.contains("--mailbox-demo")))
-  @ViewState private var workspaceFind = 0
+  @ViewState private var workspaces: WorkspaceDirectory
+  @ViewState private var workspace: Bool
+  @ViewState private var invitationURL = ""
+  @ViewState private var sharedPage = UUID()
+
+  init(panel:Binding<Panel?>) {
+    self._panel = panel
+    let directory = WorkspaceDirectory.load()
+    self._workspaces = State(initialValue:directory)
+    self._workspace = State(initialValue:!directory.local && !BuildFeatures.demoLaunch)
+  }
+  @ViewState private var pickingWorkspace = false
+  @ViewState private var composingShared = false
+  @ViewState private var cleaning = false
+  private var privateBusy: Bool { book.active != nil || mic.active || mic.finishing }
+  private var canCompose: Bool {
+    pilot.roster != nil && pilot.roster?.joined == nil && pilot.entering == nil && !privateBusy
+  }
+
+  private func showShared(_ group:ReaderGroup? = nil, browse:Bool = true, compose:Bool = false) {
+    guard !privateBusy, let profile = workspaces.selected else { return }
+    workspaces.select(profile)
+    workspaceSelection = group
+    browsingWorkspace = browse
+    if pilot.roster?.joined == nil && !pilot.connecting { sharedPage = UUID() }
+    composingShared = compose && canCompose
+    workspace = true
+    panel = nil
+  }
+  private func switchWorkspace(_ profile:WorkspaceProfile) {
+    guard !privateBusy else { return }
+    if profile.id != workspaces.selected?.id {
+      guard pilot.disconnectForSwitch() else { return }
+      workspaces.select(profile)
+    }
+    showShared()
+  }
   @StateObject private var book = Notebook()
   @StateObject private var access = AgentAccess()
   @StateObject private var offline = OfflineModel()
@@ -167,8 +203,11 @@ struct SessionView: View {
   private var actions: [Action] {
     if workspace { return [.settings,.switcher] + Appearance.allCases.map(Action.theme) }
     var available: [Action] = [.settings, .find]
-    available += [.switcher, demo ? .solo : .demo]
-    if book.active == nil && !mic.active && !mic.finishing { available += [.pair,.offline] }
+    available.append(.switcher)
+    if BuildFeatures.examples {
+      available.append(demo ? .solo : .demo)
+      if !privateBusy { available += [.pair,.offline] }
+    }
     if !demo && book.active != nil && !ending { available.append(.threadLink) }
     if let primaryAction { available.append(primaryAction) }
     if (mic.active || book.active != nil) && !ending { available.append(.stopMic) }
@@ -197,7 +236,7 @@ struct SessionView: View {
     case .switcher: panel = .switcher
     case .settings: panel = .settings
     case .find: panel = .search
-    case .demo: select(.library)
+    case .demo: if BuildFeatures.examples { select(.library) }
     case .offline: if actions.contains(.offline) { panel = .offline }
     case .pair: if actions.contains(.pair) { panel = .pair }
     case .threadLink: if actions.contains(.threadLink) { panel = .threadLink }
@@ -450,6 +489,13 @@ struct SessionView: View {
       }
       Spacer()
       AccessIndicator(access: access)
+      if !demo && book.ready && !privateBusy && !book.items.isEmpty {
+        Menu {
+          Button("Delete transcripts by date…") { cleaning = true }
+        } label: { Image(systemName:"ellipsis.circle").font(.title3) }
+          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Manage transcripts")
+          .accessibilityLabel("Manage transcripts")
+      }
       if canStartInHeader {
         HStack(spacing:4) { micButton; micInput }
           .disabled(ending || pilot.entering != nil)
@@ -707,7 +753,10 @@ struct SessionView: View {
           } else if panel == .settings {
             Preferences(mic: workspace ? pilot.mic : mic) { self.panel = nil }
           } else if panel == .search || panel == .switcher {
-            SearchPane(panel: $panel, room: room, select: select,
+            SearchPane(panel: $panel, room: workspace ? .solo : room,
+                       workspaceName: !privateBusy && (!demo || workspace) ? workspaces.selected?.name : nil,
+                       roster: pilot.roster, sharedLines: Array(pilot.vault?.store.lines.values ?? [:].values),
+                       sharedFirst: workspace, openShared: { showShared($0) }, select: select,
                        library: conversations.filter { $0.key != .solo }, audiences: audiences,
                        notes: book, reveal: reveal, link: reviewLink, directory: openPeople) { hit in
               select(hit.room)
@@ -739,6 +788,24 @@ struct SessionView: View {
         Button("Leave and switch") { action() }
         Button("Cancel",role:.cancel) {}
       } message: { _ in Text("Only one shared transcript can be live at a time. Your saved words stay in the library.") }
+      .onOpenURL { url in
+        guard let invite = WorkspaceInvite(url.absoluteString), !pickingWorkspace && !cleaning && !privateBusy && pilot.canSwitch else { return }
+        invitationURL = invite.link
+        pickingWorkspace = true
+      }
+      .sheet(isPresented:$pickingWorkspace,onDismiss:{ invitationURL = "" }) {
+        WorkspacePicker(directory:workspaces,connected:pilot.roster != nil,locked:!pilot.canSwitch || privateBusy,
+                        choose:switchWorkspace,initialInvite:invitationURL,review:{ profile,invite in
+          guard !privateBusy && pilot.canSwitch else { return }
+          switchWorkspace(profile)
+          pilot.reviewInvite = invite
+        },add:{ profile in
+          guard pilot.canSwitch && !privateBusy else { throw PilotError.invalid }
+          try workspaces.add(profile)
+          switchWorkspace(profile)
+        })
+      }
+      .sheet(isPresented:$cleaning) { HistoryCleanup(book:book) }
       .sheet(item: $correction) { change in
         CorrectionSheet(correction: change) { save(change, $0) }
       }
@@ -772,8 +839,8 @@ struct SessionView: View {
         #else
         mic.refreshInputs()
         if room == .solo && !workspace { book.open() }
-        if CommandLine.arguments.contains("--mailbox-demo") { perform(.offline) }
-        else if CommandLine.arguments.contains("--pair-demo") { perform(.pair) }
+        if BuildFeatures.examples && CommandLine.arguments.contains("--mailbox-demo") { perform(.offline) }
+        else if BuildFeatures.examples && CommandLine.arguments.contains("--pair-demo") { perform(.pair) }
         else if demo && CommandLine.arguments.contains("--practice") { joinDemo(preview: true) }
         #endif
       }
@@ -782,11 +849,7 @@ struct SessionView: View {
                NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
         .receive(on: DispatchQueue.main)) { _ in mic.refreshInputs() }
       .onChange(of: panel) { _, newValue in
-        if workspace, newValue == .switcher || newValue == .search {
-          workspaceFind += 1
-          panel = nil
-          return
-        }
+        if workspace && newValue == .search && !book.ready { book.open() }
         if newValue != .agent { sharing = nil }
         if newValue != .people { tagging = nil }
       }
@@ -818,17 +881,18 @@ struct SessionView: View {
     HStack(spacing: 0) {
       Sidebar(room: room, mic: mic, pilot:pilot, sharedMic:pilot.mic, workspace:workspace,
               workspaceSelection:workspaceSelection, browsingWorkspace:browsingWorkspace,
-              openWorkspace: { choice, browse in
-                workspaceSelection = choice
-                browsingWorkspace = browse
-                workspace = true
-              }, directory: DemoAudience.Reader.allCases, joined: simulations.sorted { $0.title < $1.title },
+              workspaceName:workspaces.selected?.name, switchWorkspace:{ pickingWorkspace = true },
+              compose:canCompose ? { showShared(compose:true) } : nil,
+              openWorkspace: { choice, browse in showShared(choice,browse:browse) },
+              directory: DemoAudience.Reader.allCases, joined: simulations.sorted { $0.title < $1.title },
               personal: book.items.filter { $0.kind == "session" && $0.id != book.active }, reveal: reveal, hasTranscript: book.active != nil,
               stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: select, browse: browse, person: person, panel: $panel)
       Divider()
-      if workspace, let config = PilotConfig.current {
-        PilotView(config:config,pilot:pilot,zoom:CGFloat(zoom),find:workspaceFind,
-                  selection:$workspaceSelection,browsing:$browsingWorkspace) { select(.solo) }
+      if workspace, let profile = workspaces.selected {
+        PilotView(config:profile.config,pilot:pilot,zoom:CGFloat(zoom),compose:$composingShared,name:profile.name,
+                  selection:$workspaceSelection,browsing:$browsingWorkspace) {
+          workspaces.useLocally(); select(.solo)
+        }.id(sharedPage)
       } else if practicing { liveScreen.id(room) }
       else if !demo, !browsingPrivate, let active = book.active { privateStage(active) }
       else { GeometryReader { geometry in

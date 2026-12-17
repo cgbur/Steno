@@ -24,6 +24,11 @@ enum SessionCheck {
       exit(1)
     }
     #endif
+    if CommandLine.arguments.contains("--rehearse") {
+      try! PilotCheck().rehearse()
+      exit(0)
+    }
+    try! WorkspaceDirectory.check()
     try! PilotVault.check()
     try! PilotCheck().run()
     st_reset()
@@ -270,6 +275,13 @@ extension SessionView {
       precondition(!pilot.mic.active && primaryAction == nil)
       browsingWorkspace = true
       await SessionCheck.render("workspace-browse",compact:true)
+      precondition(!pilot.canSwitch && !pilot.disconnectForSwitch())
+      SessionCheck.searchQuery = "mc lr"
+      panel = .switcher
+      await SessionCheck.render("workspace-search",compact:true)
+      precondition(panel == .switcher && SessionCheck.foundTitles.contains { $0.contains("Maya") && $0.contains("Leo") })
+      panel = nil
+      SessionCheck.searchQuery = ""
       workspaceSelection = ReaderGroup(["1","2"],excluding:"0")
       await SessionCheck.render("workspace-group",short:true)
       select(.solo)
@@ -279,6 +291,7 @@ extension SessionView {
       await SessionCheck.render("workspace-return",dark:true)
       precondition(!pilot.mic.active)
       pilot.stop()
+      await SessionCheck.render("workspace-signin",compact:true)
       workspace = false
       try! FileManager.default.removeItem(at:folder)
       precondition(book.saveNote("Standalone route map"))

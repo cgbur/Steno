@@ -2,7 +2,7 @@
 
 Steno is a private transcript library for macOS. Transcribe a conversation, find the words you need and give your agent a link to that thread. Speech recognition and search run on your Mac. Keep using your usual calling app for audio.
 
-**Local developer preview.** Personal transcription, encrypted history, search, editing and copying work locally. Steno hears the selected microphone only. It does no speaker identification. Shared examples and the pairing demo use scripted speech. Shared delivery requires a configured workspace or the [local encrypted mailbox](docs/mailbox.md) exercise. Use **Copy thread link** to ask your agent about a conversation while it’s happening or revisit a saved decision later. The [read-only MCP helper](docs/agent.md) requires explicit approval for one thread at a time.
+**Local developer preview.** Personal transcription, encrypted history, search, editing and copying work locally. Steno hears the selected microphone only. It does no speaker identification. Developer builds include scripted examples. Packaged builds hide them and ignore demo flags. Shared delivery requires a configured workspace or the [local encrypted mailbox](docs/mailbox.md) exercise. Use **Copy thread link** to ask your agent about a conversation while it’s happening or revisit a saved decision later. The [read-only MCP helper](docs/agent.md) requires explicit approval for one thread at a time.
 
 The [workspace pilot](infra/README.md) is a separate opt-in test path. The default build includes no hosted credentials. To make an invite-only DMG for an existing workspace, follow [Package a workspace pilot](infra/README.md#package-a-workspace-pilot). For a local Apple silicon disk image, run `./tools/package-mac.sh`. The script verifies the mounted app, helper and checksum. Distribution with Developer ID and notarization uses `--distribute` and requires a configured signing identity and notary profile.
 
@@ -39,7 +39,15 @@ The [EN2002b recordings](https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorp
 
 ### Start with people
 
-Open **Workspace** in a configured build and sign in. Choose a person in the sidebar to see your shared transcripts. Use the pencil to choose a group. **My transcripts** stays private. **Shared examples** opens a separate library with fictional people.
+Choose **Shared transcripts**. The owner signs in and selects **Copy invite**. The recipient can paste this single-use link into Steno and select **Join with Google** within 15 minutes. Returning members use **Sign in with Google** on the same Mac. Compare verification codes before sharing speech.
+
+Use **⌘K** to find a person or a previous group, or use the pencil beside **Shared transcripts** to choose readers. The bottom sidebar button selects a workspace. Switching disconnects the previous workspace. Finish live work first. **Disconnect** keeps membership and local history.
+
+Under **My transcripts**, choose a row’s **••• → Delete transcript** to remove one item. The header’s **••• → Delete transcripts by date** previews completed private transcripts started before local midnight on the selected day, or all completed transcripts. Check the count before confirming. Shared transcripts stay untouched.
+
+## Developer examples
+
+Launch the interactive two-client rehearsal with `./test-ui.sh --rehearse` or `target/ui/check --rehearse` after building the UI tests. Choose **View** on the other side, enable a simulated mic and press **Speak sample**. Two temporary identities exercise the Rust workspace model without live audio, Google or AWS. Closing the window ends the rehearsal.
 
 In **Shared examples**, press **⌘K**, type `mc lr` and select **Start with Maya and Leo…**. Review the names, then press **⌘Return**. An existing live transcript for those exact people opens in place. Changing the group starts a separate transcript. See [Connections and people](docs/interaction.md#connections-and-people).
 
