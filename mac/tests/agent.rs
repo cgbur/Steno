@@ -135,6 +135,7 @@ fn read_only_handoff() {
     let r = parse(run("steno_read", json!({"reference":token})));
     assert_eq!(r["phrases"].as_array().unwrap().len(), 1);
     assert_eq!(r["phrases"][0]["text"], "approved sample");
+    assert_eq!(r["phrases"][0]["source"], "local");
     write(json!({"op":"edit","id":first,"text":"corrected words"}));
     let r = parse(run(
         "steno_search",
@@ -258,6 +259,21 @@ fn read_only_handoff() {
         run("steno_read", json!({"reference":snap}))["result"]["isError"],
         true
     );
+    let meeting = write(json!({"op":"session","text":"Testing","unixMS":2000}));
+    write(
+        json!({"op":"phrase","id":meeting,"text":"Later","unixMS":2500,"ms":500,"source":"Microphone"}),
+    );
+    write(
+        json!({"op":"phrase","id":meeting,"text":"Earlier","unixMS":2100,"ms":100,"source":"Meeting audio"}),
+    );
+    write(json!({"op":"stop","id":meeting,"ms":700}));
+    assert!(unsafe { st_history_open(path.as_ptr(), key.as_ptr(), false) });
+    let link = db(json!({"op":"grant","text":"speech","id":meeting})).unwrap();
+    let read = parse(run("steno_read", json!({"reference":link["reference"]})));
+    assert_eq!(read["phrases"][0]["source"], "Meeting audio");
+    assert_eq!(read["phrases"][0]["text"], "Earlier");
+    assert_eq!(read["phrases"][1]["source"], "Microphone");
+    assert_eq!(read["phrases"][1]["text"], "Later");
     let demo = |op: &str| {
         let cmd = CString::new(op).unwrap();
         unsafe {

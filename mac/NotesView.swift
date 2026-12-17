@@ -116,9 +116,10 @@ struct NotesView: View {
         if blocks.isEmpty {
           if !activeOnly { Text("No speech").foregroundStyle(.secondary) }
         } else {
-          TranscriptPage(blocks: blocks, wide: wide, highlight: selected, solo: true,
+          let meeting = blocks.contains { $0.speech.contains { $0.sourceID == "local-meeting:Meeting audio" } }
+          TranscriptPage(blocks: blocks, wide: wide, highlight: selected, solo: !meeting,
             edit: { edit($0, item.id) }, redact: { book.redact($0.id, parent: item.id) },
-            selecting: { following = false }).environment(\.liveNames, ["You"])
+            selecting: { following = false }).environment(\.liveNames, meeting ? ["Microphone","Meeting audio"] : ["You"])
         }
       }
     } else {

@@ -70,7 +70,7 @@ struct Message: Identifiable {
   var sourceID: String? = nil
   var id: UInt64 { entry.id }
   var canRedact: Bool {
-    author == "You" && !entry.pending && fixture != .join && fixture != .removed
+    (author == "You" || sourceID?.hasPrefix("local-meeting:") == true) && !entry.pending && fixture != .join && fixture != .removed
   }
   var date: Date { Date(timeIntervalSince1970: Double(entry.unixMS) / 1000) }
 

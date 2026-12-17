@@ -93,6 +93,10 @@ fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
           name TEXT NOT NULL,
           PRIMARY KEY(thread,name));
          CREATE INDEX IF NOT EXISTS people_by_name ON people(name,thread);
+         CREATE INDEX IF NOT EXISTS phrase_time ON records(parent,elapsed,wall,id);
+         CREATE TABLE IF NOT EXISTS phrase_sources(
+          phrase INTEGER PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
+          source TEXT NOT NULL CHECK(source IN ('Microphone','Meeting audio')));
          CREATE TABLE IF NOT EXISTS marks(
           phrase INTEGER PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE);
          CREATE TRIGGER IF NOT EXISTS clear_mark AFTER UPDATE OF removed ON records
@@ -102,12 +106,14 @@ fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
 }
 
 fn record(row: &rusqlite::Row<'_>) -> Result<Value> {
-    Ok(
-        json!({"id":row.get::<_,i64>(0)?, "parent":row.get::<_,Option<i64>>(1)?,
+    let mut value = json!({"id":row.get::<_,i64>(0)?, "parent":row.get::<_,Option<i64>>(1)?,
         "kind":row.get::<_,String>(2)?, "text":row.get::<_,String>(3)?,
         "unixMS":row.get::<_,i64>(4)?, "ms":row.get::<_,i64>(5)?,
-        "removed":row.get::<_,bool>(6)?, "preview":row.get::<_,Option<String>>(7)?}),
-    )
+        "removed":row.get::<_,bool>(6)?, "preview":row.get::<_,Option<String>>(7)?});
+    if let Some(source) = row.get::<_, Option<String>>("source")? {
+        value["source"] = json!(source);
+    }
+    Ok(value)
 }
 
 fn run(db: &mut Connection, q: &Value) -> Result<Value> {
@@ -117,6 +123,16 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
     let body = q["text"].as_str().unwrap_or("").trim();
     let wall = q["unixMS"].as_i64().unwrap_or_default();
     let elapsed = q["ms"].as_i64().unwrap_or_default();
+    let source = match q.get("source") {
+        None => None,
+        Some(value) if op == "phrase" && elapsed >= 0 => Some(
+            value
+                .as_str()
+                .filter(|s| matches!(*s, "Microphone" | "Meeting audio"))
+                .ok_or_else(invalid)?,
+        ),
+        _ => return Err(invalid()),
+    };
     if op == "grant" && id > 0 {
         return agent::issue(db, id, body);
     }
@@ -193,7 +209,8 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
     }
     if op == "marks" && id > 0 {
         let mut stmt = db.prepare(
-            "SELECT id,parent,kind,body,wall,elapsed,removed,NULL FROM records
+            "SELECT id,parent,kind,body,wall,elapsed,removed,NULL,
+              (SELECT source FROM phrase_sources WHERE phrase=records.id) AS source FROM records
              JOIN marks ON marks.phrase=records.id
              WHERE parent=? AND removed=0 AND typed=0 ORDER BY elapsed,wall,id",
         )?;
@@ -201,16 +218,34 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         return Ok(json!({"rows":rows}));
     }
     if op == "page" {
-        let mut stmt = db.prepare("SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,
+        // Top-level history stays in creation order. Independent decoders finish
+        // out of order, so a phrase cursor refers to its onset, wall time and ID.
+        let window = if id > 0 {
+            "WHERE parent=?1 AND (elapsed,wall,id)<(?2,?3,?4)
+             ORDER BY elapsed DESC,wall DESC,id DESC LIMIT 51"
+        } else {
+            "WHERE parent IS NULL AND id<?4 ORDER BY id DESC LIMIT 51"
+        };
+        let (at, timestamp) = if id > 0 && before != i64::MAX {
+            db.query_row(
+                "SELECT elapsed,wall FROM records WHERE parent=? AND id=?",
+                (id, before),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+        } else {
+            (i64::MAX, i64::MAX)
+        };
+        let mut stmt = db.prepare(&format!("SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,
           CASE WHEN kind='session' THEN
             (SELECT substr(body,1,160) FROM records p WHERE p.parent=r.id AND removed=0 ORDER BY p.typed,p.elapsed,p.wall,p.id LIMIT 1)
           END, CASE WHEN kind='session' THEN
             (SELECT COUNT(*) FROM marks JOIN records p ON p.id=marks.phrase WHERE p.parent=r.id)
           END, CASE WHEN kind='session' THEN
             (SELECT json_group_array(name) FROM (SELECT name FROM people WHERE thread=r.id ORDER BY rowid))
-          END FROM records r WHERE parent IS ? AND id<? ORDER BY id DESC LIMIT 51")?;
+          END, (SELECT source FROM phrase_sources WHERE phrase=r.id) AS source
+          FROM records r {window}"))?;
         let rows = stmt
-            .query_map(params![(id > 0).then_some(id), before], |row| {
+            .query_map(params![id, at, timestamp, before], |row| {
                 let mut value = record(row)?;
                 if let Some(count) = row.get::<_, Option<i64>>(8)? {
                     value["markCount"] = json!(count);
@@ -254,7 +289,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
                 ) SELECT id,parent,kind,body,wall,elapsed,removed,
                     (SELECT substr(body,1,160) FROM records p
                      WHERE p.parent=s.id AND p.removed=0 ORDER BY p.typed,p.elapsed,p.wall,p.id LIMIT 1),
-                    (SELECT count(*) FROM marks JOIN records p ON p.id=marks.phrase WHERE p.parent=s.id)
+                    (SELECT count(*) FROM marks JOIN records p ON p.id=marks.phrase WHERE p.parent=s.id),NULL AS source
                   FROM records s WHERE id IN (SELECT root FROM matches UNION SELECT value FROM json_each(?))
                   AND kind='session' AND closed=1 ORDER BY id DESC")?;
             let rows = stmt
@@ -280,7 +315,8 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
             SELECT phrase FROM marks WHERE ?2=1 AND (?3 IS NULL OR phrase IN scoped) ORDER BY phrase DESC LIMIT 240
           ) SELECT id,parent,CASE WHEN typed=1 THEN 'note' ELSE kind END,body,wall,elapsed,removed,
                 (SELECT nullif(substr(s.body,1,120),'') FROM records s WHERE s.id=r.parent),
-                id IN (SELECT phrase FROM marks)
+                id IN (SELECT phrase FROM marks),
+                (SELECT source FROM phrase_sources WHERE phrase=r.id) AS source
             FROM records r
             WHERE removed=0 AND id IN (SELECT rowid FROM exact UNION SELECT id FROM recent UNION SELECT phrase FROM marked)
             ORDER BY id DESC",
@@ -318,6 +354,12 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         return Err(invalid());
     }
     let new_id = tx.last_insert_rowid();
+    if let Some(source) = source {
+        tx.execute(
+            "INSERT INTO phrase_sources(phrase,source) VALUES(?,?)",
+            (new_id, source),
+        )?;
+    }
     tx.commit()?;
     if matches!(op, "stop" | "delete") {
         agent::end_live(id);
@@ -561,6 +603,77 @@ mod tests {
     }
 
     #[test]
+    fn meeting_sources_and_onset_pagination() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("meeting");
+        let mut db = open(&path, &[21; 32], true)?;
+        run(
+            &mut db,
+            &json!({"op":"session","unixMS":1,"text":"Meeting"}),
+        )?;
+        assert!(run(
+            &mut db,
+            &json!({"op":"phrase","unixMS":2,"id":1,"text":"No","source":"Unknown"})
+        )
+        .is_err());
+        // Delivery order differs from speech order and several onsets tie at the page boundary.
+        for i in 0..60 {
+            let ms = (i * 19 % 60) / 5;
+            let source = if i % 2 == 0 {
+                "Microphone"
+            } else {
+                "Meeting audio"
+            };
+            run(
+                &mut db,
+                &json!({"op":"phrase","id":1,"text":format!("Word {i}"),"unixMS":ms+1,"ms":ms,"source":source}),
+            )?;
+        }
+        run(&mut db, &json!({"op":"stop","id":1}))?;
+        drop(db);
+        let mut db = open(&path, &[21; 32], false)?;
+        let first = run(&mut db, &json!({"op":"page","id":1}))?;
+        let more = run(
+            &mut db,
+            &json!({"op":"page","id":1,"before":first["rows"][50]["id"]}),
+        )?;
+        let mut prior = (i64::MAX, i64::MAX);
+        let mut count = 0;
+        for page in [first, more] {
+            for row in page["rows"].as_array().unwrap() {
+                let id = row["id"].as_i64().unwrap();
+                let key = (row["ms"].as_i64().unwrap(), id);
+                assert!(key < prior);
+                assert_eq!(
+                    row["source"],
+                    if id % 2 == 0 {
+                        "Microphone"
+                    } else {
+                        "Meeting audio"
+                    }
+                );
+                count += 1;
+                prior = key;
+            }
+        }
+        assert_eq!(count, 60);
+        run(&mut db, &json!({"op":"edit","id":3,"text":"Revised"}))?;
+        let hits = run(&mut db, &json!({"op":"search","text":"Revised"}))?;
+        assert!(hits["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["text"] == "Revised" && r["source"] == "Meeting audio"));
+        run(&mut db, &json!({"op":"delete","id":1}))?;
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM phrase_sources", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
     fn transcript_note_and_corrections() -> Result<()> {
         let path = std::env::temp_dir().join(format!("steno-edits-{}.sqlite3", std::process::id()));
         let key = [94; 32];
@@ -584,7 +697,7 @@ mod tests {
         assert_eq!(run(&mut db, &page)?["rows"][0]["preview"], "Opening");
         let children = run(&mut db, &json!({"op":"page","id":2}))?;
         assert_eq!(
-            children["rows"][1],
+            children["rows"][0],
             json!({"id":3,"parent":2,"kind":"note","text":"Corrected",
             "unixMS":130,"ms":30,"removed":false,"preview":null})
         );

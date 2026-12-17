@@ -254,6 +254,7 @@ private struct CallBar: ViewModifier {
 
 struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
   let title:String
+  var headline: AnyView? = nil
   let status:String
   let people:[String]
   let rows:[Message]
@@ -321,7 +322,7 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
               .font(.system(size:fontSize * 0.72,design:.serif)).lineSpacing(4)
               .lineLimit(compact ? 1 : 2).truncationMode(.head)
           }.opacity(contrast == .increased ? 0.85 : 0.57)
-            .frame(width:size.width,height:baseline-(compact ? 21 : 40),alignment:.bottomLeading)
+            .frame(width:size.width,height:max(0,baseline-(compact ? 21 : 40)),alignment:.bottomLeading)
             .contentShape(Rectangle()).onTapGesture { reveal(prior) }
             .help("Read this part of the transcript")
         }
@@ -329,7 +330,7 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
         let lines = max(1,min(compact ? 3 : 4,Int(available/(fontSize*1.35))))
         let excerpt = ReadingExcerpt.ending(item.entry.text,width:size.width,size:fontSize,lines:lines)
         VStack(alignment:.leading,spacing:compact ? 8 : 12) {
-          byline(item,earlier:false)
+          if people.count > 1 || headline == nil || preview != nil { byline(item,earlier:false) }
           SettlingText(text:excerpt,size:fontSize,animate:motion,lines:lines)
             .accessibilityLabel(item.entry.text)
         }.frame(width:size.width,height:size.height-baseline,alignment:.topLeading)
@@ -371,7 +372,8 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
         HStack(spacing:10) {
           leading()
           VStack(alignment:.leading,spacing:5) {
-            Text(title).font(.system(size:19,weight:.medium,design:.serif)).lineLimit(1).help(title)
+            if let headline { headline }
+            else { Text(title).font(.system(size:19,weight:.medium,design:.serif)).lineLimit(1).help(title) }
             HStack(spacing:7) {
               Circle().fill(StageInk.color(0,dark:dark)).frame(width:6,height:6)
               Text(status).font(.system(size:12)).foregroundStyle(ink.opacity(0.72)).lineLimit(1).help(status)
@@ -395,7 +397,7 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
           GeometryReader { sheet in page(sheet.size) }
             .frame(width:column)
           VStack(spacing:1) {
-            if people.count > 1 || people.first != "You" { audience(short) }
+            if headline == nil && (people.count > 1 || people.first != "You") { audience(short) }
             ConversationStrip(rows:rows,tint:color,preview:$preview,read:reveal,progress:CGFloat(rows.count))
               .animation(reduced ? nil : .easeInOut(duration:1.8),value:rows.count)
           }.frame(width:column).padding(.bottom,short ? 9 : 22)

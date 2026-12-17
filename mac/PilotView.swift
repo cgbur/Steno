@@ -37,6 +37,7 @@ struct PilotView: View {
   @Binding var compose: Bool
   let name: String
   var backRequest = 0
+  var create: ((Set<String>) -> Void)? = nil
   @Binding var selection: ReaderGroup?
   @Binding var browsing: Bool
   let close: () -> Void
@@ -119,7 +120,7 @@ struct PilotView: View {
   }
 
   private func begin(_ ids:Set<String>) {
-    pilot.begin(with:ids,withMic:true)
+    if let create { create(ids) } else { pilot.begin(with:ids,withMic:true) }
     chosen.removeAll()
     composing = false
     query = ""
@@ -140,7 +141,7 @@ struct PilotView: View {
       Spacer()
       if !composing && !ids.isEmpty && rooms.isEmpty && !locked,
          ids.allSatisfy({roster.member($0).map { pilot.vault?.verified($0) == true } == true}) {
-        Button { begin(Set(ids)) } label: { Label("Record",systemImage:"mic.fill") }.buttonStyle(InkAction())
+        Button { begin(Set(ids)) } label: { Label("New Steno",systemImage:"plus") }.buttonStyle(InkAction())
       }
     }
     ScrollView {
@@ -151,8 +152,8 @@ struct PilotView: View {
             let mine = roster.joined?.id == room.id
             let group = ReaderGroup(room.readers,excluding:roster.me)
             OpenThread(title:selection == nil ? group.names(roster).formatted(.list(type:.and)) : "Live transcript",names:names,joined:mine,
-                       disabled:locked && !mine, withMic:{ pilot.enter(room,withMic:true) }) {
-              if mine { browsing = false } else { pilot.enter(room,withMic:false) }
+                       disabled:locked && !mine, withMic:create == nil ? { pilot.enter(room,withMic:true) } : nil) {
+              if mine { browsing = false } else if create != nil { history = room.id } else { pilot.enter(room,withMic:false) }
             }
           }
         }
@@ -233,7 +234,7 @@ struct PilotView: View {
       HStack {
         Text(roster.members.filter { chosen.contains($0.id) }.map(roster.display).formatted(.list(type:.and))).lineLimit(1)
         Spacer()
-        Button("Record") { begin(chosen) }.buttonStyle(InkAction()).disabled(chosen.isEmpty || locked)
+        Button(create == nil ? "Record" : "New Steno") { begin(chosen) }.buttonStyle(InkAction()).disabled(chosen.isEmpty || locked)
 
       }
     }
@@ -252,7 +253,7 @@ struct PilotView: View {
     ForEach(past) { line in
       Button { history = line.room } label: {
         HStack {
-          Text(line.text).font(.system(size:17,design:.serif)).lineLimit(1)
+          Text(line.title?.isEmpty == false ? (line.title ?? "") : line.text).font(.system(size:17,design:.serif)).lineLimit(1)
           Spacer()
           Text(line.date,style:.date).foregroundStyle(.secondary)
           Image(systemName:"chevron.right").foregroundStyle(.secondary)
@@ -275,12 +276,19 @@ struct PilotView: View {
       }.buttonStyle(.plain)
       if let roster = pilot.roster {
         if let history {
+          let live = roster.rooms.contains(where: { $0.id == history })
           HStack {
             Button("Back",systemImage:"chevron.left",action:goBack).buttonStyle(.plain)
             Spacer()
-            SharedLinkButton(pilot:pilot,roster:roster,room:history,live:false)
+            if live { Label("Live",systemImage:"circle.fill").foregroundStyle(StageInk.accent) }
+            SharedLinkButton(pilot:pilot,roster:roster,room:history,live:live)
+          }
+          if let title = pilot.vault?.store.lines.values.first(where:{ $0.room == history })?.title, !title.isEmpty {
+            Text(title).font(.system(size:27,weight:.medium,design:.serif))
           }
           ScrollView { PilotText(pilot:pilot,roster:roster,room:history) }
+            .defaultScrollAnchor(live ? .bottom : .top,for:.initialOffset)
+            .defaultScrollAnchor(live ? .bottom : .top,for:.sizeChanges)
         } else {
           directory(roster)
         }
@@ -378,21 +386,25 @@ struct SharedSpeech {
             offset >= 0, offset < Double(Int64.max), line.readers.contains(line.sender) else { continue }
       let name = roster.displayName(line.sender) ?? "Former member"
       let entry = Entry(id:id,ms:UInt64(offset),unixMS:UInt64(wall),pending:false,text:line.text,speech:true)
-      let message = Message(entry:entry,author:name,displayName:name + " · mic",sourceID:line.sender)
+      let channel = line.source == "Meeting audio" ? "Meeting audio" : "Microphone"
+      let input = line.sender + ":" + channel
+      let message = line.source == nil
+        ? Message(entry:entry,author:name,displayName:name + " · mic",sourceID:line.sender)
+        : Message(entry:entry,author:channel,displayName:channel,sourceID:input)
       raw.append(message)
       // Keep internal punctuation (e.g. decimals, minus signs, contractions).
       let words = line.text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
         .trimmingCharacters(in:CharacterSet(charactersIn:".,!?…")).split(whereSeparator:\.isWhitespace)
       recent.removeAll { line.date.timeIntervalSince($0.time) > 2.5 }
       if words.count >= 5, let match = recent.lastIndex(where: { $0.words == words }),
-         !recent[match].senders.contains(line.sender) {
-        recent[match].senders.insert(line.sender)
+         !recent[match].senders.contains(input) {
+        recent[match].senders.insert(input)
         let index = recent[match].index
         result[index] = Message(entry:result[index].entry,author:"Multiple mics",displayName:"Multiple mics")
       } else {
         if words.count >= 5 {
           if recent.count >= 12 { recent.removeFirst() }
-          recent.append((line.date,words,[line.sender],result.count))
+          recent.append((line.date,words,[input],result.count))
         }
         result.append(message)
       }
@@ -504,7 +516,7 @@ private struct PilotLive: View {
           else { ready = true }
         }.disabled((!ok && !mic.active) || mic.finishing || pilot.leaving)
       }
-      StageButton(label:"Leave",icon:"rectangle.portrait.and.arrow.right",destructive:true) {
+      StageButton(label:"Leave",icon: "rectangle.portrait.and.arrow.right",destructive:true) {
         pilot.leave(room)
       }.disabled(mic.finishing || pilot.leaving)
     } reading: {

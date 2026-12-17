@@ -31,6 +31,10 @@ enum SessionCheck {
     try! WorkspaceDirectory.check()
     try! PilotVault.check()
     try! PilotCheck().run()
+    try! PilotCheck().oneRecorder()
+    precondition(StenoHeadline.split("Brief @ma").query == "ma")
+    precondition(StenoHeadline.split("Brief @ma").title == "Brief")
+    precondition(StenoHeadline.split("a@b.example").query == nil)
     st_reset()
     let app = NSApplication.shared
     app.appearance = NSAppearance(named: .aqua)
@@ -53,7 +57,7 @@ enum SessionCheck {
   }
 
   static func shortcut(_ symbol: String = "R") -> NSEvent {
-    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: symbol == "n" ? [.command] : [.command, .shift],
       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
       context: nil, characters: symbol, charactersIgnoringModifiers: symbol, isARepeat: false, keyCode: 15)!
     return event
@@ -318,6 +322,25 @@ extension SessionView {
       precondition((try? snapshot.payload()) == nil)
       await SessionCheck.render("workspace-signin",compact:true)
       workspace = false
+      let staging = folder.appendingPathComponent("mentions")
+      try! FileManager.default.createDirectory(at:staging,withIntermediateDirectories:true)
+      try! PilotCheck.stage(pilot,folder:staging)
+      let readyRoster = pilot.roster!
+      var idle = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(readyRoster)) as! [String:Any]
+      idle["type"] = "workspace"
+      idle["version"] = 2
+      idle["rooms"] = []
+      try! pilot.receiveFixture(JSONSerialization.data(withJSONObject:idle))
+      newSteno(["1"])
+      precondition(book.active != nil && panel == nil && pilot.entering == nil && !pilot.mic.active)
+      liveTitle = "Station reading @le"
+      mic.commit("Let’s use the room that looks out over the platform.",st_ms())
+      await SessionCheck.render("meeting-mentions",short:true)
+      precondition(pilot.broadcasting == nil)
+      stopTranscript()
+      precondition(book.items.first?.text == "Station reading")
+      book.remove(book.items.first!.id)
+      pilot.stop()
       try! FileManager.default.removeItem(at:folder)
       precondition(book.saveNote("Standalone route map"))
       precondition(primaryAction == .startMic && actions.contains(.startMic))
@@ -327,6 +350,7 @@ extension SessionView {
       panel = .commands
       await SessionCheck.render("commands")
       perform(.startMic)
+      precondition(!handleCaptureKey(SessionCheck.shortcut("n")))
       precondition(panel == nil && mic.active && !actions.contains(.pair))
       let id = book.active!
       precondition(!book.canMark)
@@ -582,7 +606,9 @@ extension SessionView {
       precondition(final.first { $0.id == record.id }!.removed)
       let sanitized = TranscriptCopy.text(try! HistoryDB.transcript(id))
       precondition(!sanitized.contains("Trail marker") && !sanitized.contains("Edited waypoint"))
-      precondition(handleCaptureKey(SessionCheck.shortcut()))
+      precondition(handleCaptureKey(SessionCheck.shortcut("n")))
+      precondition(panel == nil && mic.active)
+      liveTitle = "Field review"
       let long = book.active!
       for (n, row) in Moment.fixtures().enumerated() {
         book.append("Line " + String(n + 1) + ". " + row.entry.text, ms: st_ms() + row.entry.ms)
@@ -594,6 +620,7 @@ extension SessionView {
       await SessionCheck.render("live-scroll")
       precondition(SessionCheck.transcript(in: SessionCheck.window.contentView) != nil)
       stopTranscript()
+      precondition(book.items.first { $0.id == long }?.text == "Field review")
       select(.library)
       joinDemo(preview:true)
       precondition(practicing && !mic.active && !mic.finishing)

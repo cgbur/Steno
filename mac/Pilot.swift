@@ -7,6 +7,83 @@ import SwiftUI
   @Published var connecting = false
   @Published var awaiting = Set<String>()
   let mic = Microphone()
+  // A relay subscription to one local recorder. Workspace traffic can never
+  // arm a microphone. Each audience gets a fresh, immutable delivery room.
+  private var pendingHost: (room:PilotRoom,title:String,local:UInt64)?
+  private var hostTimer: Task<Void,Never>?
+  private var hostedTitle: String?
+  private var cutoff: UInt64 = 0
+  @Published private(set) var broadcasting: UInt64?
+
+  private func clearHost() {
+    hostTimer?.cancel()
+    hostTimer = nil
+    pendingHost = nil
+    hostedTitle = nil
+    broadcasting = nil
+    cutoff = 0
+  }
+
+  func beginHosted(_ tags:Set<String>, title:String, local:UInt64) {
+    guard let roster, roster.joined == nil, entering == nil, !tags.isEmpty,
+          !mic.active, !mic.finishing, broadcasting == nil, !leaving, !tags.contains(roster.me),
+          tags.allSatisfy({ id in roster.member(id).map { vault?.verified($0) == true } == true }) else {
+      issue = "Check the selected readers and try again."
+      return
+    }
+    let audience = tags.union([roster.me])
+    guard !roster.rooms.contains(where:{ Set($0.readers) == audience }) else {
+      issue = "A Steno for these readers is already live. Open it to read along."
+      return
+    }
+    issue = ""
+    let room = PilotRoom(room:freshCode(),readers:audience.sorted(),joined:[])
+    pendingHost = (room,String(title.prefix(96)),local)
+    entering = room
+    wantsMic = false
+    hostTimer = Task { [weak self] in
+      try? await Task.sleep(for:.seconds(12))
+      guard !Task.isCancelled, let self, self.pendingHost?.room.id == room.id else { return }
+      self.stop()
+      self.issue = "No response from the workspace. Sign in and try again."
+    }
+    send(["action":"start","room":room.id,"readers":room.readers])
+  }
+
+  private func confirmHost(_ next:PilotRoster) {
+    guard let request = pendingHost, let actual = next.joined else { return }
+    hostTimer?.cancel()
+    pendingHost = nil
+    entering = nil
+    guard actual.id == request.room.id, actual.readers == request.room.readers,
+          actual.joined == [next.me], !leaving,
+          actual.readers.allSatisfy({ id in id == next.me || next.member(id).map { vault?.verified($0) == true } == true }) else {
+      issue = "Readers changed. Sharing did not start."
+      leave(actual)
+      return
+    }
+    hostedTitle = request.title
+    approvedRoom = actual
+    // The detector retains 256 ms of leading context. Discard the whole
+    // boundary phrase rather than transmit audio context from before approval.
+    cutoff = st_ms() + 512
+    broadcasting = request.local
+  }
+
+  func publishLocal(_ id:UInt64, text:String, onset:UInt64, source:String) {
+    guard broadcasting == id, !leaving, onset > cutoff, !text.isEmpty else { return }
+    publish(text,onset:onset,source:source)
+  }
+
+  func endBroadcast(_ id:UInt64) {
+    if pendingHost?.local == id {
+      // A late roster must not start sharing after Stop.
+      stop()
+    } else if broadcasting == id, let room = roster?.joined {
+      leave(room)
+    }
+  }
+
   private var login: DesktopLogin?
   private var socket: URLSessionWebSocketTask?
   private var client: URLSession?
@@ -60,17 +137,23 @@ import SwiftUI
     let attempt = generation
     mic.stop { [weak self] in
       guard let self, self.generation == attempt, self.roster?.joined?.id == room.id else { return }
+      self.completeCapture(room, attempt:attempt)
+    }
+  }
+  private func completeCapture(_ room:PilotRoom, attempt: UUID) {
+      let localRecorder = broadcasting != nil
       self.approvedRoom = nil
+      clearHost()
       // Gateway may dispatch independent Lambda calls in any order. Wait for
       // the server to persist the final envelopes before closing the room.
       if self.awaiting.isEmpty { self.finishLeave(room); return }
       self.leaveTimeout = Task { [weak self] in
         try? await Task.sleep(for:.seconds(10))
         guard !Task.isCancelled, let self, self.generation == attempt else { return }
+        if localRecorder { self.finishLeave(room); return }
         self.leaving = false
         self.leaveWarning = true
       }
-    }
   }
   func finishLeave(_ room:PilotRoom) {
     guard roster?.joined?.id == room.id, !mic.active, !mic.finishing else { return }
@@ -84,6 +167,7 @@ import SwiftUI
 
   func stop() {
     generation = UUID()
+    clearHost()
     resetLeave()
     entering = nil
     wantsMic = false
@@ -210,10 +294,11 @@ import SwiftUI
       if let room = approvedRoom, room.readers != next.joined?.readers || room.id != next.joined?.id ||
         !room.readers.allSatisfy({ $0 == next.me || next.member($0).map { vault?.verified($0) == true } == true }) {
         approvedRoom = nil
+        clearHost()
         mic.stop()
-        issue = "Readers changed. Microphone stopped."
+        issue = "Readers changed. Sharing stopped."
       }
-      if let entering, !next.rooms.contains(where:{ $0.id == entering.id && $0.readers == entering.readers }) {
+      if pendingHost == nil, let entering, !next.rooms.contains(where:{ $0.id == entering.id && $0.readers == entering.readers }) {
         self.entering = nil
         wantsMic = false
       }
@@ -226,6 +311,7 @@ import SwiftUI
       if !pendingSenders.isEmpty { pendingSenders.formIntersection(next.members.map(\.id)) }
       roster = next
       connecting = false
+      confirmHost(next)
     case "invited":
       if let code = pendingInvite, let api = vault?.api, raw["digest"] as? String == fingerprint(code) {
         inviteFeedback?.cancel()
@@ -279,6 +365,12 @@ import SwiftUI
         #endif
       }
     default:
+      if broadcasting != nil || pendingHost != nil {
+        stop()
+        issue = "Sharing stopped. Reconnect to the workspace."
+        return
+      }
+      clearHost()
       entering = nil
       wantsMic = false
       mic.stop()
@@ -326,28 +418,32 @@ import SwiftUI
   }
 
   func contribute(_ room: PilotRoom) {
-    guard !leaving, let roster, room.id == roster.joined?.id, room.readers == roster.joined?.readers else { return }
+    guard broadcasting == nil, !leaving, let roster, room.id == roster.joined?.id, room.readers == roster.joined?.readers else { return }
     guard room.readers.count >= 2, room.readers.allSatisfy({ id in
       id == roster.me || roster.member(id).map { vault?.verified($0) == true } == true
     }) else { issue = "Verify every reader before sharing your speech."; return }
     issue = ""
     approvedRoom = room
     mic.finalized = { [weak self] text, onset in
-      // Timestamp the speech, not the end of inference on this particular Mac.
-      let now = st_ms()
-      let age = Double(now - min(now, onset)) / 1000
-      self?.publish(text, spokenAt: Date().addingTimeInterval(-age))
+      guard self?.approvedRoom?.id == room.id else { return }
+      self?.publish(text,onset:onset,source:nil)
     }
     mic.refreshInputs()
     mic.start()
   }
-  private func publish(_ text: String, spokenAt: Date) {
+  private func publish(_ text:String,onset:UInt64,source:String?) {
     guard let room = approvedRoom, let roster else { return }
-    let line = PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:text,date:spokenAt,readers:room.readers)
+    let now = st_ms()
+    let spokenAt = Date().addingTimeInterval(-Double(now - min(now,onset))/1000)
+    let line = PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:text,date:spokenAt,
+                         readers:room.readers,source:source,title:hostedTitle)
     do {
       guard let boxes = try vault?.send(line,to:roster) else {throw PilotError.invalid}
       awaiting.insert(line.id)
       send(["action":"send","room":room.id,"id":line.nonce,"boxes":boxes])
-    } catch { issue = "Couldn’t save and encrypt a phrase."; mic.stop() }
+    } catch {
+      issue = "Couldn’t save and encrypt a phrase. Sharing stopped."
+      if let id = broadcasting { endBroadcast(id) } else { mic.stop() }
+    }
   }
 }

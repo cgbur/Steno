@@ -129,6 +129,10 @@ struct SessionView: View {
   }
   @ViewState private var correction: Correction?
   @StateObject private var pilot = Pilot()
+  @StateObject private var localTrack = MeetingTrack()
+  @ViewState private var sources: [MeetingSource] = []
+  @ViewState private var initialTags = Set<String>()
+  @ViewState private var startProblem = ""
   @ViewState private var workspaceSelection: ReaderGroup?
   @ViewState private var browsingWorkspace = false
   @ViewState private var workspaces: WorkspaceDirectory
@@ -141,12 +145,78 @@ struct SessionView: View {
     self._panel = panel
     let directory = WorkspaceDirectory.load()
     self._workspaces = State(initialValue:directory)
-    self._workspace = State(initialValue:!directory.local && !BuildFeatures.demoLaunch)
+    self._workspace = State(initialValue:false)
   }
   @ViewState private var pickingWorkspace = false
   @ViewState private var composingShared = false
   @ViewState private var cleaning = false
-  private var privateBusy: Bool { book.active != nil || mic.active || mic.finishing }
+  private var privateBusy: Bool { book.active != nil || mic.active || mic.finishing || ending || localTrack.active }
+  @ViewState private var choosingApp = false
+  @ViewState private var liveTitle = ""
+  func newSteno(_ ids: Set<String> = []) {
+    guard !privateBusy, pilot.roster?.joined == nil, pilot.entering == nil, !demo,
+          !ending else { return }
+    select(.solo)
+    guard book.ready else { startProblem = "Wait for your library to open, then start again."; return }
+    initialTags = ids
+    liveTitle = ""
+    localTrack.clearIssue()
+    book.connect(mic)
+    // One meeting clock, including periods with only the meeting app audible.
+    mic.didFinish = {}
+    mic.finalized = { [weak book,weak pilot] text,onset in
+      guard let book, let id = book.active else { return }
+      book.meetingPhrase(text,onset,source:"Microphone")
+      if book.ready { pilot?.publishLocal(id,text:text,onset:onset,source:"Microphone") }
+    }
+    mic.start()
+  }
+
+  private func attach(_ source:MeetingSource, to id:UInt64) {
+    guard book.active == id, !ending, !localTrack.active else { return }
+    localTrack.start(source) { [weak book,weak pilot] text,onset in
+      guard let book, book.active == id else { return }
+      book.meetingPhrase(text,onset,source:"Meeting audio")
+      if book.ready { pilot?.publishLocal(id,text:text,onset:onset,source:"Meeting audio") }
+    }
+  }
+
+  private var meetingInput: some View {
+    StageButton(label:localTrack.active ? "App audio on" : "Add app audio",
+                icon:localTrack.active ? "speaker.wave.2.fill" : "speaker") {
+      #if !STENO_UI_CHECK
+      sources = MeetingAudio.choices()
+      #endif
+      choosingApp = true
+    }
+    .disabled(ending)
+    .popover(isPresented:$choosingApp,arrowEdge:.bottom) {
+      VStack(alignment:.leading,spacing:12) {
+        if let app = localTrack.source {
+          Text("Audio from " + app.name).font(.headline)
+          Button("Stop app audio") { choosingApp = false; localTrack.finish {} }
+        } else {
+          Text("Include app audio").font(.headline)
+          Text("Ask everyone first. All audio from the selected app is included, even other tabs.")
+            .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+          if sources.isEmpty { Text("Play meeting audio, then reopen this menu.") }
+          ScrollView {
+            VStack(alignment:.leading) {
+              ForEach(sources) { source in
+                Button {
+                  choosingApp = false
+                  if let id = book.active { attach(source,to:id) }
+                } label: {
+                  Label(source.name,systemImage:"speaker.wave.2").frame(maxWidth:.infinity,alignment:.leading)
+                    .padding(.vertical,5).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+              }
+            }
+          }.frame(height:min(200,CGFloat(sources.count)*36))
+        }
+      }.padding(18).frame(width:290)
+    }
+  }
   private var canCompose: Bool {
     pilot.roster != nil && pilot.roster?.joined == nil && pilot.entering == nil && !privateBusy
   }
@@ -163,7 +233,8 @@ struct SessionView: View {
   }
   private func receiveInvitation(_ url:URL) {
     guard let invite = WorkspaceInvite(url.absoluteString) else { return }
-    guard let profile = workspaces.profiles.first(where: { $0.id == invite.api }) else {
+    guard let profile = workspaces.profiles.first(where: { $0.id == invite.api }),
+          BuildFeatures.examples || profile.id == workspaces.selected?.id else {
       invitationProblem = "This invitation belongs to another workspace. Check the link with the sender."
       return
     }
@@ -213,7 +284,7 @@ struct SessionView: View {
   @Binding var panel: Panel?
   @AppStorage("appearance") var appearance = Appearance.auto
   private var primaryAction: Action? {
-    if workspace || pilot.entering != nil || pilot.roster?.joined != nil { return nil }
+    if workspace || (book.active == nil && (pilot.entering != nil || pilot.roster?.joined != nil)) { return nil }
     if demo {
       guard room == .library || practicing else { return nil }
       guard let current else { return .invite }
@@ -226,7 +297,7 @@ struct SessionView: View {
   }
 
   private var actions: [Action] {
-    let shared: [Action] = canCompose && simulations.isEmpty ? [.newShared] : []
+    let shared: [Action] = workspace && canCompose && simulations.isEmpty ? [.newShared] : []
     if workspace { return shared + [.solo,.switcher,.settings] + Appearance.allCases.map(Action.theme) }
     var available: [Action] = [.settings, .find]
     available.append(.switcher)
@@ -261,7 +332,7 @@ struct SessionView: View {
     panel = nil
     switch action {
     case .switcher: panel = .switcher
-    case .newShared: if canCompose { showShared(compose:true) }
+    case .newShared: if canCompose { newSteno() }
     case .settings: panel = .settings
     case .find: panel = .search
     case .demo: if BuildFeatures.examples { select(.library) }
@@ -277,6 +348,7 @@ struct SessionView: View {
         if practicing { readingPractice.insert(current) } else { select(current) }
       }
       else if action == .hideLive { readingPractice.remove(room) }
+      else if action == .startMic { newSteno() }
       else if action == .pauseMic { mic.stop() }
       else { mic.start() }
     case .stopMic: stopTranscript()
@@ -284,8 +356,28 @@ struct SessionView: View {
   }
 
   func stopTranscript() {
+    guard !ending else { return }
     ending = true
-    mic.stop { book.finish(); ending = false }
+    choosingApp = false
+    let recording = book.active
+    if let recording {
+      let name = String(StenoHeadline.split(liveTitle).title.prefix(96))
+      if book.items.first(where:{ $0.id == recording })?.text != name { book.rename(recording,name) }
+    }
+    let drain = DispatchGroup()
+    drain.enter()
+    localTrack.finish { drain.leave() }
+    mic.stop {
+      let done = {
+        if let recording { pilot.endBroadcast(recording) }
+        book.finish()
+        book.connect(mic)
+        localTrack.clearIssue()
+        ending = false
+      }
+      if drain.wait(timeout:.now()) == .success { done() }
+      else { drain.notify(queue:.main,execute:done) }
+    }
   }
   func reviewLink(_ record: Record) {
     guard book.ready, record.kind == "session", !demo else { return }
@@ -477,6 +569,12 @@ struct SessionView: View {
   }
 
   func handleCaptureKey(_ event: NSEvent) -> Bool {
+    if event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command],
+       event.charactersIgnoringModifiers?.lowercased() == "n", panel == nil, correction == nil,
+       !privateBusy, !demo, pilot.roster?.joined == nil {
+      if !event.isARepeat { newSteno() }
+      return true
+    }
     guard event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .shift],
       event.charactersIgnoringModifiers?.lowercased() == "r", panel == nil, correction == nil,
       let action = primaryAction else { return false }
@@ -607,9 +705,9 @@ struct SessionView: View {
     Button {
       if panel == nil, let primaryAction { perform(primaryAction) }
     } label: {
-      Label(mic.problem.isEmpty ? "Start transcript" : "Retry",systemImage:"mic.fill")
+      Label(mic.problem.isEmpty ? "New Steno" : "Retry",systemImage:"plus")
     }.buttonStyle(InkAction()).disabled(mic.active || mic.finishing || !book.ready)
-      .help("Start a private transcript (⇧⌘R)")
+      .help("New Steno (⌘N)")
   }
 
   private var micInput: some View {
@@ -741,7 +839,7 @@ struct SessionView: View {
         if book.active != nil {
           HStack {
             Button { browsingPrivate = false } label: {
-              Label(mic.active ? "Return to live transcript" : "Return to muted transcript",systemImage:"waveform")
+              Label(localTrack.description ?? (mic.active ? "Return to live transcript" : "Return to muted transcript"),systemImage:"waveform")
             }.buttonStyle(InkAction())
             StageButton(label:"Stop",icon:"stop.fill",destructive:true,perform:stopTranscript).disabled(ending || mic.finishing)
           }.padding(.vertical,18)
@@ -832,6 +930,9 @@ struct SessionView: View {
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
       .overlay { overlay }
       .tint(StageInk.accent)
+      .alert("Couldn’t start Steno",isPresented:Binding(get:{!startProblem.isEmpty},set:{if !$0 { startProblem = "" }})) {
+        Button("OK",role:.cancel) {}
+      } message: { Text(startProblem) }
       .alert("Leave the current transcript?",isPresented:Binding(get:{ switchAction != nil },set:{ if !$0 {switchAction = nil} }),presenting:switchAction) { action in
         Button("Leave and switch") { action() }
         Button("Cancel",role:.cancel) {}
@@ -898,7 +999,7 @@ struct SessionView: View {
         .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification),
                NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
         .receive(on: DispatchQueue.main)) { _ in mic.refreshInputs(); pilot.mic.refreshInputs() }
-      .onChange(of:pilot.roster?.joined?.id) { access.updateConnection(pilot.roster) }
+      .onChange(of:pilot.roster?.version) { access.updateConnection(pilot.roster) }
       .onChange(of:pilot.roster?.me) { _,id in
         access.updateConnection(pilot.roster)
         if id == nil {
@@ -923,7 +1024,9 @@ struct SessionView: View {
       .onChange(of: book.revision) { _, _ in
         if access.sharedRoom == nil, let id = access.transcript, !book.items.contains(where: { $0.id == id }) { access.revoke() }
       }
-      .onChange(of: book.ready) { _, ready in if !ready && access.sharedRoom == nil { access.revoke() } }
+      .onChange(of: book.ready) { _, ready in
+        if !ready { if pilot.broadcasting != nil || pilot.entering != nil { pilot.stop() }; localTrack.finish {}; if access.sharedRoom == nil { access.revoke() } }
+      }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
         pilot.stop()
         offline.shutdown()
@@ -944,8 +1047,8 @@ struct SessionView: View {
       Sidebar(room: room, mic: mic, pilot:pilot, sharedMic:pilot.mic, workspace:workspace,
               workspaceSelection:workspaceSelection, browsingWorkspace:browsingWorkspace,
               workspaceName:workspaces.selected?.name,
-              switchWorkspace:(BuildFeatures.examples || workspaces.profiles.count > 1 || workspaces.selected == nil) ? { pickingWorkspace = true } : nil,
-              compose:canCompose ? { showShared(compose:true) } : nil,
+              switchWorkspace:(BuildFeatures.examples || workspaces.selected == nil) ? { pickingWorkspace = true } : nil,
+              compose:canCompose ? { newSteno() } : nil,
               openWorkspace: { choice, browse in showShared(choice,browse:browse) },
               directory: DemoAudience.Reader.allCases, joined: simulations.sorted { $0.title < $1.title },
               personal: book.items.filter { $0.kind == "session" && $0.id != book.active }, reveal: reveal, hasTranscript: book.active != nil,
@@ -953,7 +1056,7 @@ struct SessionView: View {
       Divider()
       if workspace, let profile = workspaces.selected {
         PilotView(config:profile.config,pilot:pilot,zoom:CGFloat(zoom),compose:$composingShared,name:profile.name,
-                  backRequest:sharedBack,selection:$workspaceSelection,browsing:$browsingWorkspace) {
+                  backRequest:sharedBack,create:{ newSteno($0) },selection:$workspaceSelection,browsing:$browsingWorkspace) {
           workspaces.useLocally(); select(.solo)
         }.id(sharedPage)
       } else if practicing { liveScreen.id(room) }
@@ -971,12 +1074,17 @@ struct SessionView: View {
 extension SessionView {
   private func privateStage(_ id: UInt64) -> some View {
     let records = (book.children[id] ?? []).reversed().filter { $0.kind == "phrase" && !$0.removed }
-    let rows = records.map(\.message)
+    let rows = records.map(\.message).sorted { ($0.entry.ms,$0.id) < ($1.entry.ms,$1.id) }
     let expanded = book.expanded.contains(id)
     let speaking = mic.active && mic.status == Activity.speech.rawValue
     let status = !mic.problem.isEmpty ? mic.problem : mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Muted"
-    return LiveStage(title:"Private transcript",status:status,people:["You"],rows:rows,
-      speaking:speaking ? "You" : nil,zoom:CGFloat(zoom),expanded:expanded,toggle:{
+    let meeting = localTrack.source != nil || records.contains(where:{ $0.source == "Meeting audio" })
+    let title = book.items.first(where:{ $0.id == id })?.text ?? ""
+    let state = localTrack.description.map { $0 + " · " + (mic.problem.isEmpty ? (mic.active ? "Mic on" : "Mic muted") : mic.problem) } ?? status
+    let editor = StenoHeadline(pilot:pilot,book:book,id:id,initial:initialTags,draft:$liveTitle)
+    return LiveStage(title:title,headline:AnyView(editor.disabled(ending).id(id)),status:ending ? "Finishing…" : state,
+      people:meeting ? ["Microphone","Meeting audio"] : ["Microphone"],rows:rows,
+      speaking:speaking ? "Microphone" : nil,zoom:CGFloat(zoom),expanded:expanded,toggle:{
         if let item = book.items.first(where:{ $0.id == id }) { book.toggle(item) }
       },reveal:{ phrase in
         if let record = records.first(where: { $0.id == phrase.id }) { book.reveal(record) }
@@ -991,6 +1099,7 @@ extension SessionView {
           if let primaryAction { perform(primaryAction) }
         }.disabled(ending || mic.finishing)
         micInput
+        meetingInput
         StageButton(label:"Stop",icon:"stop.fill",destructive:true,perform:stopTranscript)
           .disabled(ending || mic.finishing)
       } reading: {

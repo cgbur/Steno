@@ -40,6 +40,9 @@ struct PilotLine: Codable, Identifiable {
   let nonce, room, sender, text: String
   let date: Date
   let readers: [String]
+  // Kept inside the encrypted payload. Legacy microphone packets omit both.
+  var source: String? = nil
+  var title: String? = nil
   var id: String { fingerprint(sender + room + nonce) }
 }
 

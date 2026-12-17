@@ -299,8 +299,9 @@ fn read(q: &Value) -> Option<Value> {
         let mut stmt = store
             .as_ref()?
             .prepare(
-                "SELECT p.id,p.elapsed,p.wall,p.body,m.phrase IS NOT NULL FROM records p
-             JOIN records s ON s.id=p.parent LEFT JOIN marks m ON m.phrase=p.id
+                "SELECT p.id,p.elapsed,p.wall,p.body,m.phrase IS NOT NULL,coalesce(a.source,'local')
+             FROM records p JOIN records s ON s.id=p.parent LEFT JOIN marks m ON m.phrase=p.id
+             LEFT JOIN phrase_sources a ON a.phrase=p.id
              WHERE p.parent=? AND p.typed=0 AND p.removed=0 AND s.closed=?
              ORDER BY p.elapsed,p.wall,p.id",
             )
@@ -314,7 +315,7 @@ fn read(q: &Value) -> Option<Value> {
                 &text,
                 row.get(4).ok()?,
                 (row.get(2).ok()?, row.get(1).ok()?),
-                "local",
+                &row.get::<_, String>(5).ok()?,
             ) {
                 break;
             }

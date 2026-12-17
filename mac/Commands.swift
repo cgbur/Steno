@@ -14,7 +14,7 @@ enum Action: Hashable {
 
   var label: String {
     switch self {
-    case .newShared: "New shared transcript…"
+    case .newShared: "New Steno"
     case .switcher: "Find a transcript"
     case .settings: "Open Settings"
     case .find: "Find in timeline"
@@ -26,7 +26,7 @@ enum Action: Hashable {
     case .invite: "Start with People…"
     case .showLive: "View Live Transcript"
     case .hideLive: "Hide Live Transcript"
-    case .startMic: "Start Transcript"
+    case .startMic: "New Steno"
     case .pauseMic: "Mute Steno"
     case .resumeMic: "Unmute Steno"
     case .stopMic: "Stop Transcript"

@@ -4,6 +4,8 @@ A thread link points to speech you choose in one transcript. Paste the link alon
 
 In the [offline delivery demo](mailbox.md), use **Copy thread link** after opening the recipient’s copy. The helper reports `offline-demo` and returns the received sample speech with fictional speaker names. Closing the demo ends access early. The link never gives the helper access to the mailbox.
 
+A tagged reader can authorize a live workspace transcript without contributing audio. A source such as **Meeting audio** describes an input. Never infer that a tagged person spoke. The pilot’s personal and shared copies have separate grants. Private corrections do not propagate into a delivered copy.
+
 ## Connect once
 
 In Steno, open **Settings → Agent connection → Copy MCP helper path**. You can also expand **Connect an agent** in the link dialog. Configure that absolute executable path as a local [stdio MCP server](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) in your agent client. Use no arguments, secrets or environment variables. For a client that accepts an `mcpServers` configuration, replace the example path below.

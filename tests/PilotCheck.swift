@@ -106,6 +106,44 @@ import CryptoKit
     try flush()
     try roundTrip(join.merging(["invite":code]){_,x in x})
   }
+  func oneRecorder() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+    defer { try? FileManager.default.removeItem(at:folder) }
+    try startClients(folder)
+    defer { try? requests.fileHandleForWriting.close(); engine.waitUntilExit() }
+    let me = sender.roster!.me, peer = reader.roster!.me
+    sender.verify(sender.roster!.member(peer)!)
+    reader.verify(reader.roster!.member(me)!)
+    try flush()
+    let prior = st_ms()
+    sender.beginHosted([peer],title:"Field review",local:8)
+    precondition(sender.broadcasting == nil)
+    try flush()
+    precondition(sender.broadcasting == 8 && !sender.mic.active && !reader.mic.active)
+    precondition(reader.roster?.rooms.count == 1 && reader.roster?.joined == nil)
+    let boundary = st_ms()
+    sender.publishLocal(8,text:"Private phrase",onset:boundary+100,source:"Meeting audio")
+    let now = boundary+1000
+    sender.publishLocal(8,text:"Private phrase",onset:prior,source:"Microphone")
+    sender.publishLocal(7,text:"Private phrase",onset:now,source:"Microphone")
+    precondition(outbox.isEmpty)
+    sender.publishLocal(8,text:"Private phrase two",onset:now+400,source:"Meeting audio")
+    sender.publishLocal(8,text:"Private phrase one",onset:now,source:"Microphone")
+    try flush()
+    let lines = reader.vault!.store.lines.values
+    let snapshot = try SharedSnapshot(reader,room:reader.roster!.rooms[0].id,live:true)
+    _ = try snapshot.payload()
+    precondition(lines.count == 2 && lines.allSatisfy { $0.title == "Field review" })
+    precondition(Set(lines.compactMap(\.source)) == ["Meeting audio","Microphone"])
+    sender.endBroadcast(8)
+    sender.publishLocal(8,text:"Private phrase",onset:now+500,source:"Microphone")
+    try flush()
+    precondition(reader.vault!.store.lines.count == 2 && reader.roster?.rooms.isEmpty == true)
+    precondition(sender.broadcasting == nil && !reader.mic.active && (try? snapshot.payload()) == nil)
+    print("One recorder passed encrypted delivery to a passive reader, private cutoff, unrelated session and stop")
+  }
+
   func run() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)

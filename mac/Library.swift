@@ -223,8 +223,8 @@ struct Sidebar: View {
             Button(action:compose) {
               Image(systemName:"square.and.pencil").font(.system(size:15,weight:.semibold))
                 .foregroundStyle(StageInk.accent).frame(width:28,height:28).contentShape(Rectangle())
-            }.keyboardShortcut("n")
-              .buttonStyle(.plain).help("New shared transcript (⌘N)").accessibilityLabel("New shared transcript")
+            }
+              .buttonStyle(.plain).help("New Steno (⌘N)").accessibilityLabel("New Steno")
           }
         }.background(workspace && workspaceSelection == nil ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
           .disabled(hasTranscript || mic.active || mic.finishing)
@@ -274,7 +274,17 @@ struct Sidebar: View {
         ForEach(joined, id: \.self) { item($0) }
       }
       if joined.isEmpty {
-        if let live = pilot.roster?.joined, let roster = pilot.roster {
+        if let live = pilot.roster?.joined, let roster = pilot.roster, pilot.broadcasting != nil {
+          HStack {
+            Button { select(.solo) } label: {
+              Label("Sharing live",systemImage:"person.2").fontWeight(.semibold)
+            }.buttonStyle(.plain).help(live.readers.compactMap(roster.displayName).joined(separator:", "))
+            Spacer()
+            Button { if let id = pilot.broadcasting { pilot.endBroadcast(id) } } label: {
+              Image(systemName:"stop.circle")
+            }.buttonStyle(.plain).help("Stop sharing and keep transcribing privately")
+          }.padding(.horizontal,9).frame(height:40)
+        } else if let live = pilot.roster?.joined, let roster = pilot.roster {
           HStack {
             Button { openWorkspace(ReaderGroup(live.readers,excluding:roster.me),false) } label: {
               Label(sharedMic.active ? "Live · Mic on" : "Live · Mic off",systemImage:"waveform")

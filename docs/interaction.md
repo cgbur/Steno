@@ -10,13 +10,11 @@ Steno works alongside an existing call. Start a transcript, find a passage, then
 
 **Connected pilot.** [One deployment serves one workspace](../infra/README.md). Use the sidebar to switch between your private library and the configured workspace. Sign in and verify devices before sharing. The picker searches the authenticated roster locally.
 
-Choose a person or a previous group to see transcripts for that exact set of accounts. The pencil selects a different set. A transcript keeps the same readers from start to finish. People who are offline can collect encrypted phrases while the mail is retained. Device changes still require verification. Personal labels and agent grants are separate.
-
-The live card shows presence. **View** opens the conversation with the microphone off. **Record** asks for confirmation before sharing. Muting stops your input. Approval lasts only for this join and its verified readers. The waveform follows speech detection on your own mic. Browsing preserves participation and the sidebar shows microphone status. **Leave** ends participation and the last departure closes the transcript. Each person can join one at a time.
+In the [one-recorder pilot](one-recorder.md), ⌘N immediately starts a private microphone transcript. Selecting a group can prefill staged readers. Type @ at the end of the title to stage another verified person. Only **Share from now** authorizes a new encrypted stream. **View** on the receiving Mac does not request or activate its mic. **Stop sharing** ends the stream. A later share uses a new delivery room.
 
 ## Personal history
 
-Start appends a transcript after the microphone starts successfully. Mute drains the current phrase and stops Steno’s input. Unmute continues the same entry. Stop closes it. A small waveform appears until the first phrase arrives. Each new phrase leaves a mark on the history strip. The background gradually takes on the colors of recent speakers. Reduce Motion makes these changes immediate and keeps the background static. Hover a mark to preview earlier speech. Click to read the passage in context. Existing standalone notes and typed entries remain accessible.
+Start appends a transcript after the microphone starts successfully. Mute drains the current microphone phrase. Selected app audio continues independently. Unmute continues the same entry. Stop closes it. A small waveform appears until the first phrase arrives. Each new phrase leaves a mark on the history strip. The background takes on the colors of recent audio sources. Reduce Motion makes these changes immediate and keeps the background static. Hover a mark to preview earlier speech. Click to read the passage in context. Existing standalone notes and typed entries remain accessible.
 
 Click the time to inspect, correct or redact a phrase. Consecutive phrases share a selectable native text view. Manual scrolling pauses follow. Copy Transcript reads all pages in capture order, including earlier typed notes. Removed entries, unfinished speech and join notices are omitted. The clipboard receives plaintext on request.
 

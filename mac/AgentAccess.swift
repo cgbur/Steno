@@ -6,7 +6,7 @@ import SwiftUI
   @Published private(set) var transcript: UInt64?
   @Published private(set) var sharedRoom: String?
   func updateConnection(_ roster:PilotRoster?) {
-    if let sharedRoom, roster == nil || (live && roster?.joined?.id != sharedRoom) { revoke() }
+    if let sharedRoom, roster == nil || (live && roster?.rooms.contains(where: { $0.id == sharedRoom }) != true) { revoke() }
   }
   @Published private(set) var expires = Date.distantPast
   @Published private(set) var live = false
@@ -159,7 +159,7 @@ struct SharedSnapshot {
       throw HistoryError.unavailable
     }
     if live {
-      guard roster.joined?.id == room else { throw HistoryError.unavailable }
+      guard roster.rooms.contains(where:{ $0.id == room && $0.readers.contains(account) }) else { throw HistoryError.unavailable }
     } else if roster.rooms.contains(where:{ $0.id == room }) { throw HistoryError.unavailable }
     let speech = SharedSpeech(lines:Array(vault.store.lines.values),room:room,roster:roster)
     guard !speech.rows.isEmpty else { throw HistoryError.unavailable }
