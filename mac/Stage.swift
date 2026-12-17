@@ -12,15 +12,15 @@ struct OpenThread: View {
   @Environment(\.colorScheme) private var scheme
 
   var body: some View {
-    let teal = StageInk.color(0,dark:scheme == .dark)
+    let accent = StageInk.color(0,dark:scheme == .dark)
     HStack(spacing:12) {
       Button(action:open) {
         VStack(alignment:.leading,spacing:10) {
           HStack(spacing:7) {
-            Circle().fill(teal).frame(width:7,height:7)
+            Circle().fill(accent).frame(width:7,height:7)
             Text(joined ? "JOINED" : "LIVE").tracking(1.3).font(.caption.weight(.bold))
             if demo { Text("·  Demo").foregroundStyle(.secondary) }
-          }.foregroundStyle(teal)
+          }.foregroundStyle(accent)
           Text(title).font(.system(size:24,weight:.medium,design:.serif)).lineLimit(1)
           HStack(spacing:10) {
             FaceStack(names:names,size:25)
@@ -38,15 +38,15 @@ struct OpenThread: View {
         let label = demo ? "Try demo mic" : "Join with mic"
         Button(action:withMic) {
           Image(systemName:"mic.fill").font(.system(size:16))
-            .foregroundStyle(teal).frame(width:38,height:38)
-            .background(teal.opacity(0.12),in:Circle()).contentShape(Circle())
+            .foregroundStyle(accent).frame(width:38,height:38)
+            .background(accent.opacity(0.12),in:Circle()).contentShape(Circle())
         }.accessibilityLabel(label)
           .help(demo ? "Add a sample phrase without using your microphone" : "Join and review who can read your speech")
       }
     }.buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.65 : 1)
       .padding(.horizontal,22).padding(.vertical,19)
       .background {
-        RoundedRectangle(cornerRadius:20).fill(LinearGradient(colors:[teal.opacity(0.16),Color.indigo.opacity(0.09),Color.orange.opacity(0.08)],
+        RoundedRectangle(cornerRadius:20).fill(LinearGradient(colors:[accent.opacity(0.16),Color.indigo.opacity(0.09),Color.orange.opacity(0.08)],
                                  startPoint:.topLeading,endPoint:.bottomTrailing))
       }
   }

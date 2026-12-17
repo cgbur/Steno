@@ -594,6 +594,33 @@ extension SessionView {
       await SessionCheck.render("stage-zoom",short:true)
       zoom = 0
       endDemo()
+      select(.solo)
+      let samples: [(Int,Int,Int,String,String)] = [
+        (3,10,1397,"Field recordings","We can get the quietest ten minutes just before the ferry comes in."),
+        (2,14,3760,"Design critique","I keep coming back to that opening spread with the photograph on the left."),
+        (1,9,457,"","Could we try a smaller print run first?"),
+        (1,15,2571,"Studio visit","We’ll meet downstairs and take a look at the proofs together."),
+        (0,9,1074,"Saturday route","Take the riverside trail past the old mill, then follow the bend."),
+        (0,13,93,"","I had an idea for the introduction on my walk home."),
+        (0,16,1526,"Atlas review","Let’s keep the paths visible even when the map is offline.")
+      ]
+      let today = Calendar.current.startOfDay(for:Date())
+      for (days,hour,seconds,title,phrase) in samples {
+        let date = Calendar.current.date(byAdding:.day,value:-days,to:today)!
+        let wall = UInt64((date.timeIntervalSince1970 + Double(hour*3600+seconds%3600))*1000)
+        let session = try! HistoryDB.call("session",text:title,wall:wall).id!
+        _ = try! HistoryDB.call("phrase",id:session,text:phrase,wall:wall)
+        _ = try! HistoryDB.call("stop",id:session,ms:UInt64(seconds)*1000)
+      }
+      book.reload()
+      precondition(canStartInHeader && book.items.first?.title == "Atlas review")
+      await SessionCheck.render("my-transcripts")
+      await SessionCheck.render("my-transcripts-small",dark:true,short:true)
+      let review = book.items.first!
+      book.toggle(review)
+      await SessionCheck.render("my-transcripts-open")
+      precondition(book.children[review.id]?.first?.text == samples.last?.4)
+      book.toggle(review)
       try! FileManager.default.removeItem(at: file)
       print("Mounted UI passed: pending speech → join → leave → return → stop → reopen → search → edit → redact")
       exit(0)

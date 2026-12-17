@@ -424,6 +424,11 @@ struct SessionView: View {
     return names.isEmpty ? "Only you  ·  Demo" : "With " + names.formatted(.list(type: .and)) + "  ·  Demo"
   }
 
+  private var canStartInHeader: Bool {
+    !demo && book.ready && book.active == nil && pilot.roster?.joined == nil &&
+      !mic.active && !mic.finishing && mic.problem.isEmpty && !mic.denied
+  }
+
   var header: some View {
     HStack(spacing: 12) {
       if room == .library, !group.isEmpty {
@@ -437,7 +442,7 @@ struct SessionView: View {
       }
       VStack(alignment: .leading, spacing: 3) {
         Text(room == .library ? (group.isEmpty ? person?.rawValue ?? room.name : groupNames.formatted(.list(type:.and))) : room == .solo ? room.name : room.title)
-          .font(.system(size: 26, weight: .medium,design:.serif)).lineLimit(1)
+          .font(.system(size: demo ? 26 : 32, weight: .medium,design:.serif)).lineLimit(1).minimumScaleFactor(0.75)
         if demo {
           Text(subtitle).lineLimit(1).help(subtitle)
             .font(.callout).foregroundStyle(.secondary)
@@ -445,6 +450,10 @@ struct SessionView: View {
       }
       Spacer()
       AccessIndicator(access: access)
+      if canStartInHeader {
+        HStack(spacing:4) { micButton; micInput }
+          .disabled(ending || pilot.entering != nil)
+      }
       if room == .library && group.isEmpty && person == nil && actions.contains(.pair) {
         Menu("Try sharing") {
           if current == nil { Button("Practice transcript…") { panel = .invite } }
@@ -641,7 +650,7 @@ struct SessionView: View {
   func detail(wide: Bool) -> some View {
     VStack(spacing: 0) {
       header
-      Divider()
+      if demo { Divider() }
       if demo {
         if room == .library {
           shelf
@@ -664,7 +673,7 @@ struct SessionView: View {
           }.padding(.vertical,18)
         } else if pilot.roster?.joined != nil {
           Button("Return to shared transcript") { workspace = true; browsingWorkspace = false }.buttonStyle(InkAction()).padding()
-        } else { captureControls.disabled(ending || pilot.entering != nil) }
+        } else if !canStartInHeader { captureControls.disabled(ending || pilot.entering != nil) }
       } else if book.problem.isEmpty {
         ProgressView().accessibilityLabel("Opening transcripts").frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -674,7 +683,8 @@ struct SessionView: View {
           Button("Retry") { book.open() }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
       }
-    }.padding(.horizontal, 22)
+    }.padding(.horizontal, demo ? 22 : (wide ? 44 : 22))
+      .padding(.top, demo ? 0 : 8)
   }
 
   @ViewBuilder var overlay: some View {
@@ -823,7 +833,8 @@ struct SessionView: View {
       else { GeometryReader { geometry in
         detail(wide: geometry.size.width >= 790)
           .environment(\.readingSize, 18 + CGFloat(zoom) * 1.5)
-          .frame(maxWidth: 1160).frame(maxWidth: .infinity)
+          .frame(maxWidth: demo ? 1160 : 980).frame(maxWidth: .infinity)
+          .background { if !demo { ReadingPaper(reading:!book.items.isEmpty).ignoresSafeArea() } }
       } }
     }
   }

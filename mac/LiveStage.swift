@@ -4,8 +4,8 @@ import SwiftUI
 enum StageInk {
   static func color(_ index: Int, dark: Bool) -> Color {
     let colors = dark
-      ? [0x70decf,0xc7adff,0xffad87,0x99bcdf,0xc8c18e,0xdba4bf,0xadd29b,0x9cccd7]
-      : [0x096a63,0x6741ae,0xad4023,0x39618e,0x786325,0x914062,0x436937,0x236b81]
+      ? [0x9fafff,0xe0a4f6,0xffaf80,0x8dcbfa,0xeace7f,0xff9eb9,0xccbcf9,0xe1b29d]
+      : [0x3d48bc,0x863f97,0xad4023,0x22678f,0x786325,0x9e3660,0x654b91,0x814628]
     let rgb = colors[index % colors.count]
     return Color(red:Double(rgb >> 16)/255, green:Double((rgb >> 8) & 255)/255, blue:Double(rgb & 255)/255)
   }
@@ -219,7 +219,7 @@ struct ReadingPaper: View {
         if contrast != .increased && !opaque {
           ZStack {
             wash(Color(red:0.52,green:0.47,blue:0.98),0.48,1.29,radius*0.72).opacity(0.27)
-            wash(Color(red:0.33,green:0.77,blue:0.79),0.03,1.18,radius*0.56).opacity(0.19)
+            wash(Color(red:0.36,green:0.53,blue:0.96),0.03,1.18,radius*0.56).opacity(0.19)
             wash(Color(red:1,green:0.54,blue:0.43),0.99,1.12,radius*0.5).opacity(0.16)
             if !reduced {
               ForEach(speakers.weights.indices,id:\.self) { i in

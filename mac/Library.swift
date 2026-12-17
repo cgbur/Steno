@@ -1,5 +1,27 @@
 import SwiftUI
 
+struct StenoInitial: View {
+  @Environment(\.colorScheme) private var scheme
+  var height: CGFloat
+
+  var body: some View {
+    Canvas { context, size in
+      context.scaleBy(x:size.width/76,y:size.height/100)
+      context.fill(Path(Lettermark.upper),with:.foreground)
+      context.fill(Path(Lettermark.lower),with:.color(StageInk.color(0,dark:scheme == .dark)))
+    }.frame(width:height*0.76,height:height).accessibilityHidden(true)
+  }
+}
+
+private struct StenoWordmark: View {
+  var body: some View {
+    HStack(alignment:.center,spacing:0) {
+      StenoInitial(height:23)
+      Text(verbatim:"teno").font(.system(size:29,weight:.bold,design:.serif)).tracking(-1.1)
+    }.fixedSize().accessibilityElement(children:.ignore).accessibilityLabel("Steno")
+  }
+}
+
 struct Room: Hashable {
   let destination: Destination
   let day: Int?
@@ -173,8 +195,7 @@ struct Sidebar: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
       HStack {
-        Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(StageInk.color(0,dark:scheme == .dark))
-        Text("Steno").font(.title2.bold())
+        StenoWordmark()
         Spacer()
         Button { panel = .settings } label: { Image(systemName: "gearshape") }
           .buttonStyle(.plain).help("Settings (⌘,)").accessibilityLabel("Settings")
@@ -215,8 +236,8 @@ struct Sidebar: View {
                 .background(person == reader ? StageInk.color(0,dark:scheme == .dark).opacity(0.12) : .clear,in:RoundedRectangle(cornerRadius:9))
               }.buttonStyle(.plain).help("Transcripts with " + reader.first)
             }
-          } else if !workspace && !personal.isEmpty { heading("Recent transcripts") }
-          ForEach(personal.prefix(!workspace && room == .solo ? 8 : 0)) { record in
+          } else if !workspace && hasTranscript && !personal.isEmpty { heading("Recent transcripts") }
+          ForEach(personal.prefix(!workspace && room == .solo && hasTranscript ? 8 : 0)) { record in
             Button { reveal(record) } label: {
               VStack(alignment: .leading, spacing: 3) {
                 Text(record.text.isEmpty ? record.preview ?? record.title : record.title).lineLimit(1)

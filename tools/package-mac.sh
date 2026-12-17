@@ -47,6 +47,7 @@ app="$work/volume/Steno.app"
 contents="$app/Contents"
 mkdir -p "$contents"/{MacOS,Helpers,Resources}
 cp mac/Info.plist "$contents"
+bash tools/app-icon.sh "$contents/Resources"
 if $pilot; then
   # Keep the same device identity as the Desktop build. Copy only installed-app
   # configuration. Never import a credential directory or an owner invite.

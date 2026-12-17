@@ -21,22 +21,57 @@ struct NotesView: View {
     return Moment.group(messages.sorted { ($0.entry.unixMS, $0.id) < ($1.entry.unixMS, $1.id) })
   }
 
+  @Environment(\.calendar) private var calendar
+  @Environment(\.colorScheme) private var scheme
+  @ViewState private var hovered: UInt64?
+
+  private var accent: Color { StageInk.color(0,dark:scheme == .dark) }
+
+  private func day(_ date:Date) -> String {
+    if calendar.isDateInToday(date) { return "Today" }
+    if calendar.isDateInYesterday(date) { return "Yesterday" }
+    let style = Date.FormatStyle.dateTime.weekday(.wide).month(.abbreviated).day()
+    return date.formatted(calendar.isDate(date,equalTo:Date(),toGranularity:.year) ? style : style.year())
+  }
+
+  private func heading(_ date:Date) -> some View {
+    HStack(spacing:12) {
+      Text(day(date)).font(.system(size:13,weight:.semibold)).foregroundStyle(accent)
+      Rectangle().fill(.primary.opacity(0.09)).frame(height:1)
+    }.padding(.top,16).padding(.bottom,4).accessibilityAddTraits(.isHeader)
+  }
+
   func header(_ item: Record) -> some View {
-    HStack {
+    let open = book.expanded.contains(item.id)
+    let duration = item.ms >= 3_600_000 ? clock(item.ms) : String(clock(item.ms).dropFirst(3))
+    let secondary = Color.primary.opacity(scheme == .dark ? 0.71 : 0.67)
+    let preview = item.preview?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+    return HStack(spacing:10) {
       Button { book.toggle(item) } label: {
-        HStack(spacing: 10) {
-          Image(systemName: book.expanded.contains(item.id) ? "chevron.down" : "chevron.right").foregroundStyle(.secondary)
-          VStack(alignment: .leading, spacing: 4) {
-            Text(item.text.isEmpty ? (item.preview ?? item.title) : item.title).font(.system(size:20,weight:.medium,design:.serif)).lineLimit(1)
-            if let names = item.people, !names.isEmpty {
-              Text(verbatim: names.joined(separator: ", ")).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+        HStack(spacing:wide ? 18 : 10) {
+          VStack(alignment:.leading,spacing:4) {
+            Text(item.date,style:.time)
+            if !wide && item.ms > 0 { Text(duration).font(.caption) }
+          }.monospacedDigit().font(.callout).foregroundStyle(secondary)
+            .frame(minWidth:wide ? 80 : 65,alignment:.leading).fixedSize()
+          VStack(alignment:.leading,spacing:5) {
+            Text(verbatim:item.text.isEmpty && !preview.isEmpty ? preview : item.title)
+              .font(.system(size:wide ? 21 : 18,weight:.medium,design:.serif)).lineLimit(item.text.isEmpty ? 2 : 1)
+              .multilineTextAlignment(.leading)
+            if !open && !item.text.isEmpty && !preview.isEmpty && preview != item.title {
+              Text(verbatim:preview).font(.system(size:14)).foregroundStyle(secondary).lineLimit(1)
             }
+            if let names = item.people, !names.isEmpty {
+              Text(verbatim:names.joined(separator:", ")).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+          }.frame(maxWidth:.infinity,alignment:.leading)
+          if wide && item.ms > 0 {
+            Text(duration).font(.callout).monospacedDigit().foregroundStyle(secondary).fixedSize()
           }
-          Spacer()
-          if book.active != item.id && book.expanded.contains(item.id) { Text(clock(item.ms)).monospacedDigit().foregroundStyle(.secondary) }
-          Text(item.date, format: .dateTime.month().day().hour().minute()).font(.callout).foregroundStyle(.secondary)
-        }.contentShape(Rectangle())
-      }.buttonStyle(.plain).help(item.id == book.active ? "Hide live words" : "Toggle transcript")
+          Image(systemName:open ? "chevron.down" : "chevron.right")
+            .font(.caption.weight(.medium)).foregroundStyle(open ? accent : Color.secondary).frame(width:12)
+        }.frame(minHeight:46).padding(.vertical,10).contentShape(Rectangle())
+      }.buttonStyle(.plain).help(open ? "Collapse transcript" : "Read transcript")
       Button { share(item) } label: {
         Image(systemName: "link").frame(width: 24, height: 24).contentShape(Rectangle())
       }.buttonStyle(.plain).foregroundStyle(.secondary).help("Copy thread link")
@@ -53,7 +88,11 @@ struct NotesView: View {
         Button("Rename…") { title = item.text; renaming = item }
         Button("Delete transcript…", role: .destructive) { deleting = item }.disabled(book.active == item.id)
       } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Transcript options")
-    }.padding(.vertical, 8)
+    }.padding(.horizontal,8)
+      .background(accent.opacity(hovered == item.id ? 0.075 : open ? 0.05 : 0),in:RoundedRectangle(cornerRadius:12))
+      .onHover { inside in
+        if inside { hovered = item.id } else if hovered == item.id { hovered = nil }
+      }
   }
 
   @ViewBuilder func row(_ item: Record) -> some View {
@@ -71,8 +110,6 @@ struct NotesView: View {
             edit: { edit($0, item.id) }, redact: { book.redact($0.id, parent: item.id) },
             selecting: { following = false }).environment(\.liveNames, ["You"])
         }
-      } else if !item.text.isEmpty {
-        Text(item.preview ?? "No speech").foregroundStyle(.secondary).lineLimit(2)
       }
     } else {
       WrittenNote(message: item.message, edit: { edit(item.message, nil) },
@@ -93,16 +130,19 @@ struct NotesView: View {
   var body: some View {
     ScrollViewReader { reader in
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 12, pinnedViews: [.sectionHeaders]) {
+        LazyVStack(alignment: .leading, spacing: 6) {
           if activeOnly {
             if let active = book.active, let item = book.items.first(where: { $0.id == active }) {
               row(item).id(item.id)
             }
           } else {
-            ForEach(book.items.filter { $0.id != book.active }) { item in
-              VStack(alignment: .leading, spacing: 8) {
+            let items = book.items.filter { $0.id != book.active }
+            ForEach(Array(items.enumerated()),id:\.element.id) { i, item in
+              VStack(alignment:.leading,spacing:8) {
+                if i == 0 || !calendar.isDate(items[i-1].date,inSameDayAs:item.date) {
+                  heading(item.date)
+                }
                 row(item)
-                Divider().opacity(0.55)
               }.id(item.id)
             }
             if book.more.contains(0) {
@@ -110,7 +150,7 @@ struct NotesView: View {
             }
           }
           Color.clear.frame(height: 1).id("last")
-        }.id(book.active).padding(.vertical, 16).padding(.trailing, 16)
+        }.id(book.active).padding(.vertical, activeOnly ? 16 : 6).padding(.trailing, 16)
       }
       .onScrollPhaseChange { _, phase in
         if phase == .interacting { following = false }
@@ -140,7 +180,7 @@ struct NotesView: View {
       }
       .overlay {
         if book.items.isEmpty {
-          Ink(width: 110, height: 66)
+          StenoInitial(height:76).opacity(0.24)
         }
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
