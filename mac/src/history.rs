@@ -165,6 +165,46 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         agent::revoke();
         return Ok(json!({}));
     }
+    // File imports become visible to the library, FTS and the agent together.
+    // Nothing is written while decoding or if the input is empty or malformed.
+    if op == "import" {
+        let lines = q["lines"]
+            .as_array()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(invalid)?;
+        if wall <= 0 || elapsed <= 0 || id != 0 || wall.checked_add(elapsed).is_none() {
+            return Err(invalid());
+        }
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO records(kind,body,wall,elapsed,closed) VALUES('session',?,?,?,1)",
+            params![body, wall, elapsed],
+        )?;
+        let thread = tx.last_insert_rowid();
+        let mut previous = 0;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO records(parent,kind,body,wall,elapsed) VALUES(?,'phrase',?,?,?)",
+            )?;
+            let mut mark = tx.prepare("INSERT INTO captured_phrases(phrase) VALUES(?)")?;
+            for line in lines {
+                let text = line["text"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(invalid)?;
+                let ms = line["ms"]
+                    .as_i64()
+                    .filter(|v| (previous..=elapsed).contains(v))
+                    .ok_or_else(invalid)?;
+                insert.execute(params![thread, text, wall + ms, ms])?;
+                mark.execute([tx.last_insert_rowid()])?;
+                previous = ms;
+            }
+        }
+        tx.commit()?;
+        return Ok(json!({"id":thread}));
+    }
     if op == "deleteSelected" {
         let ids = q["threads"]
             .as_array()
@@ -489,6 +529,41 @@ mod tests {
         );
         run(&mut db, &json!({"op":"delete","id":1}))?;
         assert!(run(&mut db, &edit)?["id"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn imported_speech_is_atomic_finished_searchable_and_shareable() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir.path().join("import"), &[23; 32], true)?;
+        let mut q = json!({"op":"import","unixMS":10000,"ms":5000,"text":"Review",
+            "lines":[{"text":"lighthouse","ms":420},{"text":"moonlight","ms":100}]});
+        assert!(run(&mut db, &q).is_err());
+        assert_eq!(run(&mut db, &json!({"op":"page"}))?["rows"], json!([]));
+        q["lines"][1]["ms"] = json!(4300);
+        let id = run(&mut db, &q)?["id"].clone();
+        let result = run(&mut db, &json!({"op":"search","text":"moonlight"}))?;
+        let line = &result["rows"][0];
+        assert_eq!(line["parent"], id);
+        assert_eq!(line["ms"], 4300);
+        assert_eq!(line["unixMS"], 14300);
+        assert_eq!(
+            run(
+                &mut db,
+                &json!({"op":"matchesPhrase","id":line["id"],"text":"moonlight"})
+            )?["id"],
+            line["id"]
+        );
+        assert!(run(
+            &mut db,
+            &json!({"op":"phrase","id":id,"text":"later","unixMS":17000})
+        )
+        .is_err());
+        run(&mut db, &json!({"op":"deleteSelected","threads":[id]}))?;
+        assert_eq!(
+            run(&mut db, &json!({"op":"search","text":"moonlight"}))?["rows"],
+            json!([])
+        );
         Ok(())
     }
 

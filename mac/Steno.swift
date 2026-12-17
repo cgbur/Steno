@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import UniformTypeIdentifiers
 
 struct Entry: Decodable, Identifiable {
   let id, ms, unixMS: UInt64
@@ -86,6 +87,11 @@ func clock(_ ms: UInt64) -> String {
       .defaultSize(width: 1180, height: 780)
       .windowStyle(.hiddenTitleBar)
       .commands {
+        CommandGroup(after:.newItem) {
+          Button("Import Recording…") {
+            NotificationCenter.default.post(name:.importRecording,object:nil)
+          }.keyboardShortcut("o")
+        }
         CommandGroup(replacing: .appSettings) {
           Button("Settings…") { panel = .settings }.keyboardShortcut(",")
           Button("Command Palette…") { panel = .commands }.keyboardShortcut("p", modifiers: [.command, .shift])
@@ -155,8 +161,35 @@ struct SessionView: View {
   @ViewState private var composingShared = false
   @ViewState private var cleaning = false
   @ViewState private var selection = TranscriptSelection()
+  @ViewState private var overview: UInt64?
+  @StateObject private var imports = ImportQueue()
+
+  private var acceptsImport:Bool {
+    book.ready && speechSetup.ready && !privateBusy && !demo && !workspace && panel == nil &&
+      !selection.enabled && libraryDocument == nil && overview == nil && !cleaning &&
+      !pickingWorkspace && correction == nil && pilot.roster?.joined == nil && pilot.entering == nil
+  }
+
+  private func importFiles(_ files:[URL]) -> Bool {
+    guard acceptsImport, !files.isEmpty, files.allSatisfy(\.isFileURL) else { return false }
+    imports.start(files,book:book)
+    return true
+  }
+
+  private func chooseRecording() {
+    guard acceptsImport else {
+      imports.issue = "Open My transcripts with no capture or import in progress and wait for the speech model to be ready."
+      return
+    }
+    let picker = NSOpenPanel()
+    picker.allowedContentTypes = [.audio,.movie,.audiovisualContent]
+    picker.allowsMultipleSelection = true
+    picker.canChooseDirectories = false
+    picker.prompt = "Transcribe"
+    if picker.runModal() == .OK { _ = importFiles(picker.urls) }
+  }
   private var privateBusy: Bool {
-    return book.active != nil || mic.active || mic.finishing || ending || localTrack.active
+    return imports.running || book.active != nil || mic.active || mic.finishing || ending || localTrack.active
   }
   @ViewState private var choosingApp = false
   @ViewState private var changingAudio = false
@@ -384,6 +417,7 @@ struct SessionView: View {
   private func showShared(_ group:ReaderGroup? = nil, browse:Bool = true, compose:Bool = false, document:String? = nil) {
     guard !privateBusy, let profile = workspaces.selected else { return }
     libraryDocument = nil
+    overview = nil
     requestedDocument = document
     sharedSearchTarget = nil
     workspaces.select(profile)
@@ -454,7 +488,7 @@ struct SessionView: View {
       if practicing && readingPractice.contains(room) { return .hideLive }
       return simulations.contains(current) ? .showLive : nil
     }
-    guard book.ready, speechSetup.ready, !ending, !pausing, !changingAudio, !mic.finishing else { return nil }
+    guard book.ready, speechSetup.ready, !imports.running, !ending, !pausing, !changingAudio, !mic.finishing else { return nil }
     if mic.active || localTrack.active { return .pauseMic }
     return book.active == nil ? .startMic : .resumeMic
   }
@@ -482,6 +516,7 @@ struct SessionView: View {
   }
 
   func select(_ target: Room) {
+    overview = nil
     libraryDocument = nil
     workspace = false
     person = nil
@@ -790,7 +825,7 @@ struct SessionView: View {
       !mic.active && !mic.finishing && mic.problem.isEmpty && !mic.denied
   }
 
-  var header: some View {
+  func header(wide:Bool) -> some View {
     HStack(spacing: 12) {
       if room == .library, !group.isEmpty {
         Button { group = [] } label: { Image(systemName:"chevron.left") }.buttonStyle(.plain)
@@ -821,6 +856,11 @@ struct SessionView: View {
         Button { cleaning = true } label: { Image(systemName:"ellipsis.circle").font(.title3) }
           .buttonStyle(.plain).help("Manage transcripts")
           .accessibilityLabel("Manage transcripts")
+      }
+      if acceptsImport {
+        StageButton(label:wide ? "Import" : "Import recording (⌘O)",
+                    icon:"square.and.arrow.down",iconOnly:!wide,perform:chooseRecording)
+          .help("Import recording (⌘O)")
       }
       if !selection.enabled && canStartInHeader && speechSetup.ready {
         micButton
@@ -1010,7 +1050,8 @@ struct SessionView: View {
 
   func detail(wide: Bool) -> some View {
     VStack(spacing: 0) {
-      header
+      header(wide:wide)
+      if imports.running { ImportStatus(queue:imports) }
       if !demo && !speechSetup.ready { SpeechSetupView(setup:speechSetup) }
       if demo { Divider() }
       if demo {
@@ -1025,14 +1066,14 @@ struct SessionView: View {
         }
       } else if book.ready {
         if selection.enabled { SelectionBar(book:book,selection:$selection) }
-        NotesView(book: book,selection:$selection, people: { item in tagging = item; panel = .people }, share: reviewLink,
+        NotesView(book: book,selection:$selection,importing:imports.running,overview:{ overview = $0.id }, people: { item in tagging = item; panel = .people }, share: reviewLink,
                   wide: wide, edit: edit, removePhrase:confirmRemoval,
                   incoming:pilot.incoming,openIncoming:openFromLibrary,
                   activeStatus:ending || mic.finishing ? "Finishing" : localTrack.status ?? (!mic.problem.isEmpty ? "Check Audio" : mic.active ? "Live" : "Paused"),
                   openActive:{ browsingPrivate = false },stopActive:stopTranscript)
         if book.active == nil, pilot.roster?.joined != nil {
           Button("Return to shared transcript") { workspace = true; browsingWorkspace = false }.buttonStyle(InkAction()).padding()
-        } else if book.active == nil && !canStartInHeader && speechSetup.ready { captureControls.disabled(ending || pilot.entering != nil) }
+        } else if !imports.running && book.active == nil && !canStartInHeader && speechSetup.ready { captureControls.disabled(ending || pilot.entering != nil) }
       } else if book.problem.isEmpty {
         ProgressView().accessibilityLabel("Opening transcripts").frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -1049,11 +1090,13 @@ struct SessionView: View {
   private func openFromLibrary(_ id:String) {
     guard pilot.incoming.contains(where:{ $0.id == id }) else { return }
     sharedSearchTarget = nil
+    overview = nil
     libraryDocument = id
   }
 
   private var visibleTranscript: UInt64? {
     guard !workspace, !demo, libraryDocument == nil else { return nil }
+    if let overview { return overview }
     if let active = book.active, !browsingPrivate { return active }
     return book.expanded.last { $0 != book.active }
   }
@@ -1138,6 +1181,7 @@ struct SessionView: View {
     if panel == .newSteno && draft.audioIndex != nil { draft.audioIndex = nil; return }
     if panel != nil { panel = nil; return }
     if selection.enabled { selection = TranscriptSelection(); return }
+    if overview != nil { overview = nil; return }
     if workspace { sharedBack += 1; return }
     if libraryDocument != nil { libraryDocument = nil; return }
     if demo {
@@ -1157,7 +1201,9 @@ struct SessionView: View {
   }
 
   var body: some View {
-    libraryScreen.environmentObject(access).frame(minWidth: 740, minHeight: 540)
+    libraryScreen
+      .modifier(RecordingDrop(enabled:acceptsImport,queue:imports,choose:chooseRecording,receive:importFiles))
+      .environmentObject(access).frame(minWidth: 740, minHeight: 540)
       .modifier(HistoryRetention(book:book,blocked:selection.enabled || cleaning || panel != nil || privateBusy || demo || correction != nil))
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
       .overlay { overlay }
@@ -1291,6 +1337,7 @@ struct SessionView: View {
         if access.sharedRoom == nil && access.live && access.transcript != id { access.revoke() }
       }
       .onChange(of: book.revision) { _, _ in
+        if let overview, !book.items.contains(where:{ $0.id == overview }) { self.overview = nil }
         if access.sharedRoom == nil, let id = access.transcript, !book.items.contains(where: { $0.id == id }) { access.revoke() }
       }
       .onChange(of: book.ready) { _, ready in
@@ -1338,6 +1385,9 @@ struct SessionView: View {
           self.libraryDocument = nil
         }.padding(26).frame(maxWidth:900,maxHeight:.infinity).frame(maxWidth:.infinity)
           .background(ReadingPaper(reading:true))
+      } else if let overview, book.ready, let item = book.items.first(where:{ $0.id == overview }) {
+        SavedOverview(item:item,book:book,pilot:pilot,back:{ self.overview = nil },read:reveal,link:{ reviewLink(item) })
+          .id(overview)
       } else if practicing { liveScreen.id(room) }
       else if !demo, !browsingPrivate, let active = book.active { privateStage(active) }
       else { GeometryReader { geometry in

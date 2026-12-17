@@ -86,13 +86,14 @@ enum HistoryDB {
 
   static func call(_ op: String, id: UInt64 = 0, text: String = "", ms: UInt64 = 0,
                    wall: UInt64? = nil, before: UInt64? = nil, names: [String]? = nil,
-                   threads: [UInt64]? = nil, withPerson: String? = nil, captured: Bool = false) throws -> HistoryReply {
+                   threads: [UInt64]? = nil, lines: [[String:Any]]? = nil, withPerson: String? = nil, captured: Bool = false) throws -> HistoryReply {
     var request: [String: Any] = ["op": op, "id": id, "text": text, "ms": ms,
       "unixMS": wall ?? UInt64(Date().timeIntervalSince1970 * 1000)]
     if captured { request["captured"] = true }
     if let before { request["before"] = before }
     if let names { request["names"] = names }
     if let threads { request["threads"] = threads }
+    if let lines { request["lines"] = lines }
     if let withPerson { request["withPerson"] = withPerson }
     let data = try JSONSerialization.data(withJSONObject: request)
     guard let ptr = st_history(String(decoding: data, as: UTF8.self)) else { throw HistoryError.unavailable }
@@ -110,6 +111,7 @@ enum HistoryDB {
     var result: [Record] = []
     var cursor: UInt64?
     while true {
+      try Task.checkCancellation()
       guard let rows = try call("page", id: id, before: cursor).rows else { throw HistoryError.invalid }
       result += rows
       guard rows.count == 51 else { return Array(result.reversed()) }

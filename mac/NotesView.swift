@@ -49,6 +49,7 @@ private struct EmptyLibrary: View {
       Text("Your Stenos will appear here")
         .font(.system(size:21,weight:.medium,design:.serif)).foregroundStyle(.primary.opacity(0.68))
         .multilineTextAlignment(.center)
+      Text("Drop a recording here or press ⌘O").foregroundStyle(.secondary)
     }.padding(20)
   }
 }
@@ -97,6 +98,8 @@ private enum LibraryItem:Identifiable {
 struct NotesView: View {
   @ObservedObject var book: Notebook
   @Binding var selection:TranscriptSelection
+  var importing = false
+  var overview: ((Record)->Void)? = nil
   let people: (Record) -> Void
   let share: (Record) -> Void
   let wide: Bool
@@ -204,11 +207,19 @@ struct NotesView: View {
   }
 
   @ViewBuilder private func rowActions(_ item:Record) -> some View {
-      Button { share(item) } label: {
-        Image(systemName: "link").frame(width: 32, height: 36).contentShape(Rectangle())
-      }.buttonStyle(.plain).foregroundStyle(.secondary).help("Copy thread link")
-        .accessibilityLabel("Copy thread link")
+      if let overview {
+        StageButton(label:"Overview",icon:"text.alignleft",iconOnly:!book.expanded.contains(item.id)) { overview(item) }
+          .foregroundStyle(.secondary)
+      }
+      if wide && !book.expanded.contains(item.id) {
+        Button { share(item) } label: {
+          Image(systemName:"link").frame(width:32,height:36).contentShape(Rectangle())
+        }.buttonStyle(TranscriptRowStyle()).foregroundStyle(.secondary).help("Copy thread link")
+          .accessibilityLabel("Copy thread link")
+      }
       ActionButton { menu in
+        if let overview { menu.option("Overview") { overview(item) } }
+        menu.option("Copy thread link…") { share(item) }
         menu.option("Copy Transcript") {
           do { TranscriptCopy.copy(try HistoryDB.transcript(item.id)) }
           catch { copyError = true }
@@ -399,7 +410,7 @@ struct NotesView: View {
         if activeOnly && following { DispatchQueue.main.async { if following { reader.scrollTo("last", anchor: .bottom) } } }
       }
       .overlay {
-        if !activeOnly && book.active == nil && book.items.isEmpty && incoming.isEmpty {
+        if !activeOnly && !importing && book.active == nil && book.items.isEmpty && incoming.isEmpty {
           EmptyLibrary()
         }
       }

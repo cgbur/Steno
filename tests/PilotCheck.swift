@@ -206,6 +206,16 @@ import CryptoKit
     reader.endBroadcast(9)
     try flush()
     precondition(sender.roster?.rooms.isEmpty == true)
+    let saved = Record(id:41,parent:nil,kind:"session",text:"Saved trip",
+      unixMS:now-9000,ms:8000,removed:false,preview:nil,people:nil,markCount:nil,bookmarked:nil)
+    sender.shareFinished([peer],item:saved,history:[record(32,parent:41)])
+    precondition(sender.entering == nil && !sender.issue.isEmpty)
+    sender.shareFinished([peer],item:saved,history:[record(42,parent:41),record(43,parent:41)])
+    try flush()
+    let received = reader.vault!.store.lines.values.filter { $0.title == saved.text }
+    precondition(Set(received.map(\.text)) == ["Private phrase 42","Private phrase 43"])
+    precondition(sender.roster?.joined == nil && reader.roster?.rooms.isEmpty == true && !sender.mic.active)
+    print("Finished transcript sent to verified reader, stale speech rejected and room closed")
     print("One recorder passed private backfill, consent, ordered Stop, reconnect, edits, conflict and offline redaction")
   }
 

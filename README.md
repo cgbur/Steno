@@ -23,6 +23,16 @@ The first build needs internet access to fetch locked Rust crates, a pinned [Han
 
 Open the fictional library with `open target/Steno.app --args --demo`. All preview modes use one app. Quit before switching launch modes. Older test bundles used separate keys and histories. Rebuilding leaves those libraries untouched.
 
+### Import a recording
+
+Open **My transcripts**. Drop one or more local audio or video files onto the window, or press **⌘O** to choose files. The speech model must be ready and live capture stopped. Steno reads audio tracks supported by macOS, including common MP4, M4A, MP3, AIFF and WAV recordings. Protected media and some codecs may be unreadable.
+
+Files run one at a time. Each completed transcript appears in the encrypted library and search immediately. Cancel skips the rest of the queue and leaves completed transcripts in place. Steno keeps the text and elapsed times. It does not keep a copy of the original media. Choose **… → Rename** to change the filename-based title.
+
+Choose **Overview** on a saved recording or import. Hover to preview, click a line to read the passage or use **Transcript** to open the text. **⌘F** searches that recording. **Export text** writes a plain-text file using your timestamp preference. An exported copy is outside Steno’s encryption and cannot receive later edits.
+
+In the connected Pilot, choose **Share** in Overview and confirm the verified readers. This starts a new shared copy, sends the saved speech using the existing workspace delivery channel and closes the channel after delivery. Readers can briefly see a live entry during transfer. No microphone opens. The Local release offers text export and agent links.
+
 ### Reading and organizing transcripts
 
 In **My transcripts**, click a title to open it. The highlighted header and outline enclose the whole transcript. Click the header again, use **Collapse transcript** at the end, or press Escape.

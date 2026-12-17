@@ -598,12 +598,71 @@ extension SessionView {
     print("Library range selection, copy, Escape, batch deletion and outline cues passed")
   }
 
+  @MainActor private func checkImports(_ paths:[String]) async throws {
+    var rejecting = false
+    select(.solo)
+    let queue = imports
+    precondition(!importFiles([]))
+    precondition(!importFiles([URL(string:"https://example.invalid/file.mp4")!]))
+    for path in paths {
+      if path == "--reject" { rejecting = true; continue }
+      let url = URL(fileURLWithPath:path)
+      let prior = book.items.count
+      precondition(importFiles([url]))
+      precondition(!importFiles([url]) && primaryAction == nil)
+      if prior == 0 { await SessionCheck.render("importing") }
+      while queue.running { try await Task.sleep(for:.milliseconds(50)) }
+      print("Import", url.lastPathComponent, queue.issue)
+      if rejecting {
+        precondition(!queue.issue.isEmpty && book.items.count == prior)
+        queue.issue = ""
+        continue
+      }
+      guard queue.issue.isEmpty, let row = book.items.first else { throw AudioFailure(queue.issue) }
+      precondition(book.items.count == prior+1 && row.text == url.deletingPathExtension().lastPathComponent)
+      let results = try HistoryDB.call("search",text:"fox").rows!
+      precondition(row.ms > 1500 && results.contains { $0.parent == row.id && $0.ms < row.ms })
+      let body = try HistoryDB.records(row.id)
+      precondition(body.count == 1 && body[0].text.lowercased().contains("fox"))
+      let match = try HistoryDB.call("matchesPhrase",id:body[0].id,text:body[0].text)
+      precondition(match.id == body[0].id)
+      if prior == 0 {
+        book.rename(row.id,"Riverside planning")
+        precondition(book.items.first?.text == "Riverside planning")
+        overview = row.id
+        await SessionCheck.render("import-overview",dark:true,short:true)
+        precondition(visibleTranscript == row.id)
+        reveal(body[0])
+        await SessionCheck.render("import-result")
+        precondition(overview == nil && book.expanded.contains(row.id))
+        goBack()
+      }
+    }
+    let beforeBatch = book.items.count
+    let pair = paths.prefix(2).map { URL(fileURLWithPath:$0) }
+    precondition(importFiles(pair))
+    while queue.running { try await Task.sleep(for:.milliseconds(50)) }
+    precondition(queue.issue.isEmpty && book.items.count == beforeBatch+pair.count)
+    let prior = book.items.count
+    queue.start([URL(fileURLWithPath:paths[0])],book:book)
+    queue.cancel()
+    while queue.running { try await Task.sleep(for:.milliseconds(50)) }
+    precondition(prior == book.items.count && book.active == nil && !mic.active)
+    print("Media import, index, eligibility, failed input and cancellation passed")
+  }
+
   func runFixtures() {
     Task { @MainActor in
       let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       let key = Data(repeating: 82, count: 32)
       try! HistoryDB.open(file.path, key, true)
       book.activate()
+      if let i = CommandLine.arguments.firstIndex(of:"--import") {
+        do { try await checkImports(Array(CommandLine.arguments.dropFirst(i+1))) }
+        catch { print("Import failed",error); exit(1) }
+        try! FileManager.default.removeItem(at:file)
+        exit(0)
+      }
       if CommandLine.arguments.contains("--library") {
         select(.solo)
         await checkLibrary()
@@ -853,6 +912,12 @@ extension SessionView {
       await SessionCheck.render("pages")
       await SessionCheck.render("pages-dark",dark:true,compact:true)
       stopTranscript()
+      overview = studyID
+      await SessionCheck.render("saved-overview")
+      await SessionCheck.render("saved-overview-dark",dark:true,short:true)
+      precondition(visibleTranscript == studyID && book.active == nil && !mic.active)
+      goBack()
+      precondition(overview == nil)
       book.remove(studyID)
       await checkAudioShortcuts()
       print("Host quick start, live correction and remote redaction into encrypted local history passed")

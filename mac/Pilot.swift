@@ -165,6 +165,20 @@ import SwiftUI
     broadcasting = nil
   }
 
+  // Send a finished transcript through the same verified, ordered path as
+  // late sharing. Close immediately after the relay drains the saved phrases.
+  func shareFinished(_ readers:Set<String>, item:Record, history:[Record]) {
+    guard item.kind == "session", !history.isEmpty, history.allSatisfy({
+      $0.parent == item.id && $0.kind == "phrase" && !$0.removed &&
+        canShareLocal?($0.id,$0.text) == true
+    }) else {
+      issue = "The transcript changed or contains unavailable speech. Reopen it before sharing."
+      return
+    }
+    beginHosted(readers,title:item.text,local:item.id,history:history)
+    if pendingHost?.local == item.id { endBroadcast(item.id) }
+  }
+
   func beginHosted(_ tags:Set<String>, title:String, local:UInt64, history:[Record] = []) {
     guard let roster, roster.joined == nil, entering == nil, !tags.isEmpty,
           !mic.active, !mic.finishing, broadcasting == nil, !leaving, !tags.contains(roster.me),
