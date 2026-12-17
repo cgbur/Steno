@@ -17,6 +17,8 @@ open target/Steno.app
 
 The first build needs internet access to fetch locked Rust crates, a pinned [Handy transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) checkout and roughly 505 MiB of checksum-verified GGUF weights. The build copies Cohere Transcribe 2.0 Nano Q8_0 and Silero VAD 6.2 F32 into the ad hoc signed bundle. Git ignores the local models/ and target/ directories.
 
+**After the pilot.** Download Cohere Transcribe 2.0 Nano Q8_0 on first use from [Handy’s Hugging Face repository](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf) using the pinned revision and SHA-256 in [model.sh](model.sh). Show progress, support retry and cache the verified model across app updates for offline use. Keep the model bundled for the pilot.
+
 Open the fictional library with `open target/Steno.app --args --demo`. All preview modes use one app. Quit before switching launch modes. Older test bundles used separate keys and histories. Rebuilding leaves those libraries untouched.
 
 ## Try it
