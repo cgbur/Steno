@@ -236,7 +236,7 @@ struct PilotView: View {
       }
       if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout).foregroundStyle(.secondary) }
     }.padding(26).frame(maxWidth:900,maxHeight:.infinity)
-      .frame(maxWidth:.infinity).background(ReadingPaper(reading:pilot.roster != nil).ignoresSafeArea())
+      .frame(maxWidth:.infinity).background(ReadingPaper(reading:true).ignoresSafeArea())
   }
 }
 

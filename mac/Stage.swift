@@ -45,10 +45,7 @@ struct OpenThread: View {
       }
     }.buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.65 : 1)
       .padding(.horizontal,22).padding(.vertical,19)
-      .background {
-        RoundedRectangle(cornerRadius:20).fill(LinearGradient(colors:[accent.opacity(0.16),Color.indigo.opacity(0.09),Color.orange.opacity(0.08)],
-                                 startPoint:.topLeading,endPoint:.bottomTrailing))
-      }
+      .background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:20))
   }
 }
 

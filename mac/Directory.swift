@@ -31,9 +31,9 @@ struct DirectoryPicker: View {
         Text(verbatim: name).font(.body.weight(.medium)).lineLimit(1)
         Spacer()
         Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-          .font(.title3).foregroundStyle(checked ? Color.accentColor : Color.secondary.opacity(0.5))
+          .font(.title3).foregroundStyle(checked ? StageInk.accent : Color.secondary.opacity(0.5))
       }.padding(.horizontal, 12).frame(height: 46)
-        .background(highlighted ? Color.accentColor.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 9))
+        .background(highlighted ? Color.primary.opacity(0.075) : .clear, in: RoundedRectangle(cornerRadius: 9))
         .contentShape(Rectangle())
     }.buttonStyle(.plain).focusable(false).accessibilityAddTraits(checked ? .isSelected : [])
   }

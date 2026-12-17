@@ -86,8 +86,8 @@ struct AccessIndicator: View {
     if access.transcript != nil {
       Button { open.toggle() } label: {
         Label(access.justCopied ? "Link copied" : "Agent access", systemImage: access.justCopied ? "checkmark" : "link").font(.callout.weight(.medium))
-          .foregroundStyle(Color.accentColor).padding(.horizontal, 11).padding(.vertical, 6)
-          .background(Color.accentColor.opacity(0.1), in: Capsule())
+          .foregroundStyle(StageInk.accent).padding(.horizontal, 11).padding(.vertical, 6)
+          .background(StageInk.accent.opacity(0.1), in: Capsule())
       }.buttonStyle(.plain).popover(isPresented: $open) {
         VStack(alignment: .leading, spacing: 12) {
           Text(access.live ? "Speech up to approval" : "All speech in one transcript").font(.headline)
@@ -166,7 +166,7 @@ struct ThreadLinkConsent: View {
         if source.live { Label("Later speech stays private", systemImage: "lock") }
         Label(duration, systemImage: "clock")
       }.font(.callout.weight(.medium)).frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14).background(Color.accentColor.opacity(0.065), in: RoundedRectangle(cornerRadius: 12))
+        .padding(14).background(Color.primary.opacity(0.075), in: RoundedRectangle(cornerRadius: 12))
       Text("Anyone with this link on your Mac can read this selection. Your agent may send it to the cloud. Revoking access can’t recall copies.")
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if access.transcript != nil { Text("Copying replaces your previous link.").font(.callout) }

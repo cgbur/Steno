@@ -1,23 +1,16 @@
 import SwiftUI
 
-struct StenoInitial: View {
+struct StenoWordmark: View {
   @Environment(\.colorScheme) private var scheme
-  var height: CGFloat
+  var initial = false
 
   var body: some View {
-    Canvas { context, size in
-      context.scaleBy(x:size.width/76,y:size.height/100)
-      context.fill(Path(Lettermark.upper),with:.foreground)
-      context.fill(Path(Lettermark.lower),with:.color(StageInk.color(0,dark:scheme == .dark)))
-    }.frame(width:height*0.76,height:height).accessibilityHidden(true)
-  }
-}
-
-private struct StenoWordmark: View {
-  var body: some View {
-    HStack(alignment:.center,spacing:0) {
-      StenoInitial(height:23)
-      Text(verbatim:"teno").font(.system(size:29,weight:.bold,design:.serif)).tracking(-1.1)
+    let size: CGFloat = initial ? 92 : 34
+    HStack(alignment:.lastTextBaseline,spacing:initial ? 1 : 2) {
+      Text(verbatim:initial ? "S" : "Steno")
+        .font(Font(Lettermark.font(size:size))).tracking(-size * 0.055)
+      Circle().fill(StageInk.color(0,dark:scheme == .dark))
+        .frame(width:size * 0.18,height:size * 0.18)
     }.fixedSize().accessibilityElement(children:.ignore).accessibilityLabel("Steno")
   }
 }
@@ -160,7 +153,7 @@ struct Sidebar: View {
         Text(names.count > 1 ? names.map { String($0.prefix { $0 != " " }) }.joined(separator:", ") : names[0]).lineLimit(1)
         Spacer(minLength:0)
       }.padding(.horizontal,8).frame(height:34).contentShape(Rectangle())
-        .background(group == workspaceSelection && (browsingWorkspace || roster.joined == nil) ? StageInk.color(0,dark:scheme == .dark).opacity(0.12) : .clear,in:RoundedRectangle(cornerRadius:9))
+        .background(group == workspaceSelection && (browsingWorkspace || roster.joined == nil) ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
     }.buttonStyle(.plain).help(names.joined(separator:", "))
   }
 
@@ -188,7 +181,7 @@ struct Sidebar: View {
         }
         Spacer()
       }.padding(.horizontal, 8).padding(.vertical, 6).contentShape(Rectangle())
-        .background(selected ? StageInk.color(0,dark:scheme == .dark).opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
+        .background(selected ? Color.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 9))
     }.buttonStyle(.plain)
   }
 
@@ -233,7 +226,7 @@ struct Sidebar: View {
                   Text(reader.rawValue)
                   Spacer()
                 }.padding(.horizontal, 8).frame(height: 33).contentShape(Rectangle())
-                .background(person == reader ? StageInk.color(0,dark:scheme == .dark).opacity(0.12) : .clear,in:RoundedRectangle(cornerRadius:9))
+                .background(person == reader ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
               }.buttonStyle(.plain).help("Transcripts with " + reader.first)
             }
           } else if !workspace && hasTranscript && !personal.isEmpty { heading("Recent transcripts") }
@@ -265,12 +258,12 @@ struct Sidebar: View {
               StageButton(label:"Mute",icon:"mic.slash",iconOnly:true,perform:{sharedMic.stop()})
             }
           }.padding(.horizontal,9).frame(height:40)
-            .background(StageInk.color(0,dark:scheme == .dark).opacity(0.12),in:RoundedRectangle(cornerRadius:9))
+            .background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
         }
         Button { openWorkspace(nil,true) } label: {
           Label("Workspace", systemImage: "person.2.wave.2").padding(.horizontal, 9)
             .frame(maxWidth:.infinity,minHeight:32,alignment:.leading).contentShape(Rectangle())
-            .background(workspace && workspaceSelection == nil && (browsingWorkspace || pilot.roster?.joined == nil) ? StageInk.color(0,dark:scheme == .dark).opacity(0.13) : .clear,in:RoundedRectangle(cornerRadius:9))
+            .background(workspace && workspaceSelection == nil && (browsingWorkspace || pilot.roster?.joined == nil) ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
         }.buttonStyle(.plain).disabled(hasTranscript || mic.active || mic.finishing)
       }
       if pilot.roster?.joined == nil && pilot.entering == nil { item(.library) }

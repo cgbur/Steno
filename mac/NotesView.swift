@@ -89,7 +89,7 @@ struct NotesView: View {
         Button("Delete transcript…", role: .destructive) { deleting = item }.disabled(book.active == item.id)
       } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Transcript options")
     }.padding(.horizontal,8)
-      .background(accent.opacity(hovered == item.id ? 0.075 : open ? 0.05 : 0),in:RoundedRectangle(cornerRadius:12))
+      .background(Color.primary.opacity(hovered == item.id ? 0.065 : open ? 0.04 : 0),in:RoundedRectangle(cornerRadius:12))
       .onHover { inside in
         if inside { hovered = item.id } else if hovered == item.id { hovered = nil }
       }
@@ -114,7 +114,7 @@ struct NotesView: View {
     } else {
       WrittenNote(message: item.message, edit: { edit(item.message, nil) },
                   delete: true, remove: { deleting = item })
-        .background(selected == item.id ? Color.accentColor.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9))
+        .background(selected == item.id ? StageInk.accent.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9))
     }
   }
 
@@ -180,7 +180,7 @@ struct NotesView: View {
       }
       .overlay {
         if book.items.isEmpty {
-          StenoInitial(height:76).opacity(0.24)
+          StenoWordmark(initial:true).opacity(0.22).accessibilityHidden(true)
         }
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {

@@ -117,7 +117,7 @@ struct MessageRow: View {
     case "Leo": .indigo
     case "Nora": .orange
     case "Maya": .blue
-    default: .accentColor
+    default: StageInk.accent
     }
   }
 
@@ -148,7 +148,7 @@ struct MessageRow: View {
                   in: RoundedRectangle(cornerRadius: 12))
       .overlay {
         RoundedRectangle(cornerRadius: 12)
-          .stroke(highlighted ? Color.accentColor : Color.secondary.opacity(row.speech ? 0.22 : 0),
+          .stroke(highlighted ? StageInk.accent : Color.secondary.opacity(row.speech ? 0.22 : 0),
                   lineWidth: highlighted ? 2 : 1)
       }
   }

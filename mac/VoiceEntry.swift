@@ -39,7 +39,7 @@ struct Ink: View {
   private func strokes(_ bend: CGFloat) -> some View {
     Canvas { context, size in
       let brush = GraphicsContext.Shading.linearGradient(
-        Gradient(colors: [.indigo, .blue, .cyan]), startPoint: .zero,
+        Gradient(colors: [Color(red:0.78,green:0.2,blue:0.06), .orange, .pink]), startPoint: .zero,
         endPoint: CGPoint(x: size.width, y: size.height * 0.4))
       for i in 0..<strands {
         let u = CGFloat(i) / CGFloat(max(1, strands - 1))
@@ -99,7 +99,7 @@ struct VoiceEntry: View {
             Text(caption).lineLimit(1).monospacedDigit()
             if let last = committed.last, !shared {
               Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(Color.accentColor.opacity(0.7))
+                .foregroundStyle(StageInk.accent.opacity(0.7))
                 .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? 0 : last.id)
                 .accessibilityLabel("Speech saved")
             }
@@ -118,10 +118,9 @@ struct VoiceEntry: View {
         HStack(spacing: 7) {
           Text(action ?? (expanded ? "Hide transcript" : "View transcript"))
           Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption.weight(.semibold))
-        }.font(.callout.weight(.medium)).foregroundStyle(Color.accentColor).fixedSize()
+        }.font(.callout.weight(.medium)).foregroundStyle(StageInk.accent).fixedSize()
       }.padding(.horizontal, 20).frame(height: 84)
-        .background(LinearGradient(colors: [.indigo.opacity(0.09), .blue.opacity(0.05), .cyan.opacity(0.04)],
-                                   startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 16))
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
         .contentShape(RoundedRectangle(cornerRadius: 16))
     }.buttonStyle(.plain).help(preview)
   }

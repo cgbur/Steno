@@ -238,7 +238,7 @@ struct TranscriptDocument {
       var attributes: [NSAttributedString.Key: Any] = [
         .font: face, .foregroundColor: color, .paragraphStyle: style
       ]
-      if selected { attributes[.backgroundColor] = NSColor.controlAccentColor.withAlphaComponent(0.22) }
+      if selected { attributes[.backgroundColor] = NSColor(StageInk.accent).withAlphaComponent(0.15) }
       text.append(NSAttributedString(string: string, attributes: attributes))
     }
     for row in rows {
@@ -251,7 +251,7 @@ struct TranscriptDocument {
         let tint = index.map { NSColor(StageInk.color($0,dark:dark)) } ?? NSColor.labelColor
         let suffix = leading && margin && !note ? "\t" : "\u{00a0}\u{00a0}"
         let name = leading ? label : label.replacingOccurrences(of:" ",with:"\u{00a0}")
-        append(name + suffix, note ? .controlAccentColor : tint,
+        append(name + suffix, note ? NSColor(StageInk.accent) : tint,
                leading ? labelFont : .systemFont(ofSize:13,weight:.medium))
       }
       if margin && (!row.named || note) { append("\t", .labelColor, font) }
@@ -430,7 +430,7 @@ struct TranscriptPage: View {
         Text(clock(row.first.entry.ms)).font(.caption.monospacedDigit())
         if echo { Image(systemName:"square.on.square").font(.caption2).accessibilityLabel("Possible echo") }
       }
-        .foregroundStyle(accented ? Color.accentColor : Color.secondary)
+        .foregroundStyle(accented ? StageInk.accent : Color.secondary)
     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .disabled(row.messages.allSatisfy { $0.entry.pending } || (emphasizeEdits && !editable))
       .help(echo ? "Possible echo from another microphone. Both versions are kept." : emphasizeEdits ? (editable ? "Edit or redact this phrase" : "Only the speaker can make changes") : "Phrase times, edits and redaction")

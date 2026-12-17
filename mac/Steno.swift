@@ -734,6 +734,7 @@ struct SessionView: View {
     libraryScreen.frame(minWidth: 740, minHeight: 540)
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
       .overlay { overlay }
+      .tint(StageInk.accent)
       .alert("Leave the current transcript?",isPresented:Binding(get:{ switchAction != nil },set:{ if !$0 {switchAction = nil} }),presenting:switchAction) { action in
         Button("Leave and switch") { action() }
         Button("Cancel",role:.cancel) {}
@@ -834,7 +835,7 @@ struct SessionView: View {
         detail(wide: geometry.size.width >= 790)
           .environment(\.readingSize, 18 + CGFloat(zoom) * 1.5)
           .frame(maxWidth: demo ? 1160 : 980).frame(maxWidth: .infinity)
-          .background { if !demo { ReadingPaper(reading:!book.items.isEmpty).ignoresSafeArea() } }
+          .background { if !demo { ReadingPaper(reading:true).ignoresSafeArea() } }
       } }
     }
   }

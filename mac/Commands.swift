@@ -118,7 +118,7 @@ struct CommandPalette: View {
               if action == .settings { Text("⌘,").foregroundStyle(.secondary) }
               if action == .theme(appearance) { Image(systemName: "checkmark") }
             }.padding(.horizontal, 12).frame(height: 34)
-              .background(i == index ? Color.accentColor.opacity(0.18) : .clear,
+              .background(i == index ? Color.primary.opacity(0.075) : .clear,
                           in: RoundedRectangle(cornerRadius: 7))
               .contentShape(Rectangle())
           }.buttonStyle(.plain).focusable(false)

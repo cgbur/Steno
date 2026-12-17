@@ -2,10 +2,15 @@ import SwiftUI
 
 // Use the same ink for an attribution, its place in the history, and the full text.
 enum StageInk {
+  // Resolve the same accent in SwiftUI shapes and native attributed text.
+  static let accent = Color(nsColor:NSColor(name:nil) { appearance in
+    NSColor(color(0,dark:appearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua))
+  })
+
   static func color(_ index: Int, dark: Bool) -> Color {
     let colors = dark
-      ? [0x9fafff,0xe0a4f6,0xffaf80,0x8dcbfa,0xeace7f,0xff9eb9,0xccbcf9,0xe1b29d]
-      : [0x3d48bc,0x863f97,0xad4023,0x22678f,0x786325,0x9e3660,0x654b91,0x814628]
+      ? [0xff9858,0xe3a3ff,0x84c2ff,0xff8fae,0xf9cf69,0xb4adff,0xe7b392,0x9dd7ed]
+      : [0xc23e0c,0x873da4,0x245fa6,0xb42659,0x83620a,0x5845b0,0x85482b,0x146584]
     let rgb = colors[index % colors.count]
     return Color(red:Double(rgb >> 16)/255, green:Double((rgb >> 8) & 255)/255, blue:Double(rgb & 255)/255)
   }
@@ -24,8 +29,8 @@ struct StageButton: View {
   @Environment(\.colorScheme) private var scheme
   var body: some View {
     let tone = StageInk.color(0,dark:scheme == .dark)
-    let accent = primary ? (scheme == .dark ? Color.black : Color.white) : destructive ? (scheme == .dark ? Color(red:1,green:0.62,blue:0.57)
-      : Color(red:0.69,green:0.19,blue:0.14)) : (scheme == .dark ? Color(white:0.95) : Color(white:0.14))
+    let accent = primary ? (scheme == .dark ? Color.black : Color.white) : destructive ? (scheme == .dark ? Color(red:1,green:0.52,blue:0.58)
+      : Color(red:0.72,green:0.085,blue:0.19)) : (scheme == .dark ? Color(white:0.95) : Color(white:0.14))
     Button(action:perform) {
       HStack(spacing:7) {
         Image(systemName:icon).frame(width:16)
@@ -206,31 +211,21 @@ struct ReadingPaper: View {
   var speakers = SpeakerWash()
   private var dark:Bool { scheme == .dark }
 
-  private func wash(_ color:Color, _ x:Double, _ y:Double, _ radius:CGFloat) -> some View {
-    RadialGradient(colors:[color,color.opacity(0.52),color.opacity(0)],
-                   center:UnitPoint(x:x,y:y),startRadius:0,endRadius:radius)
-  }
-
   var body: some View {
     GeometryReader { geo in
-      let radius = min(geo.size.width,geo.size.height)
       ZStack {
-        dark ? Color(red:0.075,green:0.079,blue:0.099) : Color(red:0.996,green:0.989,blue:0.973)
-        if contrast != .increased && !opaque {
-          ZStack {
-            wash(Color(red:0.52,green:0.47,blue:0.98),0.48,1.29,radius*0.72).opacity(0.27)
-            wash(Color(red:0.36,green:0.53,blue:0.96),0.03,1.18,radius*0.56).opacity(0.19)
-            wash(Color(red:1,green:0.54,blue:0.43),0.99,1.12,radius*0.5).opacity(0.16)
-            if !reduced {
-              ForEach(speakers.weights.indices,id:\.self) { i in
-                let x = [0.12,0.56,0.89,0.35,0.72,0.24,0.65,0.47][i]
-                wash(StageInk.color(i,dark:dark),x,1.11,radius*0.50)
-                  .opacity(speakers.weights[i] * (dark ? 0.25 : 0.21))
-              }
-            }
+        Color(white:dark ? 0.092 : 0.993)
+        // Only the lower edge of a live page reflects recent speakers.
+        if !reading && !reduced && contrast != .increased && !opaque {
+          let radius = min(geo.size.width,geo.size.height) * 0.43
+          ForEach(speakers.weights.indices,id:\.self) { i in
+            let x = speakers.weights.count == 1 ? 0.5 : [0.18,0.56,0.84,0.35,0.72,0.24,0.65,0.47][i]
+            let color = StageInk.color(i,dark:dark)
+            RadialGradient(colors:[color,color.opacity(0)],center:UnitPoint(x:x,y:1.06),
+                           startRadius:0,endRadius:radius)
+              .opacity(speakers.weights[i] * (dark ? 0.13 : 0.09))
+              .animation(.easeInOut(duration:5.5),value:speakers)
           }
-          .animation(reduced ? nil : .easeInOut(duration:5.5),value:speakers)
-          .opacity(reading ? 0.26 : 1)
         }
       }
     }.allowsHitTesting(false).accessibilityHidden(true)
@@ -281,7 +276,7 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
   @Environment(\.colorScheme) private var scheme
 
   private var dark:Bool { scheme == .dark }
-  private var ink:Color { dark ? Color(red:0.95,green:0.932,blue:0.89) : Color(red:0.145,green:0.139,blue:0.124) }
+  private var ink:Color { Color(white:dark ? 0.94 : 0.135) }
   private func color(_ name:String) -> Color {
     guard let i = (palette ?? people).firstIndex(of:name) else {return ink}
     return StageInk.color(i,dark:dark)

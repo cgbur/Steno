@@ -230,7 +230,7 @@ struct SearchPane: View {
                   Spacer()
                   Text(target.detail).font(.callout).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
                 }.padding(.horizontal, 10).frame(height: target.names.isEmpty ? 44 : 54)
-                  .background(i == index ? Color.accentColor.opacity(0.14) : .clear,
+                  .background(i == index ? Color.primary.opacity(0.075) : .clear,
                               in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
               }.buttonStyle(.plain).focusable(false).id(target.id)
                 .accessibilityAddTraits(i == index ? .isSelected : [])
@@ -271,7 +271,7 @@ struct SearchPane: View {
         .foregroundStyle(selected ? Color.primary : Color.secondary)
         .padding(.vertical, 10)
         .overlay(alignment: .bottom) {
-          if selected { Capsule().fill(Color.accentColor).frame(height: 2) }
+          if selected { Capsule().fill(StageInk.accent).frame(height: 2) }
         }
     }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
   }
@@ -313,7 +313,7 @@ struct SearchPane: View {
       HStack(spacing: 5) {
         Image(systemName: filters.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
         Text(filters.isEmpty ? "Filters" : filters.joined(separator: " · ")).lineLimit(1).frame(maxWidth: 225, alignment: .trailing)
-      }.font(.callout).foregroundStyle(filters.isEmpty ? Color.secondary : Color.accentColor)
+      }.font(.callout).foregroundStyle(filters.isEmpty ? Color.secondary : StageInk.accent)
     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .accessibilityLabel("Search filters")
   }
@@ -345,7 +345,7 @@ struct SearchPane: View {
     return Button { choose(hit) } label: {
       HStack(alignment: .top, spacing: 12) {
         Image(systemName: symbol)
-          .frame(width: 18).foregroundStyle(selected ? Color.accentColor : Color.secondary)
+          .frame(width: 18).foregroundStyle(selected ? StageInk.accent : Color.secondary)
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
             if let local {
@@ -367,7 +367,7 @@ struct SearchPane: View {
           Text(excerpt(hit.message.entry.text)).lineLimit(2).multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-      }.padding(11).background(selected ? Color.accentColor.opacity(0.11) : .clear,
+      }.padding(11).background(selected ? Color.primary.opacity(0.075) : .clear,
         in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
     }.buttonStyle(.plain).focusable(false).id(hit.id)
       .accessibilityAddTraits(selected ? .isSelected : [])
@@ -441,7 +441,7 @@ struct SearchPane: View {
         if switching && items.indices.contains(index), let selected = items[index].local {
           Button { link(selected) } label: {
             Label("Copy thread link  ⌘↩", systemImage: "link")
-          }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+          }.buttonStyle(.plain).foregroundStyle(StageInk.accent)
             .keyboardShortcut(.return, modifiers: .command)
             .help("Review access before copying")
           Divider().frame(height: 13)

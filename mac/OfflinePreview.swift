@@ -112,7 +112,7 @@ struct OfflinePreview: View {
     }.padding(12).background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
     if copy.stage == .waiting {
       VStack(spacing: 10) {
-        Image(systemName: "lock.doc").font(.system(size: 31)).foregroundStyle(Color.accentColor)
+        Image(systemName: "lock.doc").font(.system(size: 31)).foregroundStyle(StageInk.accent)
         Text("Waiting for Nora").font(.title3.weight(.semibold))
         Text("Both speakers are offline. Nora’s encrypted updates are waiting in the mailbox.")
           .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(width: 335)
