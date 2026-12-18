@@ -39,6 +39,22 @@ struct TranscriptSelection: Equatable {
   }
 }
 
+struct DeselectAllButton: View {
+  let action: () -> Void
+  @ViewState private var hovered = false
+
+  var body: some View {
+    Button(action:action) {
+      HStack(spacing:7) {
+        Text("Deselect all").font(.callout.weight(.medium))
+        Text("⇧⌘A").font(.caption.weight(.medium)).foregroundStyle(.secondary).accessibilityHidden(true)
+      }.fixedSize().padding(.horizontal,10).frame(height:28)
+        .background(.primary.opacity(hovered ? 0.13 : 0.065),in:Capsule()).contentShape(Capsule())
+    }.buttonStyle(.plain).keyboardShortcut("a",modifiers:[.command,.shift])
+      .onHover { hovered = $0 }
+  }
+}
+
 struct SelectionBar: View {
   @ObservedObject var book:Notebook
   @Binding var selection:TranscriptSelection
@@ -54,8 +70,7 @@ struct SelectionBar: View {
         selection.toggleAll(rows)
       }.foregroundStyle(StageInk.accent).disabled(subset.count == rows.count)
       if !subset.isEmpty {
-        Button("Clear") { selection = TranscriptSelection(); selection.enabled = true }
-          .keyboardShortcut("a",modifiers:[.command,.shift]).help("Deselect all (⇧⌘A)")
+        DeselectAllButton { selection = TranscriptSelection(); selection.enabled = true }
       }
       Text("\(subset.count) selected").foregroundStyle(.secondary).monospacedDigit()
       Spacer()

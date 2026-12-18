@@ -116,7 +116,7 @@ struct SavedOverview: View {
   var body:some View {
     Group {
       if case .trim(let start) = mode, !rows.isEmpty {
-        RangeEditor(review:RangeReview(rows:rows,duration:item.ms,from:start),zoom:$railZoom,cancel:{ mode = .reading(start) }) { phrases in
+        RangeEditor(review:RangeReview(rows:rows,from:start),zoom:$railZoom,cancel:{ mode = .reading(start) }) { phrases in
           try book.changeSaved(item.id,phrases:phrases)
           revoke()
         }.id(revisionID)

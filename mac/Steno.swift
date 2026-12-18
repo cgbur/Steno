@@ -223,12 +223,15 @@ struct SessionView: View {
     guard speechSetup.ready else { return }
     guard book.ready else { startProblem = "Wait for your library to open, then start again."; return }
     refreshSources()
+    mic.clearError()
+    mic.refreshInputs()
     draft = StenoDraft(tags:ids)
     draft.configure(sources,defaults:Self.audioDefaults)
     panel = .newSteno
   }
 
   private func toggleDraftAudio() {
+    guard mic.problem.isEmpty else { return }
     if draft.audioIndex != nil { draft.audioIndex = nil; return }
     refreshSources()
     draft.openAudio(sources)
@@ -236,6 +239,7 @@ struct SessionView: View {
 
   private func draftKey(_ code:UInt16, modifiers:NSEvent.ModifierFlags = [], repeated:Bool = false) -> Bool {
     guard panel == .newSteno else { return false }
+    if mic.active || mic.finishing || mic.denied { return false }
     let submit = code == 36 || code == 76
     if modifiers == .option && code == 125 {
       if !repeated && draft.audioIndex == nil { toggleDraftAudio() }
@@ -265,7 +269,7 @@ struct SessionView: View {
   }
 
   private func startDraft(micOnly:Bool = false) {
-    guard panel == .newSteno, !privateBusy, speechSetup.ready, book.ready,
+    guard panel == .newSteno, !privateBusy, !mic.denied, speechSetup.ready, book.ready,
           pilot.roster?.joined == nil, pilot.entering == nil else { return }
     if draft.audioIndex != nil { draft.acceptAudio(sources); return }
     if draft.query != nil { _ = draftKey(48); return }
@@ -274,25 +278,36 @@ struct SessionView: View {
       refreshSources()
       guard draft.validateAudio(sources) else { return }
     }
-    let selected = micOnly ? nil : draft.source
+    if micOnly {
+      // Retry the same inputs after a failure, without changing remembered audio.
+      draft.source = nil
+      draft.explicitAudio = false
+      draft.audioProblem = ""
+    }
+    let selected = draft.source
     let remember = draft.explicitAudio && !micOnly
     let tags = draft.tags, title = draft.title
     let identity = pilot.vault?.publicKey
-    panel = nil
+    let startPanel = $panel, pendingDraft = $draft
     initialTags = tags
     liveTitle = title
     localTrack.pausedSource = selected
-    draft = StenoDraft()
     localTrack.clearIssue()
     book.connect(mic)
     mic.playback = localTrack.playback
     // Attach the explicitly selected app only after mic authorization and
     // successful creation of an encrypted local record. Never reopen sharing on resume.
-    mic.didBegin = { [weak book,weak pilot,weak localTrack] in
+    mic.didBegin = { [weak book,weak pilot,weak localTrack,weak mic] in
       guard let book else { return }
       let first = book.active == nil
+      // A dismissed draft must never start capturing after a late permission reply.
+      guard !first || startPanel.wrappedValue == .newSteno else { mic?.stop(); return }
       book.begin(title:title)
-      guard let id = book.active else { return }
+      guard let id = book.active else { mic?.stop(); return }
+      if first {
+        pendingDraft.wrappedValue = StenoDraft()
+        startPanel.wrappedValue = nil
+      }
       if first && remember { AudioPreference.save(selected,in:Self.audioDefaults) }
       if first, !tags.isEmpty, let identity, pilot?.vault?.publicKey == identity {
         pilot?.beginHosted(tags,title:title,local:id)
@@ -302,7 +317,9 @@ struct SessionView: View {
         Self.includeAudio(selected,in:localTrack,book:book,pilot:pilot,id:id)
       }
     }
-    mic.didFinish = {}
+    mic.didFinish = { [weak book,weak localTrack] in
+      if book?.active == nil { localTrack?.pausedSource = nil }
+    }
     mic.finalized = { [weak book,weak pilot] text,onset in
       guard let book, let id = book.active else { return }
       if let row = book.meetingPhrase(text,onset,source:"Microphone"), book.ready {
@@ -870,8 +887,7 @@ struct SessionView: View {
   }
 
   private var canStartInHeader: Bool {
-    speechSetup.ready && !demo && book.ready && !privateBusy && pilot.roster?.joined == nil &&
-      !mic.active && !mic.finishing && mic.problem.isEmpty && !mic.denied
+    speechSetup.ready && !demo && book.ready && !privateBusy && pilot.roster?.joined == nil
   }
 
   func header(wide:Bool) -> some View {
@@ -998,8 +1014,8 @@ struct SessionView: View {
       if panel == nil, let primaryAction { perform(primaryAction) }
     } label: {
       HStack(spacing:9) {
-        Label(mic.problem.isEmpty ? "New Steno" : "Retry",systemImage:"plus")
-        if mic.problem.isEmpty { Text("⌘N").font(.callout.weight(.medium)).opacity(0.78) }
+        Label("New Steno",systemImage:"plus")
+        Text("⌘N").font(.callout.weight(.medium)).opacity(0.78)
       }
     }.buttonStyle(InkAction()).disabled(mic.active || mic.finishing || !book.ready)
       .help("New Steno (⌘N)")
@@ -1013,21 +1029,6 @@ struct SessionView: View {
       }
       ForEach(mic.inputs.devices) { input in Text(input.name).tag(input.id) }
     }.disabled(mic.active || mic.finishing)
-  }
-
-  var captureControls: some View {
-    VStack(alignment: .leading, spacing: 9) {
-      if mic.finishing || (mic.active && book.active == nil) {
-        Text(mic.status).foregroundStyle(.secondary)
-      }
-      if !mic.problem.isEmpty {
-        Label(mic.problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-      }
-      if mic.denied {
-        Link("Open Microphone settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
-      }
-      micButton
-    }.padding(.top, 12).padding(.bottom, 20)
   }
 
   private func readers(for target: Room) -> Set<DemoAudience.Reader> {
@@ -1125,7 +1126,7 @@ struct SessionView: View {
                   openActive:{ browsingPrivate = false },stopActive:stopTranscript)
         if book.active == nil, pilot.roster?.joined != nil {
           Button("Return to shared transcript") { workspace = true; browsingWorkspace = false }.buttonStyle(InkAction()).padding()
-        } else if !imports.running && book.active == nil && !canStartInHeader && speechSetup.ready { captureControls.disabled(ending || pilot.entering != nil) }
+        }
       } else if book.problem.isEmpty {
         ProgressView().accessibilityLabel("Opening transcripts").frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -1178,10 +1179,15 @@ struct SessionView: View {
   @ViewBuilder var overlay: some View {
     if let panel {
       ZStack {
-        Color.black.opacity(panel == .pair || panel == .offline || panel == .newSteno ? 0.18 : 0).contentShape(Rectangle()).onTapGesture { if panel != .pair { self.panel = nil } }
+        Color.black.opacity(panel == .pair || panel == .offline || panel == .newSteno ? 0.18 : 0)
+          .contentShape(Rectangle()).onTapGesture {
+            if panel == .newSteno { cancelDraft() }
+            else if panel != .pair { self.panel = nil }
+          }
         Group {
           if panel == .newSteno {
-            QuickStart(draft:$draft,roster:pilot.roster,readers:readers,apps:sources,
+            QuickStart(draft:$draft,mic:mic,roster:pilot.roster,readers:readers,apps:sources,
+                       inputPicker:inputPicker,cancel:cancelDraft,
                        toggleAudio:toggleDraftAudio,start:{ startDraft() })
           } else if panel == .directory {
             DirectoryPicker(selection:$selectedReaders,start:startShared) { self.panel = nil }
@@ -1228,9 +1234,25 @@ struct SessionView: View {
     }
   }
 
-  // Escape only changes what is visible. Leaving, muting and stopping are explicit.
+  private func cancelDraft() {
+    guard panel == .newSteno else { return }
+    panel = nil
+    discardPendingStart()
+  }
+
+  private func discardPendingStart() {
+    guard book.active == nil else { return }
+    if mic.active { mic.stop() }
+    book.connect(mic)
+    mic.clearError()
+    localTrack.pausedSource = nil
+    draft = StenoDraft()
+  }
+
+  // Escape may cancel a pending start, never a running recording.
   private func goBack() {
     if panel == .newSteno && draft.audioIndex != nil { draft.audioIndex = nil; return }
+    if panel == .newSteno { cancelDraft(); return }
     if panel != nil { panel = nil; return }
     if selection.enabled { selection = TranscriptSelection(); return }
     if overview != nil, case .trim(let start) = savedMode { savedMode = .reading(start); return }
@@ -1392,7 +1414,8 @@ struct SessionView: View {
       .onChange(of:workspace || demo || privateBusy || panel != nil || libraryDocument != nil || !book.ready) { _, away in
         if away && selection.enabled { selection = TranscriptSelection() }
       }
-      .onChange(of: panel) { _, newValue in
+      .onChange(of: panel) { old, newValue in
+        if old == .newSteno && newValue != .newSteno { discardPendingStart() }
         if workspace && newValue == .search && !book.ready { book.open() }
         if newValue != .agent { sharing = nil }
         if newValue != .people { tagging = nil }

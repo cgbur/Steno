@@ -165,8 +165,31 @@ final class Microphone: ObservableObject {
     return selection.isEmpty ? "No input available" : savedName + " · Disconnected"
   }
 
+  private var waitingForInput = false
+
+  private func updateInputs(_ list: InputList) {
+    inputs = list
+    if waitingForInput, selected != nil { clearError() }
+  }
+
+  private func noInput() {
+    waitingForInput = true
+    stop("Microphone unavailable. Reconnect it or choose another input.")
+  }
+
+  private func permissionDenied() {
+    denied = true
+    stop("Allow microphone access to start Steno.")
+  }
+
   #if STENO_UI_CHECK
+  enum TestStart { case missing, denied, waiting }
+  var testStart: TestStart?
   func refreshInputs() {}
+  func simulateDevices(_ list: InputList, selection id:String) {
+    selection = id
+    updateInputs(list)
+  }
   func simulateInput() {
     current = MicInput(id: "fixture", name: "Simulated input")
     active = true
@@ -176,15 +199,18 @@ final class Microphone: ObservableObject {
   func refreshInputs() {
     // Personal and shared capture have separate engines but a single device preference.
     if !active && !finishing { selection = UserDefaults.standard.string(forKey:"micID") ?? "" }
-    inputs = .read()
+    updateInputs(.read())
+    if denied && AVCaptureDevice.authorizationStatus(for:.audio) == .authorized { clearError() }
   }
   #endif
 
   func select(_ id: String) {
     guard !active && !finishing else { return }
     selection = id
+    #if !STENO_UI_CHECK
     UserDefaults.standard.set(id, forKey: "micID")
     UserDefaults.standard.set(selected?.name, forKey: "micName")
+    #endif
     clearError()
   }
 
@@ -203,24 +229,28 @@ final class Microphone: ObservableObject {
 
   func start() {
     guard !active && !finishing else { return }
-    #if STENO_UI_CHECK
-    simulateInput()
-    #else
     active = true
     clearError()
     status = "Checking microphone access…"
+    #if STENO_UI_CHECK
+    switch testStart {
+    case .missing: noInput()
+    case .denied: permissionDenied()
+    case .waiting: break
+    case nil: simulateInput()
+    }
+    #else
     let key = token
     AVCaptureDevice.requestAccess(for: .audio) { allowed in
       DispatchQueue.main.async {
         guard self.token == key else { return }
         guard allowed else {
-          self.denied = true
-          self.stop("Allow Steno in Privacy & Security → Microphone, then retry.")
+          self.permissionDenied()
           return
         }
         self.refreshInputs()
         guard let selected = self.selected else {
-          self.stop("Input unavailable. Reconnect it or choose a microphone in Settings.")
+          self.noInput()
           return
         }
         self.current = selected
@@ -236,6 +266,7 @@ final class Microphone: ObservableObject {
   }
 
   func clearError() {
+    waitingForInput = false
     problem = ""
     denied = false
   }
