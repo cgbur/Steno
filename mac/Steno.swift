@@ -629,6 +629,21 @@ struct SessionView: View {
     else { sharing = record; panel = .agent }
   }
 
+  private func openMatch(_ record:Record, find:ReaderFind?) {
+    let id = record.parent ?? record.id
+    guard book.active != id, book.items.contains(where:{ $0.id == id && $0.kind == "session" }) else {
+      reveal(record)
+      return
+    }
+    panel = nil
+    if overview != id {
+      select(.solo)
+      browsingPrivate = book.active != nil
+      overview = id
+    }
+    savedMode = .reading(record.parent == nil ? nil : record.id,find:find)
+  }
+
   func reveal(_ record: Record) {
     panel = nil
     if let overview, (record.parent ?? record.id) == overview {
@@ -1104,7 +1119,7 @@ struct SessionView: View {
   func detail(wide: Bool) -> some View {
     VStack(spacing: 0) {
       header(wide:wide)
-      if imports.running { ImportStatus(queue:imports) }
+      if let item = imports.current { ImportStatus(item:item,cancel:imports.cancel).id(ObjectIdentifier(item)) }
       if !demo && !speechSetup.ready { SpeechSetupView(setup:speechSetup) }
       if demo { Divider() }
       if demo {
@@ -1213,7 +1228,7 @@ struct SessionView: View {
                        sharedFirst: workspace, openShared: { showShared($0) }, openDocument: openSearchDocument,
                        currentTranscript:visibleTranscript,currentDocument:visibleSharedDocument, select: select,
                        library: conversations.filter { $0.key != .solo }, audiences: audiences,
-                       notes: book, reveal: reveal, link: reviewLink, directory: openPeople) { hit in
+                       notes: book, openMatch:openMatch, initialQuery:overview == nil ? "" : savedMode.query, link: reviewLink, directory: openPeople) { hit in
               select(hit.room)
               if simulations.contains(hit.room) { readingPractice.insert(hit.room) }
               highlight = hit.message.id
@@ -1253,8 +1268,13 @@ struct SessionView: View {
   private func goBack() {
     if panel == .newSteno && draft.audioIndex != nil { draft.audioIndex = nil; return }
     if panel == .newSteno { cancelDraft(); return }
-    if panel != nil { panel = nil; return }
+    if panel != nil {
+      if panel == .search, overview != nil { savedMode.dismissSearch() }
+      panel = nil
+      return
+    }
     if selection.enabled { selection = TranscriptSelection(); return }
+    if overview != nil, savedMode.dismissSearch() { return }
     if overview != nil, case .trim(let start) = savedMode { savedMode = .reading(start); return }
     if overview != nil { overview = nil; return }
     if workspace { sharedBack += 1; return }
@@ -1366,6 +1386,14 @@ struct SessionView: View {
             // Leave sheets, popovers and input-method composition to AppKit.
             guard event.window?.isMainWindow == true,
                   (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return event }
+            if panel == nil, let text = event.window?.firstResponder as? TranscriptTextView,
+               text.requestCut != nil, text.selectedRange().length > 0 {
+              if !event.isARepeat {
+                text.setSelectedRange(NSRange(location:text.selectedRange().location,length:0))
+                savedMode.dismissSearch()
+              }
+              return nil
+            }
             if !event.isARepeat { goBack() }
             return nil
           }
@@ -1478,7 +1506,7 @@ struct SessionView: View {
       } else if let overview, book.ready, let item = book.items.first(where:{ $0.id == overview }) {
         SavedOverview(item:item,book:book,pilot:pilot,back:{ self.overview = nil },mode:$savedMode,railZoom:$railZoom,
                       edit:{ edit($0,parent:item.id) },redact:{ confirmRemoval($0,item.id) },
-                      revoke:{ invalidateAccess(item.id) },link:{ reviewLink(item) })
+                      revoke:{ invalidateAccess(item.id) },link:{ reviewLink(item) },search:{ panel = .search })
           .environment(\.readingSize,18 + CGFloat(zoom)*1.5)
           .id(overview)
       } else if practicing { liveScreen.id(room) }

@@ -250,6 +250,11 @@ struct Passage: Identifiable {
   }
 }
 
+struct TranscriptCut {
+  let lines:[[String:Any]]
+  let excerpt:String
+}
+
 // Keep timestamps outside the selection. One text storage spans all the loaded
 // paragraphs, so standard macOS selection works across line and speaker breaks.
 struct TranscriptDocument {
@@ -257,8 +262,33 @@ struct TranscriptDocument {
   var offsets: [UInt64: Int] = [:]
   let margin: Bool
   let echoes: Set<UInt64>
+  private var spans:[(phrase:Message,range:NSRange)] = []
 
-  init(rows: [Passage], highlight: UInt64?, size: CGFloat, solo: Bool, liveNames: [String] = [], dark:Bool = false) {
+  // TextKit uses UTF-16. Persist only ranges that land on grapheme
+  // boundaries in the original phrases, in the store's UTF-8 coordinates.
+  func cut(_ selection:NSRange) -> TranscriptCut? {
+    guard selection.length > 0, selection.location != NSNotFound,
+          NSMaxRange(selection) <= text.length else { return nil }
+    var lines:[[String:Any]] = []
+    for (phrase,range) in spans {
+      if range.location >= NSMaxRange(selection) { break }
+      let hit = NSIntersectionRange(selection,range)
+      guard hit.length > 0 else { continue }
+      let original = phrase.entry.text
+      guard phrase.canRedact, phrase.entry.speech, phrase.sourceID == "recorded",
+            let part = Range(NSRange(location:hit.location-range.location,length:hit.length),in:original)
+      else { return nil }
+      let start = original[..<part.lowerBound].utf8.count
+      lines.append(["id":phrase.id,"ms":phrase.entry.ms,"text":original,
+                    "start":start,"end":start + original[part].utf8.count])
+    }
+    guard !lines.isEmpty else { return nil }
+    let excerpt = (text.string as NSString).substring(with:selection).trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !excerpt.isEmpty else { return nil }
+    return TranscriptCut(lines:lines,excerpt:String(excerpt.prefix(150)) + (excerpt.count > 150 ? "…" : ""))
+  }
+
+  init(rows: [Passage], highlight: UInt64?, size: CGFloat, solo: Bool, liveNames: [String] = [], dark:Bool = false, find:ReaderFind? = nil) {
     echoes = solo ? [] : PossibleEcho.flags(rows.flatMap(\.messages))
     let style = NSMutableParagraphStyle()
     style.lineSpacing = size * 0.26
@@ -322,8 +352,23 @@ struct TranscriptDocument {
           NSColor(srgbRed:dark ? 0.95 : 0.145, green:dark ? 0.932 : 0.139,
                   blue:dark ? 0.89 : 0.124, alpha:reply ? 0.84 : 1)
         let echo = echoes.contains(message.id)
+        let base = text.length
+        if solo { spans.append((message,NSRange(location:text.length,length:message.entry.text.utf16.count))) }
         append(message.entry.text, muted ? .secondaryLabelColor : echo ? ink.withAlphaComponent(0.68) : ink,
-               muted ? .systemFont(ofSize:13) : face, selected: message.id == highlight)
+               muted ? .systemFont(ofSize:13) : face, selected: find == nil && message.id == highlight)
+        if let find, find.matches.contains(message.id) {
+          let focused = message.id == highlight
+          let words = message.entry.text
+          let ranges = ReaderFind.ranges(find.query,in:words)
+          // A fuzzy hit may have no literal substring. Highlight the phrase
+          // in that case without changing any selectable text.
+          let marks = ranges.isEmpty ? [words.startIndex..<words.endIndex] : ranges
+          for mark in marks {
+            var range = NSRange(mark,in:words)
+            range.location += base
+            text.addAttribute(.backgroundColor,value:NSColor(StageInk.accent).withAlphaComponent(focused ? 0.38 : 0.14),range:range)
+          }
+        }
         written = true
       }
       if pending {
@@ -338,10 +383,80 @@ final class TranscriptTextView: NSTextView {
   var positions: [UInt64: CGFloat] = [:]
   var report: (([UInt64: CGFloat]) -> Void)?
   var selecting: (() -> Void)?
+  var cutDocument:TranscriptDocument?
+  var requestCut:((TranscriptCut)->Void)?
+  private var scissors:NSButton?
+  private var selectingWithMouse = false
+  private var selectionOrigin = NSNotFound
+
+  func observeSelection() {
+    NotificationCenter.default.addObserver(self,selector:#selector(refreshSelection),
+        name:NSTextView.didChangeSelectionNotification,object:self)
+  }
+
+  @objc func refreshSelection() {
+    scissors?.isHidden = true
+    let range = selectedRange()
+    guard !selectingWithMouse, requestCut != nil, selectedRanges.count == 1, range.length > 0,
+          let document = cutDocument, let manager = layoutManager, let container = textContainer,
+          document.cut(range) != nil else { return }
+    // Keep the action in the margin at the moving end, even when
+    // dragging up through a long transcript.
+    let backwards = selectionOrigin != NSNotFound && selectionOrigin >= NSMaxRange(range)
+    let last = NSRange(location:backwards ? range.location : NSMaxRange(range)-1,length:1)
+    let glyph = manager.glyphRange(forCharacterRange:last,actualCharacterRange:nil)
+    let rect = manager.boundingRect(forGlyphRange:glyph,in:container)
+      .offsetBy(dx:textContainerOrigin.x,dy:textContainerOrigin.y)
+    let button:NSButton
+    if let scissors { button = scissors } else {
+      button = NSButton(image:NSImage(systemSymbolName:"scissors",accessibilityDescription:"Redact selection")!,
+                        target:self,action:#selector(redactSelectedText))
+      button.toolTip = "Redact selection…"
+      button.isBordered = false
+      button.contentTintColor = .labelColor
+      button.wantsLayer = true
+      button.layer?.cornerRadius = 15
+      button.layer?.borderWidth = 1
+      button.layer?.borderColor = NSColor.separatorColor.cgColor
+      addSubview(button)
+      scissors = button
+    }
+    button.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    let x = max(0,bounds.width-30)
+    let y = min(rect.midY-15,bounds.height-30)
+    button.frame = CGRect(x:x,y:max(0,y),width:30,height:30).integral
+    button.isHidden = false
+  }
+
+  @objc private func redactSelectedText() {
+    guard selectedRanges.count == 1, let cut = cutDocument?.cut(selectedRange()) else { return }
+    requestCut?(cut)
+  }
 
   override func mouseDown(with event: NSEvent) {
     selecting?()
+    selectionOrigin = characterIndexForInsertion(at:convert(event.locationInWindow,from:nil))
+    selectingWithMouse = true
+    scissors?.isHidden = true
     super.mouseDown(with: event)
+    selectingWithMouse = false
+    refreshSelection()
+  }
+
+  override func keyDown(with event:NSEvent) {
+    selectionOrigin = NSNotFound
+    super.keyDown(with:event)
+  }
+
+  override func menu(for event:NSEvent) -> NSMenu? {
+    let base = super.menu(for:event)
+    guard let menu = base?.copy() as? NSMenu, requestCut != nil, selectedRanges.count == 1,
+          cutDocument?.cut(selectedRange()) != nil else { return base }
+    let item = NSMenuItem(title:"Redact selection…",action:#selector(redactSelectedText),keyEquivalent:"")
+    item.target = self
+    menu.addItem(.separator())
+    menu.addItem(item)
+    return menu
   }
 
   func display(_ document: TranscriptDocument) {
@@ -360,8 +475,10 @@ final class TranscriptTextView: NSTextView {
 
   func measuredHeight(width: CGFloat) -> CGFloat {
     guard let container = textContainer, let manager = layoutManager else { return 0 }
+    let width = requestCut == nil ? width : max(1,width-38)
     if container.containerSize.width != width {
       container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+      if scissors?.isHidden == false { DispatchQueue.main.async { [weak self] in self?.refreshSelection() } }
     }
     manager.ensureLayout(for: container)
     var next: [UInt64: CGFloat] = [:]
@@ -376,7 +493,7 @@ final class TranscriptTextView: NSTextView {
         if let self, self.positions == next { self.report?(next) }
       }
     }
-    return ceil(manager.usedRect(for: container).height) + 4
+    return max(requestCut == nil ? 0 : 30,ceil(manager.usedRect(for: container).height) + 4)
   }
 }
 
@@ -385,9 +502,11 @@ struct SelectableTranscript: NSViewRepresentable {
   let columnWidth: CGFloat?
   @Binding var positions: [UInt64: CGFloat]
   var selecting: () -> Void
+  let cutSelection:((TranscriptCut)->Void)?
 
   func makeNSView(context: Context) -> TranscriptTextView {
     let view = TranscriptTextView(frame: .zero)
+    view.observeSelection()
     view.isEditable = false
     view.isSelectable = true
     view.drawsBackground = false
@@ -404,6 +523,8 @@ struct SelectableTranscript: NSViewRepresentable {
   func updateNSView(_ view: TranscriptTextView, context: Context) {
     view.report = { if positions != $0 { positions = $0 } }
     view.selecting = selecting
+    view.requestCut = cutSelection
+    view.cutDocument = cutSelection == nil ? nil : document
     view.display(document)
   }
 
@@ -452,6 +573,8 @@ struct TranscriptPage: View {
   let edit: (Message) -> Void
   let redact: (Message) -> Void
   var cutFrom: ((Message)->Void)? = nil
+  var cutSelection:((TranscriptCut)->Void)? = nil
+  var find:ReaderFind? = nil
   var visibility: (UInt64, Bool) -> Void = { _, _ in }
   var selecting: () -> Void = {}
   @Environment(\.readingSize) private var readingSize
@@ -494,16 +617,17 @@ struct TranscriptPage: View {
     let rows = Passage.rows(blocks, wide: wide)
     let notes = blocks.flatMap(\.notes)
     let document = TranscriptDocument(rows:rows,highlight:highlight,size:readingSize,solo:solo,
-                                      liveNames:liveNames,dark:scheme == .dark)
+                                      liveNames:liveNames,dark:scheme == .dark,find:find)
     HStack(alignment: .top, spacing: 18) {
       SelectableTranscript(document:document,columnWidth:columnWidth,
-                           positions: $positions, selecting: selecting)
+                           positions: $positions, selecting: selecting, cutSelection:cutSelection)
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 25)
         // TextKit retains the last width it was measured at. SwiftUI may
         // probe other widths after layout, so use the actual column size.
         .onGeometryChange(for: CGFloat.self) { floor($0.size.width) } action: { width in
           if width > 0 { columnWidth = width }
         }
+        .preference(key:ReaderTops.self,value:cutSelection == nil ? [:] : positions)
         .padding(.leading, document.margin ? 0 : 72)
         .overlay(alignment: .topLeading) {
           let tops = rows.map { row in

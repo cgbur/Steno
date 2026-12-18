@@ -1,7 +1,23 @@
 import SwiftUI
 
 enum SavedMode: Equatable {
-  case outline, reading(UInt64?), trim(UInt64?)
+  case outline, reading(UInt64?,find:ReaderFind? = nil), trim(UInt64?)
+
+  mutating func step(_ delta:Int) {
+    guard case .reading(let focus?,let find?) = self else { return }
+    self = .reading(find.step(from:focus,by:delta),find:find)
+  }
+
+  @discardableResult mutating func dismissSearch()->Bool {
+    guard case .reading(_, .some) = self else { return false }
+    self = .reading(nil)
+    return true
+  }
+
+  var query:String {
+    if case .reading(_,let find) = self { return find?.query ?? "" }
+    return ""
+  }
 }
 
 // Reading a saved outline must never start audio or imply a live room.
@@ -18,10 +34,13 @@ struct SavedOverview: View {
   @ViewState private var blocks: [Moment] = []
   @ViewState private var revisionID = UUID()
   let link: () -> Void
+  var search:()->Void = {}
   @ViewState private var rows: [Message] = []
   @ViewState private var records: [UInt64:Record] = [:]
   @ViewState private var loaded: Int?
   @ViewState private var failed = false
+  @ViewState private var pendingCut:TranscriptCut?
+  @ViewState private var cutFailed = false
   @ViewState private var sharing = false
   @ViewState private var submitted = false
 
@@ -51,13 +70,15 @@ struct SavedOverview: View {
             StageButton(label:outline ? "Transcript" : "Overview",icon:outline ? "text.alignleft" : "text.justify.left",perform:toggle)
             StageButton(label:outline ? "Transcript" : "Overview",icon:outline ? "text.alignleft" : "text.justify.left",iconOnly:true,perform:toggle)
           }
-          ViewThatFits(in:.horizontal) {
-            StageButton(label:"Redact range…",icon:"scissors",perform:{ review() })
-            StageButton(label:"Redact range…",icon:"scissors",iconOnly:true,perform:{ review() })
-          }.disabled(rows.isEmpty || loaded != book.revision)
           TranscriptButtons(source:.local(item.id,item.title))
             .disabled(loaded != book.revision || rows.isEmpty)
-          StageButton(label:"Copy thread link",icon:"link",iconOnly:true,perform:link)
+          Menu {
+            Button("Redact multiple phrases…",systemImage:"checklist") { review() }
+              .disabled(rows.isEmpty || loaded != book.revision)
+            Button("Copy thread link",systemImage:"link",action:link)
+          } label: { Image(systemName:"ellipsis").frame(width:32,height:32).contentShape(Rectangle()) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help("More transcript actions").accessibilityLabel("More transcript actions")
         }
         if pilot.roster?.documents == 1 {
           StageButton(label:"Share",icon:"person.badge.plus",iconOnly:true) { sharing = true }
@@ -79,18 +100,37 @@ struct SavedOverview: View {
         Text("Couldn’t read this transcript.").frame(maxHeight:.infinity)
       } else if loaded == nil {
         ProgressView().frame(maxHeight:.infinity)
-      } else if case .reading(let focus) = mode, !blocks.isEmpty {
-        ScrollViewReader { reader in
-          ScrollView {
-            TranscriptPage(blocks:blocks,wide:false,highlight:focus,solo:true,emphasizeEdits:true,
-              edit:edit,redact:redact,cutFrom:{ review($0.id) })
-              .environment(\.liveNames,["You"]).frame(maxWidth:790).padding(.horizontal,32).padding(.vertical,30)
-              .frame(maxWidth:.infinity)
-          }
-          .onChange(of:focus,initial:true) { _,id in
-            if let id { DispatchQueue.main.async { reader.scrollTo(Moment.anchor(for:id,in:blocks),anchor:.center) } }
-          }
+      } else if case .reading(let focus,let find) = mode, !blocks.isEmpty {
+        if let find, let focus, let index = find.ids.firstIndex(of:focus) {
+          HStack(spacing:8) {
+            Button(action:search) {
+              HStack(spacing:6) {
+                Image(systemName:"magnifyingglass")
+                Text(verbatim:find.query).lineLimit(1).truncationMode(.middle)
+              }.padding(.horizontal,6).frame(height:26)
+            }.help("Edit search (⌘F)")
+            Spacer(minLength:4)
+            Text("\(index+1) of \(find.ids.count)").monospacedDigit()
+            if find.ids.count > 1 {
+              Button { mode.step(-1) } label: {
+                Image(systemName:"chevron.up").frame(width:26,height:26)
+              }.keyboardShortcut("g",modifiers:[.command,.shift]).help("Previous passage (⇧⌘G)").accessibilityLabel("Previous passage")
+              Button { mode.step(1) } label: {
+                Image(systemName:"chevron.down").frame(width:26,height:26)
+              }.keyboardShortcut("g").help("Next passage (⌘G)").accessibilityLabel("Next passage")
+            }
+            Button { mode = .reading(nil) } label: {
+              Image(systemName:"xmark").frame(width:26,height:26)
+            }.help("Dismiss results (Esc)").accessibilityLabel("Dismiss results")
+          }.font(.callout).foregroundStyle(.secondary).buttonStyle(TranscriptRowStyle())
+            .padding(.horizontal,24).padding(.vertical,5).background(.primary.opacity(0.035))
         }
+        SavedReader(page:TranscriptPage(blocks:blocks,wide:false,highlight:focus,solo:true,emphasizeEdits:true,
+          edit:edit,redact:redact,cutFrom:{ review($0.id) },cutSelection:{ pendingCut = $0 },find:find),revision:revisionID) { id in
+            guard var next = find else { return }
+            next.request = UUID()
+            mode = .reading(id,find:next)
+          }
       } else if rows.isEmpty {
         Text("No speech to display").foregroundStyle(.secondary).frame(maxHeight:.infinity)
       } else {
@@ -123,6 +163,19 @@ struct SavedOverview: View {
       } else { page }
     }
     .background(ReadingPaper(reading:true))
+    .alert("Redact selected text on this Mac?",isPresented:Binding(
+      get:{ pendingCut != nil },set:{ if !$0 { pendingCut = nil } }),presenting:pendingCut) { cut in
+      Button("Redact",role:.destructive) {
+        do { try book.redactSelection(item.id,cut:cut); revoke() }
+        catch { cutFailed = true }
+      }
+      Button("Cancel",role:.cancel) {}
+    } message:{ cut in
+      Text("“\(cut.excerpt)”\n\nThis can’t be undone. Shared copies, exports and original media stay unchanged.")
+    }
+    .alert("Couldn’t redact the selection",isPresented:$cutFailed) {
+      Button("OK") {}
+    } message:{ Text("Check the current transcript and select the text again.") }
     .task(id:book.revision) {
       let revision = book.revision, id = item.id
       failed = false
@@ -132,6 +185,7 @@ struct SavedOverview: View {
         guard !Task.isCancelled, revision == book.revision else { return }
         let speech = values.filter { $0.kind == "phrase" && !$0.removed }
         if speech.count != rows.count || !zip(speech,rows).allSatisfy({ $0.id == $1.id && $0.text == $1.entry.text }) {
+          if loaded != nil, case .reading(_, .some) = mode { mode = .reading(nil) }
           revisionID = UUID()
         }
         records = Dictionary(uniqueKeysWithValues:speech.map { ($0.id,$0) })

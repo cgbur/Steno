@@ -212,12 +212,14 @@ struct PassageMap {
   }
 }
 
-private struct PassageExcerpt: View {
+struct PassageExcerpt: View {
   let row: Message
   @Environment(\.colorScheme) private var scheme
   let highlights:[PassageHighlight]
+  var query:String? = nil
 
   private var excerpt: AttributedString {
+    if let query { return ReaderFind.excerpt(row.entry.text,query:query) }
     var value = AttributedString(row.entry.text)
     for span in highlights {
       if let range = Range(span.range,in:row.entry.text), let slice = Range(range,in:value) {

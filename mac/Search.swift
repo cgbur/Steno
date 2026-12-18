@@ -1,29 +1,127 @@
 import SwiftUI
 
+// Search results, the reader, and the map share one set of matching
+// phrase IDs. Never store excerpts or a second copy of the transcript.
+struct ReaderFind:Equatable {
+  let query:String
+  let ids:[UInt64]
+  let matches:Set<UInt64>
+  var request = UUID()
+
+  init?(query:String,selected:Record,hits:[Hit],records:[Record]) {
+    let query = query.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !query.isEmpty, let parent = selected.parent else { return nil }
+    let found = Set(hits.filter { $0.room == .solo && $0.document == nil }.map(\.message.id))
+    let local = records.filter { $0.parent == parent && !$0.removed && found.contains($0.id) }
+      .sorted { ($0.ms,$0.unixMS,$0.id) < ($1.ms,$1.unixMS,$1.id) }
+    guard local.contains(where:{ $0.id == selected.id }) else { return nil }
+    self.query = query
+    ids = local.map(\.id)
+    matches = Set(ids)
+  }
+
+  func step(from id:UInt64,by distance:Int) -> UInt64 {
+    let i = ids.firstIndex(of:id) ?? 0
+    return ids[(i + distance + ids.count) % ids.count]
+  }
+
+  static func excerpt(_ text:String,query:String) -> AttributedString {
+    let match = ReaderFind.ranges(query,in:text).map(\.lowerBound).min()
+    let start = match.flatMap { text.index($0, offsetBy: -36, limitedBy: text.startIndex) } ?? text.startIndex
+    let snippet = (start == text.startIndex ? "" : "…") + String(text[start...].prefix(240))
+    var line = AttributedString(snippet)
+    for part in ReaderFind.ranges(query,in:snippet) {
+      if let range = Range(part,in:line) { line[range].font = .body.bold() }
+    }
+    return line
+  }
+
+  static func ranges(_ query:String,in text:String) -> [Range<String.Index>] {
+    var ranges:[Range<String.Index>] = []
+    for part in Set(query.split(whereSeparator:\.isWhitespace).prefix(8)) {
+      let previous = ranges.count
+      var start = text.startIndex
+      while start < text.endIndex,
+            let r = text.range(of:part,options:[.caseInsensitive,.diacriticInsensitive],range:start..<text.endIndex),
+            r.upperBound > start {
+        ranges.append(r)
+        start = r.upperBound
+      }
+      // Reuse the matcher's typo tolerance when there is no literal span.
+      // Highlight the original word without changing what the reader copies.
+      if ranges.count == previous, part.count >= 3 {
+        let term = Fuzzy.fold(String(part))[...]
+        for word in text.split(whereSeparator:{ !$0.isLetter && !$0.isNumber }) {
+          let candidate = Fuzzy.fold(String(word))[...]
+          if (term.count >= 4 && Fuzzy.near(term,candidate,term.count >= 6 ? 2 : 1)) ||
+              Fuzzy.abbreviation(term,in:candidate) {
+            ranges.append(word.startIndex..<word.endIndex)
+          }
+        }
+      }
+    }
+    return ranges
+  }
+}
+
 enum Fuzzy {
   static func fold(_ value: String) -> String {
     value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
   }
 
-  static func score(_ query: String, in text: String) -> Int? {
-    let haystack = fold(text)
-    var total = 0
-    for term in fold(query).split(whereSeparator: { $0.isWhitespace }) {
-      if haystack.contains(term) { continue }
-      let edits = term.count >= 6 ? 2 : term.count >= 4 ? 1 : 0
-      if edits > 0 && haystack.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-        .contains(where: { near(term, $0, edits) }) {
-        total += 1
-        continue
-      }
-      var rest = haystack[...]
-      for letter in term {
-        guard let hit = rest.firstIndex(of: letter) else { return nil }
-        rest = rest[rest.index(after: hit)...]
-      }
-      total += 2
+  static func score(_ query:String,in text:String)->Int? {
+    var matcher = Matcher(query)
+    return matcher.score(fold(text))
+  }
+
+  // One cache per search. Repeated words across a meeting only pay the
+  // edit-distance cost once per query term.
+  struct Matcher {
+    let terms:[Substring]
+    let passage:Bool
+    private var cache:[[Substring:Int]]
+    init(_ query:String, passage:Bool = false) {
+      self.passage = passage
+      terms = Fuzzy.fold(query).split(whereSeparator:\.isWhitespace)
+      cache = Array(repeating:[:],count:terms.count)
     }
-    return total
+    mutating func score(_ haystack:String)->Int? {
+      var total = 0
+      for (i,term) in terms.enumerated() {
+        if haystack.contains(term) { continue }
+        let edits = term.count >= 6 ? 2 : term.count >= 4 ? 1 : 0
+        var best = 0
+        if edits > 0 || (passage && term.count >= 3) {
+          for word in haystack.split(whereSeparator:{ !$0.isLetter && !$0.isNumber }) {
+            let rank:Int
+            if let saved = cache[i][word] { rank = saved }
+            else {
+              if edits > 0 && Fuzzy.near(term,word,edits) { rank = 1 }
+              else if passage && Fuzzy.abbreviation(term,in:word) { rank = terms.count + 1 }
+              else { rank = 0 }
+              cache[i][word] = rank
+            }
+            if rank == 1 { best = 1; break }
+            if rank > 0 { best = rank }
+          }
+        }
+        if best > 0 { total += best; continue }
+        // Initials can span names in Quick Open. In prose that would
+        // light up unrelated sentences, so keep abbreviations inside a word.
+        guard !passage, Fuzzy.abbreviation(term,in:haystack[...]) else { return nil }
+        total += 2
+      }
+      return total
+    }
+  }
+
+  static func abbreviation(_ term:Substring,in word:Substring) -> Bool {
+    var rest = word
+    for letter in term {
+      guard let hit = rest.firstIndex(of:letter) else { return false }
+      rest = rest[rest.index(after:hit)...]
+    }
+    return true
   }
 
   // Levenshtein distance with two rows and an early exit on impossible matches.
@@ -50,6 +148,11 @@ struct Hit: Identifiable {
   var documentTitle: String?
   struct Key: Hashable { let room: Room; let id: UInt64; var document: String? = nil }
   var id: Key { Key(room: room, id: message.id,document:document) }
+
+  static func ranksBefore(_ a:Hit,_ b:Hit)->Bool {
+    if a.score != b.score { return a.score < b.score }
+    return (a.message.entry.unixMS,a.message.id) > (b.message.entry.unixMS,b.message.id)
+  }
 
   static func authors(_ rooms: [Room], _ library: [Room: [Message]]) -> [String] {
     let names = rooms.flatMap { library[$0] ?? [] }.filter {
@@ -127,11 +230,12 @@ enum ContentScope: Hashable {
       (selected == nil || $0.room == selected) && $0.readers.contains(roster.me) && $0.readers.contains($0.sender)
     }
     var hits: [Hit] = []
+    var matcher = Fuzzy.Matcher(query,passage:true)
     for (id, group) in Dictionary(grouping:allowed,by:\.room) {
       let rows = SharedSpeech(lines:group,room:id,roster:roster).rows
       let title = group.first { $0.title?.isEmpty == false }?.title ?? "Shared transcript"
       for row in rows {
-        guard let score = Fuzzy.score(query,in:row.entry.text) else { continue }
+        guard let score = matcher.score(Fuzzy.fold(row.entry.text)) else { continue }
         hits.append(Hit(room:.solo,message:row,score:score,document:id,documentTitle:title))
       }
     }
@@ -143,6 +247,48 @@ struct SharedSearchTarget: Equatable {
   let room: String
   let phrase: UInt64
   let token = UUID()
+}
+
+// Scoped search sees the entire open transcript, including old misspellings
+// that a prefix index cannot find. Keep its folded text only while searching.
+struct LocalQuery:Equatable {
+  let scope:ContentScope
+  let query:String
+  let person:String?
+  let revision:Int
+
+  struct Results {
+    let key:LocalQuery
+    let records:[Record]
+    let folded:[String]
+    let hits:[Hit]
+  }
+
+  func run(reusing previous:Results?) throws -> Results {
+    let records:[Record], folded:[String]
+    if let id = scope.localID {
+      if let previous, previous.key.scope == scope, previous.key.revision == revision {
+        records = previous.records
+        folded = previous.folded
+      } else {
+        records = try (HistoryDB.call("snapshot",id:id).rows ?? []).filter { !$0.removed && $0.parent == id }
+        folded = records.map { Fuzzy.fold($0.text) }
+      }
+    } else {
+      records = try (HistoryDB.call("search",text:query,withPerson:person).rows ?? []).filter { !$0.removed }
+      folded = records.map { Fuzzy.fold($0.text) }
+    }
+    var matcher = Fuzzy.Matcher(query,passage:true)
+    var hits:[Hit] = []
+    for (i,text) in folded.enumerated() {
+      try Task.checkCancellation()
+      if let score = matcher.score(text) {
+        hits.append(Hit(room:.solo,message:records[i].message,score:score))
+      }
+    }
+    hits.sort(by:Hit.ranksBefore)
+    return Results(key:self,records:records,folded:folded,hits:hits)
+  }
 }
 
 struct SearchPane: View {
@@ -160,16 +306,41 @@ struct SearchPane: View {
   let library: [Room: [Message]]
   let audiences: [Room:DemoAudience]
   @ObservedObject var notes: Notebook
-  let reveal: (Record) -> Void
+  let openMatch:(Record,ReaderFind?)->Void
+  let initialQuery:String
   let link: (Record) -> Void
   let directory: (Set<DemoAudience.Reader>) -> Void
   let jump: (Hit) -> Void
   let close: () -> Void
   @ViewState private var query = ""
-  @ViewState private var records: [Record] = []
+  @ViewState private var local:LocalQuery.Results?
+  private var localKey:LocalQuery? {
+    guard panel == .search, room == .solo, notes.ready, scope.includesLocal else { return nil }
+    return LocalQuery(scope:scope,query:query,person:withPerson,revision:notes.revision)
+  }
+  private var records:[Record] { local?.records ?? [] }
+
+  private func refresh(_ key:LocalQuery?) async {
+    guard let key else { local = nil; return }
+    let prior = local
+    let work = Task.detached(priority:.userInitiated) {
+      if prior?.key.query != key.query { try await Task.sleep(for:.milliseconds(35)) }
+      return try key.run(reusing:prior)
+    }
+    do {
+      let result = try await withTaskCancellationHandler { try await work.value } onCancel:{ work.cancel() }
+      guard !Task.isCancelled, key == localKey else { return }
+      local = result
+      searchError = false
+    } catch {
+      guard !Task.isCancelled, key == localKey else { return }
+      local = nil
+      searchError = true
+    }
+  }
+  @ViewState private var submitWhenReady:LocalQuery?
   @ViewState private var searchError = false
   @ViewState private var selection: ContentScope?
-  @ViewState private var loadedScope: ContentScope?
   @ViewState private var indexed: [Record] = []
   @ViewState private var lookupNames = PeopleIndex()
   @ViewState private var withPerson: String?
@@ -279,7 +450,7 @@ struct SearchPane: View {
     if let id = item.document { openDocument(id,nil); close(); return }
     if let group = item.group { openShared(group.id.isEmpty ? nil : group); close(); return }
     if let readers = item.readers { directory(readers); return }
-    if let record = item.local { reveal(record) } else { select(item.room) }
+    if let record = item.local { openMatch(record,nil) } else { select(item.room) }
     close()
   }
 
@@ -331,29 +502,24 @@ struct SearchPane: View {
     }
   }
 
-  func choose(_ hit: Hit) {
+  func choose(_ hit: Hit, matches:[Hit]) {
     if let document = hit.document {
       openDocument(document,hit.message.id)
       close()
     } else if hit.room == .solo {
-      if let record = records.first(where: { $0.id == hit.message.id }) { reveal(record) }
+      if let record = records.first(where: { $0.id == hit.message.id }) {
+        openMatch(record,ReaderFind(query:query,selected:record,hits:matches,records:records))
+      }
     } else { jump(hit) }
   }
 
   func lookup() {
     searchError = false
-    loadedScope = scope
-    guard notes.ready, room == .solo else { records = []; indexed = []; return }
+    guard notes.ready, room == .solo, panel == .switcher,
+          !query.trimmingCharacters(in:.whitespaces).isEmpty else { indexed = []; return }
     do {
-      if panel == .switcher && !query.trimmingCharacters(in: .whitespaces).isEmpty {
-        indexed = try HistoryDB.call("titles", text: query, threads: lookupNames.ranked(query)).rows ?? []
-      } else { indexed = [] }
-      if panel == .search && scope.includesLocal {
-        let id = scope.localID
-        let found = try HistoryDB.call("search",id:id ?? 0,text:query,withPerson:withPerson).rows ?? []
-        records = found.filter { !$0.removed && (id == nil || $0.parent == id) }
-      } else { records = [] }
-    } catch { records = []; indexed = []; searchError = true }
+      indexed = try HistoryDB.call("titles", text: query, threads: lookupNames.ranked(query)).rows ?? []
+    } catch { indexed = []; searchError = true }
   }
 
   private func tab(_ title: String, _ target: Panel) -> some View {
@@ -481,24 +647,10 @@ struct SearchPane: View {
     focused = true
   }
 
-  private func excerpt(_ text: String) -> AttributedString {
-    let terms = query.split(whereSeparator: { $0.isWhitespace }).prefix(8).map(String.init)
-    let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-    let match = terms.compactMap { text.range(of: $0, options: options)?.lowerBound }.min()
-    let start = match.flatMap { text.index($0, offsetBy: -36, limitedBy: text.startIndex) } ?? text.startIndex
-    var line = AttributedString((start == text.startIndex ? "" : "…") + text[start...].prefix(240))
-    for term in terms {
-      if let range = line.range(of: term, options: options) {
-        line[range].font = .body.bold()
-      }
-    }
-    return line
-  }
-
-  private func result(_ hit: Hit, selected: Bool) -> some View {
+  private func result(_ hit: Hit, selected: Bool, matches:[Hit]) -> some View {
     let local = hit.room == .solo && hit.document == nil ? records.first { $0.id == hit.message.id } : nil
     let symbol = local?.kind == "session" ? "text.document" : hit.message.entry.speech ? "waveform" : "text.bubble"
-    return Button { choose(hit) } label: {
+    return Button { choose(hit,matches:matches) } label: {
       HStack(alignment: .top, spacing: 12) {
         Image(systemName: symbol)
           .frame(width: 18).foregroundStyle(selected ? StageInk.accent : Color.secondary)
@@ -526,7 +678,7 @@ struct SearchPane: View {
             Text(hit.message.date, format: .dateTime.month().day().hour().minute())
               .foregroundStyle(.secondary).font(.caption)
           }.font(.callout)
-          Text(excerpt(hit.message.entry.text)).lineLimit(2).multilineTextAlignment(.leading)
+          Text(ReaderFind.excerpt(hit.message.entry.text,query:query)).lineLimit(2).multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
       }.padding(11).background(selected ? Color.primary.opacity(0.075) : .clear,
@@ -540,20 +692,32 @@ struct SearchPane: View {
       return Hit.find(query,rooms:rooms,library:library,person:person)
     }
     var found: [Hit] = []
-    if scope.includesLocal && loadedScope == scope {
-      found = Hit.find(query,rooms:[.solo],library:[.solo:records.map(\.message)])
-    }
-    if hasShared || currentDocument != nil, let roster, withPerson == nil {
+    if let key = localKey, local?.key == key { found = local?.hits ?? [] }
+    if scope.localID != nil || scope == .personal || (!hasShared && currentDocument == nil) { return found }
+    if let roster, withPerson == nil {
       found += scope.sharedHits(query,lines:sharedLines,roster:roster)
     }
-    let literal = found.contains { $0.score == 0 }
-    return found.filter { !literal || $0.score < 2 }.sorted {
-      if $0.score != $1.score { return $0.score < $1.score }
-      return ($0.message.entry.unixMS,$0.message.id) > ($1.message.entry.unixMS,$1.message.id)
+    return found.sorted(by:Hit.ranksBefore)
+  }
+
+  // AppKit can retain the submit handler from the previous render.
+  // Read the latest results at key time, including after a paste.
+  private func submit(_ rooms:[Room]) {
+    if panel == .switcher {
+      let items = destinations
+      if items.indices.contains(index) { choose(items[index]) }
+    } else if panel == .search {
+      if let key = localKey, local?.key != key, !searchError {
+        submitWhenReady = key
+        return
+      }
+      let hits = passages(rooms)
+      if hits.indices.contains(index) { choose(hits[index],matches:hits) }
     }
   }
 
   var body: some View {
+    let search = localKey
     let switching = panel == .switcher
     let rooms = library.keys.filter { candidate in
       candidate != .solo && (scope == .examples || (scope == .example && candidate == room))
@@ -569,11 +733,7 @@ struct SearchPane: View {
           .textFieldStyle(.plain).font(.title3).focused($focused)
           .onKeyPress(.downArrow) { index = (index + 1) % count; return .handled }
           .onKeyPress(.upArrow) { index = (index + count - 1) % count; return .handled }
-          .onSubmit {
-            if switching && items.indices.contains(index) {
-              choose(items[index])
-            } else if hits.indices.contains(index) { choose(hits[index]) }
-          }
+          .onSubmit { submit(rooms) }
         Button(action: close) { Image(systemName: "xmark.circle.fill") }
           .buttonStyle(.plain).help("Close (Esc)")
       }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 6)
@@ -597,12 +757,12 @@ struct SearchPane: View {
       ScrollViewReader { reader in
         ScrollView {
           LazyVStack(spacing: 2) {
-            if hits.isEmpty {
+            if hits.isEmpty && (search == local?.key || searchError) {
               Text(scope.includesLocal && searchError ? "History search unavailable" : "No matching passages")
                 .foregroundStyle(.secondary).padding(.top, 50)
             }
             ForEach(Array(hits.enumerated()), id: \.element.id) { i, hit in
-              result(hit, selected: i == index)
+              result(hit, selected: i == index,matches:hits)
             }
           }.padding(10)
         }.onChange(of: index) { _, i in
@@ -628,6 +788,13 @@ struct SearchPane: View {
         if !items.isEmpty || !hits.isEmpty { Text("↑ ↓  Navigate     ↩  Open") }
       }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20).frame(height: 36)
     }.frame(width: 560, height: 450)
+      .task(id:search) {
+        if submitWhenReady != search { submitWhenReady = nil }
+        await refresh(search)
+        guard !Task.isCancelled, let search, submitWhenReady == search, localKey == search else { return }
+        submitWhenReady = nil
+        if local?.key == search { submit(rooms) }
+      }
       .onChange(of: panel) { _, _ in index = 0; focused = true; lookup() }
       .onChange(of: query) { _, _ in index = 0; lookup() }
       .onChange(of: notes.ready) { _, ready in
@@ -637,6 +804,7 @@ struct SearchPane: View {
       .onChange(of: notes.revision) { _, _ in lookup() }
       .onAppear {
         selection = initialScope
+        if panel == .search { query = initialQuery }
         #if STENO_UI_CHECK
         query = SessionCheck.searchQuery
         withPerson = SessionCheck.person

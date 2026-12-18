@@ -18,7 +18,7 @@ enum MediaImport {
     }
   }
 
-  static func read(_ url:URL, progress:(Double) -> Void) async throws -> Result {
+  static func read(_ url:URL, progress:@MainActor (Double,String?) -> Void) async throws -> Result {
     guard url.isFileURL else { throw AudioFailure("Choose a file on this Mac.") }
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -53,7 +53,9 @@ enum MediaImport {
     }
     var stream = try detector()
     var frames = 0
-    var last = -1
+    // A long recording can take seconds to advance a whole percent.
+    // Limit UI work by wall time, independently of file length.
+    var nextUpdate: TimeInterval = 0
     while true {
       try Task.checkCancellation()
       let more = try autoreleasepool { () throws -> Bool in
@@ -81,8 +83,11 @@ enum MediaImport {
         return true
       }
       if !more { break }
-      let percent = Int(min(99,Double(frames)/16000/seconds*100))
-      if percent != last { progress(Double(percent)/100); last = percent }
+      let now = ProcessInfo.processInfo.systemUptime
+      if now >= nextUpdate {
+        nextUpdate = now + 0.25
+        await progress(min(0.99,Double(frames)/16000/seconds),lines.last?.0)
+      }
     }
     try Task.checkCancellation()
     guard reader.status == .completed else { throw AudioFailure("Decoding stopped before the end of the recording.") }
@@ -92,42 +97,91 @@ enum MediaImport {
   }
 }
 
+// Only the import card subscribes to these ticks. The library observes
+// queue start and finish without redrawing the transcript for each buffer.
+@MainActor final class ImportProgress: ObservableObject {
+  enum Stage { case preparing, transcribing, saving, cancelling }
+  let title: String
+  let position: Int
+  let total: Int
+  @Published private(set) var stage = Stage.preparing
+  @Published private(set) var fraction = 0.0
+  @Published private(set) var excerpt = ""
+  private var started: TimeInterval?
+  private var nextExcerpt: TimeInterval = 0
+  private(set) var estimate: Int?
+
+  init(title:String,position:Int,total:Int) {
+    self.title = title
+    self.position = position
+    self.total = total
+  }
+
+  func advance(_ value:Double, phrase:String?, now:TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    guard stage == .preparing || stage == .transcribing, value >= fraction else { return }
+    if started == nil { started = now; stage = .transcribing }
+    if let phrase, now >= nextExcerpt, phrase != excerpt {
+      excerpt = String(phrase.prefix(180))
+      nextExcerpt = now + 3
+    }
+    // Estimate just this file. Exclude model load and round to avoid a ticking countdown.
+    let elapsed = now - (started ?? now)
+    if elapsed >= 5 && value >= 0.03 {
+      let remaining = elapsed * (1-value) / value
+      let step = remaining > 60 ? 60.0 : 10.0
+      estimate = remaining < 5 ? nil : Int((remaining / step).rounded() * step)
+    }
+    fraction = value
+  }
+
+  func saving() { stage = .saving }
+  func cancelling() { stage = .cancelling }
+
+  var status: String {
+    switch stage {
+    case .preparing: return "Preparing…"
+    case .saving: return "Saving…"
+    case .cancelling: return "Cancelling…"
+    case .transcribing:
+      guard let estimate else { return "Transcribing" }
+      return estimate >= 60 ? "About \(estimate/60) min left" : "About \(estimate) sec left"
+    }
+  }
+}
+
 @MainActor final class ImportQueue: ObservableObject {
   @Published private(set) var running = false
-  private var current = UUID()
-  @Published private(set) var label = ""
-  @Published private(set) var fraction:Double = 0
+  @Published private(set) var current:ImportProgress?
   @Published var issue = ""
   private var work: Task<Void,Never>?
 
-  func cancel() { work?.cancel() }
+  func cancel() {
+    current?.cancelling()
+    work?.cancel()
+  }
 
   func start(_ urls:[URL],book:Notebook) {
     guard !running, !urls.isEmpty, book.ready, book.active == nil else { return }
+    issue = ""
     running = true
     work = Task {
-      defer { running = false; work = nil }
+      defer { current = nil; running = false; work = nil }
       var failures:[String] = []
       for (i,url) in urls.enumerated() {
         guard !Task.isCancelled, book.ready else { break }
-        let order = urls.count == 1 ? "" : "\(i+1) of \(urls.count)  ·  "
         let title = url.deletingPathExtension().lastPathComponent
-        let token = UUID()
-        current = token
-        label = order + title
-        fraction = 0
+        let item = ImportProgress(title:title,position:i+1,total:urls.count)
+        current = item
         do {
-          // Decode on the cooperative pool. Once committing, a cancellation
-          // only affects the remaining files.
-          let result = try await MediaImport.read(url) { [weak self] value in
-            Task { @MainActor in
-              guard let self, self.current == token, self.fraction < value else { return }
-              self.fraction = value
-            }
+          // Decode off the main actor. Awaiting each throttled update keeps
+          // previews in order and prevents a backlog of stale progress tasks.
+          let result = try await MediaImport.read(url) { value,phrase in
+            item.advance(value,phrase:phrase)
           }
           try Task.checkCancellation()
           guard book.ready else { throw HistoryError.unavailable }
-          fraction = 1
+          // Once the save begins, cancellation only skips remaining files.
+          item.saving()
           let id = try await Task.detached(priority:.userInitiated) {
             try result.save(title:title)
           }.value
@@ -147,21 +201,55 @@ enum MediaImport {
 }
 
 struct ImportStatus: View {
-  @ObservedObject var queue:ImportQueue
+  @ObservedObject var item:ImportProgress
+  let cancel:()->Void
+  @Environment(\.accessibilityReduceMotion) private var reduced
+  @ViewState private var hovering = false
+
   var body: some View {
-    HStack(spacing:12) {
-      Image(systemName:"waveform").foregroundStyle(StageInk.accent)
-      VStack(alignment:.leading,spacing:7) {
-        Text("Transcribing · \(queue.label)").lineLimit(1).truncationMode(.middle)
-        ProgressView(value:queue.fraction).progressViewStyle(.linear)
+    let cancellable = item.stage != .cancelling && (item.stage != .saving || item.position < item.total)
+    VStack(alignment:.leading,spacing:9) {
+      HStack(spacing:9) {
+        Image(systemName:"waveform").foregroundStyle(StageInk.accent).accessibilityHidden(true)
+        Text(verbatim:item.title).font(.headline).lineLimit(1).truncationMode(.middle)
+          .frame(maxWidth:.infinity,alignment:.leading)
+        if item.total > 1 {
+          Text("\(item.position) of \(item.total)").font(.callout).foregroundStyle(.secondary).fixedSize()
+        }
+        if item.stage == .transcribing {
+          Text("\(Int(item.fraction*100))%").monospacedDigit().fontWeight(.medium).fixedSize()
+        }
+        Button(action:cancel) {
+          Image(systemName:"xmark").font(.system(size:11,weight:.semibold))
+            .frame(width:26,height:26).background(.primary.opacity(hovering ? 0.14 : 0.055),in:Circle())
+            .contentShape(Circle())
+        }.buttonStyle(.plain).onHover { hovering = $0 }.disabled(!cancellable)
+          .opacity(cancellable ? 1 : 0)
+          .help(item.total == 1 ? "Cancel import" : "Cancel remaining imports")
+          .accessibilityLabel(item.total == 1 ? "Cancel import" : "Cancel remaining imports")
+          .accessibilityHidden(!cancellable)
       }
-      Text(queue.fraction,format:.percent.precision(.fractionLength(0))).foregroundStyle(.secondary).monospacedDigit()
-      Button("Cancel") { queue.cancel() }.buttonStyle(.plain).help("Cancel remaining imports")
-    }.padding(14).background(StageInk.accent.opacity(0.065),in:RoundedRectangle(cornerRadius:12))
+      GeometryReader { size in
+        ZStack(alignment:.leading) {
+          Capsule().fill(.primary.opacity(0.08))
+          Capsule().fill(StageInk.accent)
+            .frame(width:size.size.width * item.fraction)
+            .animation(reduced ? nil : .linear(duration:0.25),value:item.fraction)
+        }
+      }.frame(height:4)
+        .accessibilityElement().accessibilityLabel("Import progress")
+        .accessibilityValue(item.fraction.formatted(.percent.precision(.fractionLength(0))))
+      HStack(spacing:12) {
+        Text(verbatim:item.excerpt).font(.system(size:14,design:.serif)).lineLimit(1)
+          .frame(maxWidth:.infinity,alignment:.leading)
+          .contentTransition(.opacity).animation(reduced ? nil : .easeInOut(duration:0.4),value:item.excerpt)
+        Text(item.status).font(.callout).monospacedDigit().fixedSize()
+      }.foregroundStyle(.secondary).frame(height:20)
+    }.padding(.horizontal,16).padding(.vertical,12)
+      .background(.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:14))
       .padding(.trailing,16).padding(.vertical,10)
   }
 }
-
 
 extension Notification.Name {
   static let importRecording = Notification.Name("Steno.importRecording")

@@ -22,4 +22,9 @@ if command -v ffmpeg >/dev/null; then
 fi
 export STENO_TEST_MODEL_PATH="$PWD/models/cohere-transcribe-2.0-nano-Q8_0.gguf"
 export STENO_TEST_VAD_PATH="$PWD/models/silero-vad-v6.2-F32.gguf"
-target/ui/check --test-audio --import "${valid[@]}" --reject "${invalid[@]}"
+# A longer file exercises the preview, mid-file cancellation and batch reset.
+for i in {1..18}; do
+  printf 'On the harbor walk, we found a small sign pointing to the ferry landing. Can we make that easier to see? [[slnc 750]] '
+done > "$dir/meeting.txt"
+say -v Samantha -f "$dir/meeting.txt" -o "$dir/Harbor walk and ferry landing review.aiff"
+target/ui/check --test-audio --import "${valid[@]}" --reject "${invalid[@]}" --long "$dir/Harbor walk and ferry landing review.aiff"

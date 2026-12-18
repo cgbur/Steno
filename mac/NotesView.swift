@@ -227,7 +227,7 @@ struct NotesView: View {
         if let openSaved {
           menu.option("Open Transcript") { openSaved(item,.reading(nil)) }
           menu.option("Overview") { openSaved(item,.outline) }
-          menu.option("Redact Range…") { openSaved(item,.trim(nil)) }
+          menu.option("Redact multiple phrases…") { openSaved(item,.trim(nil)) }
         }
         menu.option("Copy thread link…") { share(item) }
         for action in [Action.copyTranscript,.saveText] {

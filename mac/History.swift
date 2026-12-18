@@ -489,8 +489,16 @@ final class Notebook: ObservableObject {
   func changeSaved(_ parent:UInt64, phrases:[Message], replacement:String? = nil) throws {
     guard ready, parent != active, !phrases.isEmpty else { throw HistoryError.invalid }
     let lines:[[String:Any]] = phrases.map { ["id":$0.id,"ms":$0.entry.ms,"text":$0.entry.text] }
-    guard try HistoryDB.call(replacement == nil ? "redactRange" : "editSaved",
-      id:parent,text:replacement ?? "",lines:lines).id == parent else { throw HistoryError.invalid }
+    try applySaved(parent,op:replacement == nil ? "redactRange" : "editSaved",text:replacement ?? "",lines:lines)
+  }
+
+  func redactSelection(_ parent:UInt64, cut:TranscriptCut) throws {
+    try applySaved(parent,op:"redactSelection",text:"",lines:cut.lines)
+  }
+
+  private func applySaved(_ parent:UInt64,op:String,text:String,lines:[[String:Any]]) throws {
+    guard ready, parent != active, !lines.isEmpty,
+          try HistoryDB.call(op,id:parent,text:text,lines:lines).id == parent else { throw HistoryError.invalid }
     if expanded.contains(parent) { reload(parent,refreshAll:true); loadMarks(parent) }
     else { collapse(parent) }
     reload(refreshAll:true)

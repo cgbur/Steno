@@ -30,25 +30,29 @@ struct RangeReview {
 
   mutating func clear() { remember(); selected.removeAll(); anchor = nil }
 
-  mutating func stroke(from start:Int,to end:Int,extending:Bool = false) {
+  // Always derive a preview from the selection at mouse-down, even on
+  // reversal. Only the final mouse-up creates an undo entry.
+  func preview(from start:Int,to end:Int,extending:Bool = false,within matches:[Int]? = nil) -> Set<Int> {
+    guard rows.indices.contains(start), rows.indices.contains(end) else { return selected }
+    let origin = extending ? anchor ?? start : start
+    let span = min(origin,end)...max(origin,end)
+    let subtract = !(extending && anchor != nil) && selected.contains(start)
+    if let matches {
+      let shown = matches.filter(span.contains)
+      return subtract ? selected.subtracting(shown) : selected.union(shown)
+    }
+    return subtract ? selected.subtracting(span) : selected.union(span)
+  }
+
+  mutating func stroke(from start:Int,to end:Int,extending:Bool = false,within matches:[Int]? = nil) {
     guard rows.indices.contains(start), rows.indices.contains(end) else { return }
-    if start == end { toggle(start,extending:extending); return }
     remember()
-    let range = min(start,end)...max(start,end)
-    if selected.contains(start) { selected.subtract(range); anchor = nil }
-    else { selected.formUnion(range); anchor = end }
+    selected = preview(from:start,to:end,extending:extending,within:matches)
+    anchor = selected.contains(end) ? end : nil
   }
 
   mutating func toggle(_ index:Int, extending:Bool = false) {
-    remember()
-    if extending, let anchor {
-      selected.formUnion(min(anchor,index)...max(anchor,index))
-    } else if !selected.insert(index).inserted {
-      selected.remove(index)
-      anchor = nil
-      return
-    }
-    anchor = index
+    stroke(from:index,to:index,extending:extending)
   }
 
   func matching(_ query:String, whole:Bool = false) -> [Int] {
@@ -72,6 +76,106 @@ struct RangeReview {
   var phrases:[Message] { selected.sorted().map { rows[$0] } }
 }
 
+private struct PhraseBounds: PreferenceKey {
+  static let defaultValue:[Int:CGRect] = [:]
+  static func reduce(value:inout [Int:CGRect],nextValue:()->[Int:CGRect]) {
+    value.merge(nextValue(),uniquingKeysWith:{ _,new in new })
+  }
+}
+
+private struct PhraseStroke: Equatable {
+  let first:Int
+  var last:Int
+  let extend:Bool
+}
+
+// Both columns use the rendered row bounds, including wrapped phrases.
+// The gesture belongs to the whole list so recycling a row cannot end a drag.
+private struct PhraseColumn<Content:View>:View {
+  let update:(PhraseStroke?)->Void
+  let commit:(PhraseStroke)->Void
+  @ViewBuilder let content:()->Content
+  @ViewState private var frames:[Int:CGRect] = [:]
+  @ViewState private var stroke:PhraseStroke?
+  @ViewState private var pointer:CGFloat = 0
+  @ViewState private var viewport = CGRect.zero
+  @ViewState private var position = ScrollPosition()
+  @GestureState private var tracking = false
+
+  private func hit(_ y:CGFloat)->Int? {
+    frames.min { lhs,rhs in
+      func distance(_ r:CGRect)->CGFloat { max(0,r.minY-y,y-r.maxY) }
+      return distance(lhs.value) < distance(rhs.value)
+    }?.key
+  }
+
+  private func move(_ y:CGFloat) {
+    guard var next = stroke, let index = hit(y), index != next.last else { return }
+    next.last = index
+    stroke = next
+    update(next)
+  }
+
+  private var edge:Int {
+    guard stroke != nil, viewport.height > 60 else { return 0 }
+    return pointer < 18 ? -1 : pointer > viewport.height-18 ? 1 : 0
+  }
+
+  var body:some View {
+    ScrollView {
+      content().contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance:0,coordinateSpace:.named("phrase-column"))
+          .updating($tracking) { _,active,_ in active = true }
+          .onChanged { value in
+            pointer = value.location.y
+            if stroke == nil, let first = hit(value.startLocation.y) {
+              let next = PhraseStroke(first:first,last:first,extend:NSEvent.modifierFlags.contains(.shift))
+              stroke = next
+              update(next)
+            }
+            if abs(value.translation.height) >= 3 { move(pointer) }
+          }.onEnded { value in
+            if abs(value.translation.height) >= 3 { move(value.location.y) }
+            if let stroke { commit(stroke) }
+            stroke = nil
+            update(nil)
+          })
+    }
+    .coordinateSpace(name:"phrase-column")
+    .scrollPosition($position)
+    .onScrollGeometryChange(for:CGRect.self) { $0.visibleRect } action:{ _,rect in viewport = rect }
+    .onPreferenceChange(PhraseBounds.self) { bounds in
+      frames = bounds
+      if stroke != nil { move(pointer) }
+    }
+    .onChange(of:tracking) { _,active in
+      if !active && stroke != nil { stroke = nil; update(nil) }
+    }
+    .task(id:edge) {
+      let direction = edge
+      guard direction != 0 else { return }
+      do {
+        try await Task.sleep(for:.milliseconds(320))
+        while !Task.isCancelled && stroke != nil && direction == edge {
+          position.scrollTo(y:max(0,viewport.minY + CGFloat(direction)*16))
+          try await Task.sleep(for:.milliseconds(65))
+        }
+      } catch {}
+    }
+  }
+}
+
+private struct MeasurePhrase: ViewModifier {
+  let index:Int
+  func body(content:Content)->some View {
+    content.background {
+      GeometryReader { proxy in
+        Color.clear.preference(key:PhraseBounds.self,value:[index:proxy.frame(in:.named("phrase-column"))])
+      }
+    }
+  }
+}
+
 struct RangeEditor: View {
   @ViewState var review: RangeReview
   @Binding var zoom:Int
@@ -82,15 +186,17 @@ struct RangeEditor: View {
   @ViewState private var confirming = false
   @ViewState private var stale = false
   @ViewState private var visible = Set<Int>()
+  @ViewState private var pending:Set<Int>?
+  private var selection:Set<Int> { pending ?? review.selected }
   private var count: String {
-    let n = review.selected.count
+    let n = selection.count
     return "\(n) " + (n == 1 ? "phrase" : "phrases")
   }
 
   var body:some View {
     let filtered = !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
     let indices = review.matching(filtered ? query : "",whole:whole)
-    let hidden = filtered ? review.selected.subtracting(indices).count : 0
+    let hidden = filtered ? selection.subtracting(indices).count : 0
     VStack(spacing:0) {
       HStack {
         StageButton(label:"Back to transcript",icon:"chevron.left",iconOnly:true,perform:cancel)
@@ -121,14 +227,19 @@ struct RangeEditor: View {
         }
         Divider()
         HStack(spacing:0) {
-          ScrollView {
+          PhraseColumn(update:{ stroke in
+            pending = stroke.map { review.preview(from:$0.first,to:$0.last,extending:!filtered && $0.extend,
+                                                   within:filtered ? indices : nil) }
+          },commit:{ stroke in
+            review.stroke(from:stroke.first,to:stroke.last,extending:!filtered && stroke.extend,
+                          within:filtered ? indices : nil)
+          }) {
             LazyVStack(spacing:3) {
               if indices.isEmpty { Text("No matching phrases").foregroundStyle(.secondary).padding() }
               ForEach(indices,id:\.self) { i in
-                RangePhrase(row:review.rows[i],checked:review.selected.contains(i),
-                            extend:!filtered && review.anchor != nil && i != review.anchor) { extend in
+                RangePhrase(row:review.rows[i],checked:selection.contains(i)) { extend in
                   review.toggle(i,extending:!filtered && extend)
-                }.id(i)
+                }.modifier(MeasurePhrase(index:i)).id(i)
               }
             }.scrollTargetLayout().padding(.vertical,12).padding(.horizontal,14).frame(maxWidth:830).frame(maxWidth:.infinity)
           }
@@ -142,9 +253,12 @@ struct RangeEditor: View {
           }
           if !filtered && review.rows.count > 1 {
             Divider()
-            PhraseMap(rows:review.rows,selected:review.selected,visible:visible,zoom:$zoom) { start,end,extend in
-              review.stroke(from:start,to:end,extending:extend)
-              reader.scrollTo(end,anchor:.center)
+            PhraseMap(rows:review.rows,selected:selection,visible:visible,zoom:$zoom,update:{ stroke in
+              pending = stroke.map { review.preview(from:$0.first,to:$0.last,extending:$0.extend) }
+              if let stroke { reader.scrollTo(stroke.last,anchor:.center) }
+            }) { stroke in
+              review.stroke(from:stroke.first,to:stroke.last,extending:stroke.extend)
+              reader.scrollTo(stroke.last,anchor:.center)
             }
           }
         }
@@ -158,7 +272,7 @@ struct RangeEditor: View {
             .buttonStyle(TranscriptRowStyle())
             .help("Undo selection").accessibilityLabel("Undo selection")
         }
-        if review.selected.isEmpty {
+        if selection.isEmpty {
           Text("Only on this Mac").foregroundStyle(.secondary).lineLimit(1)
         } else {
           Text(count).monospacedDigit().fixedSize()
@@ -168,7 +282,7 @@ struct RangeEditor: View {
         Button("Cancel",action:cancel).buttonStyle(.plain).padding(.horizontal,6)
         StageButton(label:"Redact…",icon:"scissors",destructive:true) { confirming = true }
           .disabled(review.selected.isEmpty || hidden > 0)
-      }.padding(.horizontal,24).padding(.vertical,14)
+      }.padding(.horizontal,24).padding(.vertical,14).disabled(pending != nil)
     }
     .alert("Redact \(count) on this Mac?",isPresented:$confirming) {
       Button("Redact",role:.destructive) {
@@ -188,31 +302,26 @@ struct RangeEditor: View {
 private struct RangePhrase: View {
   let row:Message
   let checked:Bool
-  let extend:Bool
   let toggle:(Bool)->Void
   @ViewState private var hover = false
   var body:some View {
-    HStack(spacing:4) {
-      Button { toggle(NSEvent.modifierFlags.contains(.shift)) } label: {
-        HStack(alignment:.firstTextBaseline,spacing:12) {
-          Image(systemName:checked ? "checkmark.circle.fill" : "circle")
-            .foregroundStyle(checked ? StageInk.accent : Color.secondary.opacity(hover ? 1 : 0.45))
-          Text(clock(row.entry.ms)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-          Text(verbatim:row.entry.text).font(.system(size:17,design:.serif)).lineSpacing(3)
-            .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
-            .frame(maxWidth:.infinity,alignment:.leading)
-        }.padding(.vertical,12).padding(.leading,12).contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityAddTraits(checked ? .isSelected : [])
-      if extend {
-        Button { toggle(true) } label: {
-          Image(systemName:"arrow.up.and.down").frame(width:30,height:32).contentShape(Rectangle())
-        }.buttonStyle(TranscriptRowStyle()).opacity(hover ? 1 : 0.3)
-          .help("Select through here").accessibilityLabel("Select through here")
-      } else { Color.clear.frame(width:30,height:1) }
-    }.padding(.trailing,6)
+    HStack(alignment:.firstTextBaseline,spacing:12) {
+      Image(systemName:checked ? "checkmark.circle.fill" : "circle")
+        .foregroundStyle(checked ? StageInk.accent : Color.secondary.opacity(hover ? 1 : 0.45))
+      Text(clock(row.entry.ms)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+      Text(verbatim:row.entry.text).font(.system(size:17,design:.serif)).lineSpacing(3)
+        .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+        .frame(maxWidth:.infinity,alignment:.leading)
+    }.padding(12).contentShape(Rectangle())
       .background(checked ? StageInk.accent.opacity(hover ? 0.18 : 0.105) : .primary.opacity(hover ? 0.05 : 0),
                   in:RoundedRectangle(cornerRadius:9))
       .onHover { hover = $0 }
+      .focusable()
+      .onKeyPress(.space) { toggle(NSEvent.modifierFlags.contains(.shift)); return .handled }
+      .accessibilityElement(children:.combine)
+      .accessibilityAddTraits(checked ? [.isButton,.isSelected] : .isButton)
+      .accessibilityAction { toggle(false) }
+      .accessibilityAction(named:"Select through here") { toggle(true) }
   }
 }
 
@@ -223,11 +332,13 @@ private struct PhraseMap: View {
   let selected:Set<Int>
   let visible:Set<Int>
   @Binding var zoom:Int
-  let mark:(Int,Int,Bool)->Void
+  let update:(PhraseStroke?)->Void
+  let mark:(PhraseStroke)->Void
   @ViewState private var hovered:Int?
-  @ViewState private var drag:ClosedRange<Int>?
-  @ViewState private var subtract = false
+  @ViewState private var dragging = false
   @ViewState private var railCenter = 0
+  @ViewState private var marks:[UInt64:[PassageHighlight]] = [:]
+  @Environment(\.colorScheme) private var scheme
   private var pitch:CGFloat { [8,14,22,32][zoom] }
   private var center:Int { ((visible.min() ?? 0) + (visible.max() ?? 0))/2 }
 
@@ -236,19 +347,27 @@ private struct PhraseMap: View {
   }
 
   private func bar(_ i:Int)->some View {
-    let active = drag?.contains(i) == true ? !subtract : selected.contains(i)
+    let active = selected.contains(i)
     let color:Color = active ? StageInk.accent : .secondary
     let fraction = min(1,0.22 + sqrt(Double(rows[i].entry.text.utf8.count)/240))
     return HStack(spacing:5) {
       Capsule().fill(visible.contains(i) ? StageInk.accent.opacity(0.7) : Color.clear).frame(width:2)
       Capsule().fill(color.opacity(active || hovered == i ? 1 : visible.contains(i) ? 0.62 : 0.28))
         .frame(width:CGFloat(fraction)*55,height:min(7,pitch*0.44))
+        .overlay {
+          if !active, let accents = marks[rows[i].id], !accents.isEmpty {
+            Canvas { context,size in
+              PassageHighlight.draw(accents,length:rows[i].entry.text.utf16.count,
+                in:CGRect(origin:.zero,size:size),dark:scheme == .dark,opacity:0.8,context:&context)
+            }
+          }
+        }
       Spacer(minLength:0)
     }.frame(width:68,height:pitch).contentShape(Rectangle())
       .accessibilityElement(children:.ignore)
       .accessibilityLabel(clock(rows[i].entry.ms) + " " + rows[i].entry.text)
       .accessibilityAddTraits(active ? [.isButton,.isSelected] : .isButton)
-      .accessibilityAction { mark(i,i,false) }
+      .accessibilityAction { mark(PhraseStroke(first:i,last:i,extend:false)) }
   }
 
   var body:some View {
@@ -262,29 +381,22 @@ private struct PhraseMap: View {
         }.buttonStyle(TranscriptRowStyle())
         Text(clock(rows[hovered ?? railCenter].entry.ms))
           .font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.bottom,5)
-        ScrollView {
+        PhraseColumn(update:{ stroke in
+          dragging = stroke != nil
+          if let stroke { hovered = stroke.last }
+          update(stroke)
+        },commit:mark) {
           LazyVStack(spacing:0) {
-            ForEach(rows.indices,id:\.self) { i in bar(i).id("rail-\(i)") }
+            ForEach(rows.indices,id:\.self) { i in bar(i).modifier(MeasurePhrase(index:i)).id("rail-\(i)") }
           }.contentShape(Rectangle())
             .onContinuousHover { phase in
               if case .active(let point) = phase { hovered = index(point.y) }
               else { hovered = nil }
             }
-            .gesture(DragGesture(minimumDistance:0).onChanged { value in
-              let a = index(value.startLocation.y), b = index(value.location.y)
-              hovered = b
-              subtract = selected.contains(a)
-              drag = min(a,b)...max(a,b)
-            }.onEnded { value in
-              let a = index(value.startLocation.y), b = index(value.location.y)
-              drag = nil
-              let end = abs(value.translation.height) < 3 ? a : b
-              mark(a,end,NSEvent.modifierFlags.contains(.shift))
-            })
         }.scrollBounceBehavior(.basedOnSize)
           .onScrollGeometryChange(for:Int.self) { index($0.visibleRect.midY) } action:{ _,i in railCenter = i }
           .onChange(of:center,initial:true) { _,i in
-            if drag == nil && hovered == nil { proxy.scrollTo("rail-\(i)",anchor:.center) }
+            if !dragging && hovered == nil { proxy.scrollTo("rail-\(i)",anchor:.center) }
           }
           .onChange(of:zoom) { _,_ in
             let focus = hovered ?? railCenter
@@ -292,8 +404,24 @@ private struct PhraseMap: View {
             DispatchQueue.main.async { proxy.scrollTo("rail-\(focus)",anchor:.center) }
           }
       }.padding(.top,8).padding(.bottom,12).frame(width:92)
+        .task {
+          // A review stays on one immutable snapshot. Reuse the overview
+          // highlights across scroll and drag events.
+          let rows = rows
+          let scan = Task.detached(priority:.utility) {
+            var result:[UInt64:[PassageHighlight]] = [:]
+            for group in Moment.group(rows) {
+              if Task.isCancelled { break }
+              let parts = group.speech
+              let highlights = PassageHighlight.spans(in:parts.map { $0.entry.text })
+              for (part,spans) in zip(parts,highlights) where !spans.isEmpty { result[part.id] = spans }
+            }
+            return result
+          }
+          marks = await withTaskCancellationHandler { await scan.value } onCancel:{ scan.cancel() }
+        }
         .overlay(alignment:.topLeading) {
-          if let hovered {
+          if let hovered, !dragging {
             Text(verbatim:rows[hovered].entry.text).font(.callout).lineLimit(4)
               .padding(12).frame(width:232,alignment:.leading)
               .background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))

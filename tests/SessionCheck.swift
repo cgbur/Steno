@@ -511,6 +511,27 @@ extension SessionView {
     await SessionCheck.render("saved-editor")
     precondition(SessionCheck.transcript(in:host)?.string.contains("Proof 0 ") == true)
     let all = try HistoryDB.transcript(id)
+    guard let saved = SessionCheck.transcript(in:host), let document = saved.cutDocument else { throw HistoryError.invalid }
+    let textFrame = saved.frame
+    guard let track = SavedReader.preview(in:host,fraction:0.42) else { throw HistoryError.invalid }
+    try await Task.sleep(for:.milliseconds(330))
+    await SessionCheck.render("reader-hover")
+    let afterPreview = SavedReader.preview(in:host,fraction:nil)
+    precondition(track == afterPreview && saved.frame == textFrame && track.width == 66)
+    let contents = saved.string as NSString
+    let word = contents.range(of:"uncoated")
+    saved.setSelectedRange(word)
+    await SessionCheck.render("inline-cut")
+    precondition(saved.subviews.contains { $0 is NSButton && !$0.isHidden && $0.toolTip == "Redact selection…" })
+    precondition(document.cut(word)?.excerpt == "uncoated" && document.cut(word)?.lines.count == 1)
+    precondition(document.cut(NSRange(location:0,length:0)) == nil)
+    let left = NSMaxRange(contents.range(of:"Proof 1 "))
+    let right = NSMaxRange(contents.range(of:"Proof 2 "))
+    guard let across = document.cut(NSRange(location:left,length:right-left)) else { throw HistoryError.invalid }
+    precondition(across.lines.count == 2)
+    saved.setSelectedRange(NSRange(location:0,length:0))
+    try await Task.sleep(for:.milliseconds(60))
+    precondition(!saved.subviews.contains { $0 is NSButton && !$0.isHidden && $0.toolTip == "Redact selection…" })
     save(changeFor(all[0],parent:id),"Updated first sentence.")
     let changed = try HistoryDB.transcript(id)
     precondition(changed[0].entry.text == "Updated first sentence.")
@@ -522,6 +543,13 @@ extension SessionView {
     goBack()
     precondition(overview == id && savedMode == .reading(all[116].id))
     var cuts = RangeReview(rows:changed)
+    let projected = cuts.preview(from:2,to:12)
+    precondition(projected == Set(2...12) && cuts.selected.isEmpty && !cuts.canUndo)
+    precondition(cuts.preview(from:2,to:4) == [2,3,4])
+    cuts.stroke(from:12,to:2,within:[2,6,12])
+    precondition(cuts.selected == [2,6,12] && cuts.preview(from:6,to:12) == [2])
+    cuts.undo()
+    precondition(!cuts.canUndo && cuts.selected.isEmpty)
     cuts.toggle(5)
     cuts.toggle(2,extending:true)
     cuts.toggle(3)
@@ -549,6 +577,16 @@ extension SessionView {
       let entry = Entry(id:UInt64(i+1),ms:offset,unixMS:offset,pending:false,text:words,speech:true)
       huge.append(Message(entry:entry,author:""))
     }
+    let short = ReadingWindow(top:0,height:500,length:1000)
+    precondition(!short.isLong)
+    for length in [2400.0, 30000.0, 260000.0] {
+      let window = ReadingWindow(top:0,height:500,length:length)
+      precondition(window.isLong)
+      let offsets = (-10...510).map { window.target(CGFloat($0),track:500) }
+      precondition(offsets.first == 0 && offsets.last == window.travel)
+      precondition(zip(offsets,offsets.dropFirst()).allSatisfy { $0 <= $1 })
+      precondition(abs(offsets[260] - window.travel/2) < 0.01)
+    }
     let parsed = OutlineSection.make(huge)
     let targets = parsed.flatMap { section in
       PassageMap(section.rows,width:(section.height-22)/1.85,fromStart:true,fullDetail:true).blocks.flatMap(\.targets)
@@ -571,6 +609,13 @@ extension SessionView {
     precondition(clean.filter { $0.fixture == .removed }.count == cuts.selected.count)
     let after = TranscriptCopy.text(clean,timestamps:false)
     precondition(after.contains("Proof 6 ") && !after.contains("Proof 7 ") && !after.contains("Proof 120 "))
+    try book.redactSelection(id,cut:across)
+    let result = try HistoryDB.transcript(id)
+    precondition(result[1].entry.text == "Proof 1" && result[2].entry.text.hasPrefix("looks good"))
+    do {
+      try book.redactSelection(id,cut:across)
+      preconditionFailure("Stale cut must not be applied twice")
+    } catch {}
     goBack()
     savedMode = .outline
     book.remove(id)
@@ -630,6 +675,49 @@ extension SessionView {
     guard let reopened = SessionCheck.transcript(in:SessionCheck.window.contentView) else { fatalError("Blank after reopening a long transcript") }
     precondition(!reopened.visibleRect.isEmpty && reopened.string.contains("Page 144."))
     book.collapse(id)
+    let stress = try HistoryDB.call("import",text:"Harbor planning",ms:7_200_000,lines:(0..<900).map { index -> [String:Any] in
+      ["ms":index*8000,"text":index == 0 ? "When do we move the lighthouse?" : "On the island, the next ferry will arrive at the temporary landing in about forty minutes."]
+    }).id!
+    let scoped = ContentScope.transcript(stress)
+    let timer = ContinuousClock()
+    let startSearch = timer.now
+    let exact = try LocalQuery(scope:scoped,query:"ferry",person:nil,revision:1).run(reusing:nil)
+    let repeatSearch = timer.now
+    let typo = try LocalQuery(scope:scoped,query:"lighthose",person:nil,revision:1).run(reusing:exact)
+    let elapsed = repeatSearch.duration(to:timer.now)
+    var prose = Fuzzy.Matcher("lighthose",passage:true)
+    precondition(prose.score("the dotted line here is the edge of the canopy. everything to the left gets wet if the wind is coming off the water.") == nil)
+    var compact = Fuzzy.Matcher("tmtbl",passage:true)
+    precondition(compact.score("update the timetable") != nil)
+    let original = "Find the lighthouse trail"
+    precondition(ReaderFind.ranges("lighthose",in:original).map { String(original[$0]) } == ["lighthouse"])
+    precondition(exact.hits.count == 899 && typo.hits.count == 1 && typo.hits.contains { $0.message.entry.ms == 0 && $0.score == 1 })
+    print("900 phrases, load + match \(startSearch.duration(to:repeatSearch)), cached typo match \(elapsed)")
+    book.remove(stress)
+    let sample = try HistoryDB.records(id)
+    let hits = Hit.find("proof",rooms:[.solo],library:[.solo:sample.map(\.message)])
+    let mid = sample[74]
+    guard let find = ReaderFind(query:"proof",selected:mid,hits:hits,records:sample) else { throw HistoryError.invalid }
+    precondition(find.ids.count == 145 && find.step(from:sample.last!.id,by:1) == sample.first!.id)
+    precondition(find.step(from:sample.first!.id,by:-1) == sample.last!.id)
+    precondition(ReaderFind.ranges("CAFÉ",in:"cafe, café").count == 2)
+    openMatch(mid,find:find)
+    await SessionCheck.render("saved-find")
+    precondition(overview == id && visibleTranscript == id)
+    savedMode.step(1)
+    savedMode.step(1)
+    savedMode.step(-1)
+    precondition(savedMode == .reading(sample[75].id,find:find))
+    savedMode.step(-1)
+    let found = SessionCheck.transcript(in:SessionCheck.window.contentView)!
+    let matched = (found.string as NSString).range(of:"Page 74. The proof")
+    precondition(matched.location != NSNotFound)
+    precondition(found.textStorage?.attribute(.backgroundColor,at:matched.location,effectiveRange:nil) == nil)
+    precondition(found.textStorage?.attribute(.backgroundColor,at:NSMaxRange(matched)-1,effectiveRange:nil) != nil)
+    goBack()
+    precondition(overview == id && savedMode == .reading(nil))
+    goBack()
+    precondition(overview == nil)
     book.remove(id)
     book.remove(other)
     SessionCheck.searchQuery = ""
@@ -720,7 +808,19 @@ extension SessionView {
     let queue = imports
     precondition(!importFiles([]))
     precondition(!importFiles([URL(string:"https://example.invalid/file.mp4")!]))
+    let meter = ImportProgress(title:"Example",position:1,total:2)
+    meter.advance(0.01,phrase:"First phrase",now:1)
+    meter.advance(0.05,phrase:"Second phrase",now:2)
+    precondition(meter.estimate == nil && meter.excerpt == "First phrase")
+    meter.advance(0.25,phrase:"Third phrase",now:11)
+    precondition(meter.estimate == 30 && meter.excerpt == "Third phrase")
+    meter.advance(0.10,phrase:"Out of order",now:12)
+    precondition(meter.fraction == 0.25)
+    meter.cancelling()
+    meter.advance(0.8,phrase:"After cancel",now:20)
+    precondition(meter.stage == .cancelling && meter.excerpt == "Third phrase")
     for path in paths {
+      if path == "--long" { break }
       if path == "--reject" { rejecting = true; continue }
       let url = URL(fileURLWithPath:path)
       let prior = book.items.count
@@ -766,6 +866,35 @@ extension SessionView {
     queue.cancel()
     while queue.running { try await Task.sleep(for:.milliseconds(50)) }
     precondition(prior == book.items.count && book.active == nil && !mic.active)
+    if let marker = paths.firstIndex(of:"--long") {
+      let long = URL(fileURLWithPath:paths[marker+1])
+      precondition(importFiles([long,pair[0]]))
+      var cancelled = false
+      while queue.running {
+        if let item = queue.current, !item.excerpt.isEmpty, !cancelled {
+          queue.cancel()
+          cancelled = true
+        }
+        try await Task.sleep(for:.milliseconds(30))
+      }
+      precondition(cancelled && queue.current == nil && book.items.count == prior && queue.issue.isEmpty)
+      precondition(importFiles([long,pair[0]]))
+      var rendered = false, previous = 0.0
+      while queue.running {
+        if let item = queue.current, item.position == 1 {
+          precondition(item.total == 2 && item.fraction >= previous && item.fraction < 1)
+          previous = item.fraction
+          if !rendered && previous >= 0.33 && !item.excerpt.isEmpty {
+            rendered = true
+            await SessionCheck.render("import-long",dark:true,short:true)
+            await SessionCheck.render("import-long-light",compact:true)
+          }
+        }
+        try await Task.sleep(for:.milliseconds(30))
+      }
+      precondition(rendered && queue.current == nil && queue.issue.isEmpty && book.items.count == prior+2)
+      print("Long recording, preview, estimate, mid-file cancel, progress and batch completion passed")
+    }
     print("Media import, index, eligibility, failed input and cancellation passed")
   }
 

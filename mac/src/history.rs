@@ -205,7 +205,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         tx.commit()?;
         return Ok(json!({"id":thread}));
     }
-    if op == "redactRange" || op == "editSaved" {
+    if op == "redactRange" || op == "redactSelection" || op == "editSaved" {
         // Use only the exact phrases that appeared in the review. Even a
         // single stale correction, duplicate, or different parent aborts all.
         let rows = q["lines"]
@@ -228,9 +228,37 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
                 let phrase = line["id"].as_i64().ok_or_else(invalid)?;
                 let ms = line["ms"].as_i64().ok_or_else(invalid)?;
                 let original = line["text"].as_str().ok_or_else(invalid)?;
+                // Exact text cuts use byte offsets within the verified original.
+                // A stale edge or invalid UTF-8 boundary aborts the entire cut.
+                let retained;
+                let replacement = if op == "redactSelection" {
+                    let offset = |field: &str| {
+                        line[field]
+                            .as_u64()
+                            .and_then(|value| usize::try_from(value).ok())
+                            .ok_or_else(invalid)
+                    };
+                    let (start, end) = (offset("start")?, offset("end")?);
+                    if start >= end || original.get(start..end).is_none() {
+                        return Err(invalid());
+                    }
+                    let left = &original[..start];
+                    let right = &original[end..];
+                    let right = if left.ends_with(char::is_whitespace) {
+                        right.trim_start()
+                    } else {
+                        right
+                    };
+                    retained = format!("{left}{right}");
+                    retained.trim()
+                } else if edit {
+                    body
+                } else {
+                    ""
+                };
                 if change.execute(params![
-                    if edit { body } else { "" },
-                    !edit,
+                    replacement,
+                    replacement.is_empty(),
                     id,
                     phrase,
                     ms,
@@ -438,7 +466,8 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
         }
         let person = q.get("withPerson").and_then(Value::as_str);
         // Restrict both indexed and fallback candidates before applying the
-        // library limits. Newer text elsewhere must never hide older matches.
+        // library limits. Within one transcript keep every indexed hit, even
+        // when the same word occurs hundreds of times. Fuzzy fallback stays bounded.
         let thread = match q.get("id") {
             Some(value) => value.as_i64().filter(|n| *n >= 0).ok_or_else(invalid)?,
             None => 0,
@@ -450,7 +479,7 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
           ), exact AS (
             SELECT rowid FROM terms WHERE terms MATCH ?1 AND ((?3 IS NULL AND ?4=0) OR rowid IN scoped)
               AND (?2=0 OR rowid IN (SELECT phrase FROM marks))
-              ORDER BY rowid DESC LIMIT 160
+              ORDER BY rowid DESC LIMIT CASE WHEN ?4=0 THEN 160 ELSE -1 END
           ), recent AS (
             SELECT id FROM records WHERE removed=0 AND body<>'' AND ?2=0 AND ((?3 IS NULL AND ?4=0) OR id IN scoped) ORDER BY id DESC LIMIT 240
           ), marked AS (
@@ -579,6 +608,46 @@ mod tests {
         );
         run(&mut db, &json!({"op":"delete","id":1}))?;
         assert!(run(&mut db, &edit)?["id"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn selection_checks_unicode_and_rolls_back_stale_edges() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir.path().join("selection"), &[18; 32], true)?;
+        run(
+            &mut db,
+            &json!({"op":"import","text":"Test","ms":900,"unixMS":1,
+            "lines":[{"text":"one secret","ms":10},{"text":"middle","ms":20},
+                     {"text":"éclair three","ms":30}]}),
+        )?;
+        let mut cut = json!({"op":"redactSelection","id":1,"lines":[
+            {"id":2,"text":"one secret","ms":10,"start":4,"end":10},
+            {"id":3,"text":"middle","ms":20,"start":0,"end":6},
+            {"id":4,"text":"éclair three","ms":30,"start":0,"end":1}
+        ]});
+        assert!(run(&mut db, &cut).is_err());
+        cut["lines"][2]["end"] = json!(7);
+        cut["lines"][2]["text"] = json!("changed three");
+        assert!(run(&mut db, &cut).is_err());
+        cut["lines"][2]["text"] = json!("éclair three");
+        run(&mut db, &cut)?;
+        assert!(run(&mut db, &cut).is_err());
+        let rows = run(&mut db, &json!({"op":"snapshot","id":1}))?;
+        assert_eq!(rows["rows"][0]["text"], "one");
+        assert_eq!(rows["rows"][1]["removed"], true);
+        assert_eq!(rows["rows"][2]["text"], "three");
+        assert_eq!(rows["rows"][2]["ms"], 30);
+        for word in ["secret", "middle", "éclair"] {
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*) FROM terms WHERE terms MATCH ?",
+                    [word],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                0
+            );
+        }
         Ok(())
     }
 
@@ -799,6 +868,21 @@ mod tests {
             )?,
             1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn open_transcript_search_keeps_all_indexed_matches() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir.path().join("search"), &[23; 32], true)?;
+        run(&mut db, &json!({"op":"session","unixMS":1}))?;
+        db.execute_batch("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<900)
+            INSERT INTO records(kind,parent,body,wall,elapsed) SELECT 'phrase',1,'ferry landing',x+1,x*8000 FROM n;")?;
+        let scoped = run(&mut db, &json!({"op":"search","id":1,"text":"ferry"}))?;
+        assert_eq!(scoped["rows"].as_array().unwrap().len(), 900);
+        assert_eq!(scoped["rows"][899]["id"], 2);
+        let global = run(&mut db, &json!({"op":"search","text":"ferry"}))?;
+        assert!(global["rows"].as_array().unwrap().len() <= 400);
         Ok(())
     }
 
