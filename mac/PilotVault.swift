@@ -25,6 +25,8 @@ struct PilotRoster: Codable {
   let rooms: [PilotRoom]
   var documents: Int? = nil
   var retentionDays: Int? = nil
+  var recovery:Int? = nil
+  var interrupted: String? = nil
   func display(_ m:PilotMember) -> String {
     if let alias = m.alias { return m.name + " " + alias }
     if members.contains(where:{ $0.id != m.id && Fuzzy.fold($0.name) == Fuzzy.fold(m.name) }) {
@@ -53,6 +55,27 @@ struct PilotLine: Codable, Identifiable {
   var id: String { fingerprint(sender + room + nonce) }
 }
 
+// Durable delivery intent. An insert keeps the local ID and a digest instead
+// of a second transcript. A correction keeps only its proposed replacement.
+struct PendingDelivery: Codable {
+  let line: PilotLine
+  let recordID: UInt64?
+  let digest: String?
+  let edit: String?
+  let redact: Bool
+  var ref:String { line.room + "." + line.id }
+
+  init(_ source:PilotLine, recordID:UInt64?, edit:String? = nil, redact:Bool = false) {
+    self.recordID = recordID
+    self.edit = edit
+    self.redact = redact
+    digest = recordID == nil ? nil : fingerprint(source.text)
+    line = PilotLine(nonce:source.nonce,room:source.room,sender:source.sender,text:"",
+      date:source.date,readers:source.readers,title:source.title,revision:source.revision,
+      order:source.order,editor:source.editor,expires:source.expires)
+  }
+}
+
 // A pilot store is isolated from both personal transcripts and other workspaces.
 struct PilotVault {
   struct Store: Codable {
@@ -65,6 +88,7 @@ struct PilotVault {
     // identifier to the relay, even inside a payload readable by another device.
     var localRecordIDs: [String:UInt64]? = nil
     var pendingLocal: Set<String>? = nil
+    var deliveries: [PendingDelivery]? = nil
     var me: String?
   }
   let api: String
@@ -144,12 +168,31 @@ struct PilotVault {
     store.tombstones?[room + "." + id] != nil
   }
 
-  mutating func linkDocument(_ line: PilotLine, recordID: UInt64) throws {
-    guard line.sender == store.me, recordID > 0 else { throw PilotError.invalid }
-    let ref = line.room + "." + line.id
+  mutating func stage(_ deliveries:[PendingDelivery]) throws {
+    guard !deliveries.isEmpty else { return }
     var next = store
-    if next.localRecordIDs == nil { next.localRecordIDs = [:] }
-    next.localRecordIDs?[ref] = recordID
+    var refs = Set((next.deliveries ?? []).map(\.ref))
+    for delivery in deliveries {
+      guard refs.insert(delivery.ref).inserted else { throw PilotError.invalid }
+      if let id = delivery.recordID {
+        guard delivery.line.sender == store.me, id > 0 else { throw PilotError.invalid }
+        if next.localRecordIDs == nil { next.localRecordIDs = [:] }
+        next.localRecordIDs?[delivery.ref] = id
+      }
+    }
+    next.deliveries = (next.deliveries ?? []) + deliveries
+    try save(next)
+  }
+
+  mutating func retire(_ refs:Set<String>) throws {
+    guard store.deliveries?.contains(where:{ refs.contains($0.ref) }) == true else { return }
+    var next = store
+    for op in next.deliveries ?? [] where refs.contains(op.ref) && op.line.revision == nil {
+      if next.lines[op.line.id] == nil && next.pendingLocal?.contains(op.ref) != true {
+        next.localRecordIDs?[op.ref] = nil
+      }
+    }
+    next.deliveries?.removeAll { refs.contains($0.ref) }
     try save(next)
   }
 
@@ -167,6 +210,8 @@ struct PilotVault {
       if next.pendingLocal == nil { next.pendingLocal = [] }
       next.pendingLocal?.insert(ref)
     }
+    // The committed projection and removal of its pending write are atomic.
+    next.deliveries?.removeAll { $0.ref == ref && phrase.revision > ($0.line.revision ?? 0) }
     next.lines[phrase.id] = line
     if line == nil {
       if next.tombstones == nil { next.tombstones = [:] }

@@ -12,11 +12,17 @@ Pause drains both inputs. Resume returns to the same transcript and requests the
 
 ## Giving access
 
-One deployment hosts one workspace. Sign in and verify devices with a trusted channel. To share from the start, type @ followed by a name or alias. Tab completes a verified reader. Review the chips and choose **Start & share**. To share an active private transcript, use the same field at the top and confirm **Share full transcript**. This includes earlier speech. Legacy notes, removed phrases and unrelated transcripts stay private.
+One deployment hosts one workspace. Connect in **Settings → Workspace** and compare verification codes with each reader over a trusted channel. To share from the start, type @ followed by a name or alias. Tab completes a verified reader. Review the chips and choose **Start & share**. To share an active private transcript, use the same field at the top and confirm **Share full transcript**. This includes earlier speech. Legacy notes, removed phrases and unrelated transcripts stay private.
 
-An audience is fixed per shared document. **Stop sharing** ends publication to that document while local capture continues. Sharing again creates another document with its own audience and the complete eligible history. It does not revoke the first copy. Editions with the same title are independent. An unconfirmed upload can be lost on connection failure. The local copy remains available.
+An audience is fixed per shared document. **Stop sharing** ends publication to that document while local capture continues. Sharing again creates another document with its own audience and the complete eligible history. It does not revoke the first copy. Editions with the same title are independent. To share a finished recording, open it, choose **Share**, then use the same @ search and confirm the audience.
 
-A reader can have multiple live entries. **View** is passive and sends no audio. The recorder leaving or disconnecting ends live presence. Earlier received content remains available to the original audience under the workspace policy.
+In **My transcripts**, **All** combines personal recordings and incoming shares. **Mine** shows local recordings. **Shared** shows incoming and outgoing documents. A reader can open any live row without starting audio. The recorder leaving or disconnecting ends live presence. Earlier received content remains available to the original audience under the workspace policy.
+
+## When the connection drops
+
+The Mac saves pending deliveries in its encrypted workspace store before sending. An unpublished phrase references the original recording and its text digest. The Mac skips it if it changed or was removed. A correction stores the proposed replacement and its base revision.
+
+Sign in again on the same Mac. The app reads committed changes first, then retries eligible deliveries. It never reopens the mic or restarts publication. Anything captured after disconnection stays private. If the relay never accepted the initial share, the audience changed, or the document expired, check the local recording and choose whether to share a fresh copy.
 
 ## Corrections and redactions
 

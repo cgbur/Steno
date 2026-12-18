@@ -30,6 +30,8 @@ struct ReaderGroup: Identifiable, Hashable {
   }
 }
 
+// Kept only for the two-window legacy transport rehearsal.
+#if STENO_UI_CHECK
 struct PilotView: View {
   let config: PilotConfig
   @ObservedObject var pilot: Pilot
@@ -341,6 +343,100 @@ struct PilotView: View {
     }
   }
 
+  private var loginForm:some View { Text("Local rehearsal") }
+}
+#endif
+
+struct WorkspaceSettings: View {
+  let config:PilotConfig
+  @ObservedObject var pilot:Pilot
+  let name:String
+  let close:()->Void
+  @ViewState private var verify:PilotMember?
+  @ViewState private var query = ""
+  @ViewState private var invite = ""
+  @ViewState private var joining = false
+  private var ownerCode: String? { pilot.ownerCode(for:config.api) }
+  private var inviteCode: String? {
+    let value = invite.trimmingCharacters(in:.whitespacesAndNewlines)
+    if let parsed = WorkspaceInvite(value), parsed.api == config.api { return parsed.code }
+    return value.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil ? value : nil
+  }
+  private func verificationButton(_ member:PilotMember) -> some View {
+    let trusted = pilot.vault?.verified(member) == true
+    return Button { verify = member } label: {
+      Label(trusted ? "Show code" : "Verify",systemImage:trusted ? "checkmark.shield" : "shield")
+        .font(.callout.weight(.medium)).foregroundStyle(trusted ? Color.secondary : StageInk.accent)
+    }.buttonStyle(.plain).help("Compare device codes with " + member.name)
+  }
+
+  private var inviteButton:some View {
+    Button { pilot.invite() } label: {
+      Label(pilot.inviting ? "Creating invite…" : pilot.inviteCopied ? "Copied · 24 hours" : "Copy invite",
+            systemImage:pilot.inviteCopied ? "checkmark" : "link")
+    }.disabled(pilot.inviting || pilot.inviteCopied)
+      .help("Copy a single-use invite. It expires in 24 hours and replaces your previous invite.")
+  }
+
+
+  var body:some View {
+    VStack(alignment:.leading,spacing:18) {
+      HStack {
+        Button(action:close) { Label("My transcripts",systemImage:"chevron.left") }
+          .buttonStyle(.plain).help("Back (Esc)")
+        Spacer()
+        if let roster = pilot.roster {
+          inviteButton
+          Button("Disconnect") { pilot.stop(); close() }
+            .disabled(roster.joined != nil || pilot.entering != nil || pilot.pendingCount > 0)
+        } else if pilot.connecting {
+          Button("Cancel sign-in") { pilot.stop() }
+        }
+      }
+      if let roster = pilot.roster {
+        Text(name).font(.system(size:30,weight:.medium,design:.serif))
+        if roster.documents != 1 {
+          Text("Update the relay to share transcripts.").foregroundStyle(.secondary)
+        }
+        let others = roster.members.filter { $0.id != roster.me }
+        let matches = others.filter { member in
+          query.isEmpty || PeopleIndex.score(query,names:member.searchNames) != nil
+        }
+        if others.isEmpty {
+          Text("Copy an invite to add your first reader.").foregroundStyle(.secondary)
+        } else {
+          if others.count > 5 { TextField("Find by name or @handle",text:$query) }
+          Text("Verify a device before sharing transcripts with it.").foregroundStyle(.secondary)
+          ScrollView {
+            LazyVStack(spacing:14) {
+              ForEach(matches) { member in
+                HStack(spacing:12) {
+                  Avatar(name:member.name,size:32)
+                  Text(roster.display(member)).lineLimit(1)
+                  Spacer()
+                  verificationButton(member)
+                }
+              }
+              if matches.isEmpty { Text("No matches").foregroundStyle(.secondary) }
+            }
+          }
+        }
+        Spacer(minLength:0)
+      } else { loginForm }
+      if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout).foregroundStyle(.secondary) }
+    }.padding(28).frame(maxWidth:780,maxHeight:.infinity)
+      .frame(maxWidth:.infinity).background(ReadingPaper(reading:true).ignoresSafeArea())
+      .alert("Verify \(verify.flatMap { pilot.roster?.display($0) } ?? "device")",
+             isPresented:Binding(get:{verify != nil},set:{if !$0 {verify = nil}}),presenting:verify) { member in
+        if pilot.vault?.verified(member) != true {
+          Button("Codes match") { pilot.verify(member) }
+          Button("Cancel",role:.cancel) {}
+        } else { Button("Done",role:.cancel) {} }
+      } message: { member in
+        Text("Compare this code together on a separate call. Both people should confirm the same code.\n\n\(pilot.vault?.code(member) ?? "")")
+      }
+  }
+
   @ViewBuilder private var loginForm:some View {
         Spacer()
         VStack(spacing:20) {
@@ -456,9 +552,19 @@ struct SharedDocumentPage: View {
         TranscriptButtons(source:.workspace(pilot,history))
         SharedLinkButton(pilot:pilot,roster:roster,room:history,live:live)
       }
-      if let title = pilot.vault?.store.lines.values.first(where:{ $0.room == history })?.title, !title.isEmpty {
-        Text(title).font(.system(size:27,weight:.medium,design:.serif))
+      let record = pilot.vault?.store.lines.values.first { $0.room == history }
+      let ids = record?.readers ?? roster.rooms.first(where:{ $0.id == history })?.readers ?? []
+      let audience = ids.filter { $0 != roster.me }.map { roster.displayName($0) ?? "Former member" }.formatted(.list(type:.and))
+      VStack(alignment:.leading,spacing:5) {
+        if let title = record?.title, !title.isEmpty {
+          Text(title).font(.system(size:27,weight:.medium,design:.serif)).lineLimit(2)
+        }
+        if !audience.isEmpty {
+          Label("Shared with " + audience,systemImage:"person.2").font(.callout)
+            .lineLimit(1).foregroundStyle(.secondary).help(audience)
+        }
       }
+      if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout).foregroundStyle(.secondary) }
       GeometryReader { bounds in
         let match = searchTarget?.room == history ? searchTarget : nil
         ScrollViewReader { reader in
@@ -535,6 +641,7 @@ private struct PilotText: View {
   }
 }
 
+#if STENO_UI_CHECK
 private struct PilotLive: View {
   @ObservedObject var pilot: Pilot
   @ObservedObject var mic: Microphone
@@ -646,3 +753,4 @@ private struct PilotLive: View {
     } message: { Text("Offline readers get the transcript too. Use headphones to avoid recording other voices twice.") }
   }
 }
+#endif

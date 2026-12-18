@@ -79,11 +79,13 @@ The [EN2002b recordings](https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorp
 
 ### Start with people
 
-Choose **Shared transcripts**. Sign in with Google on your enrolled Mac. Any member can choose **Copy invite**. Send the link privately. It works once within 24 hours and replaces your previous unused link. The recipient pastes it into Steno and chooses **Join with Google**. Both people select **Verify**, compare device codes over a separate call and choose **Codes match** only if they match.
+Open **Settings → Workspace → Connect** in a configured Pilot build. Sign in with Google on your enrolled Mac. Any member can choose **Copy invite**. Send the link privately. It works once within 24 hours and replaces your previous unused link. The recipient pastes it into Steno and chooses **Join with Google**. Both people select **Verify**, compare device codes over a separate call and choose **Codes match** only if they match.
 
-In a connected development build, use **⌘N**, type a title and add verified readers with **@** and Tab. **Start & share** begins recording. You can also tag people while recording and choose **Share full transcript** to include earlier speech. Readers can open multiple live transcripts with their mic off. ⌘K searches shared text locally. Select a timestamp to correct or redact a phrase.
+In a connected development build, use **⌘N**, type a title and add verified readers with **@** and Tab. **Start & share** begins recording. You can also tag people while recording and choose **Share full transcript** to include earlier speech. For an existing recording, open it and choose **Share**, then pick verified readers with @ and Tab. Every share includes the full transcript and has a fixed audience.
 
-**Use test content.** The [one-recorder flow](docs/one-recorder.md) and [versioned relay](infra/relay/DOCUMENTS.md) run in the local test suite. Existing hosted pilots need a separate update. A workspace document lasts 30 days by default. An offline reader who misses that window can miss changes. Exports and independent copies can’t be recalled.
+**My transcripts** opens on **All**, combining local recordings and incoming shares. **Mine** shows local recordings. **Shared** shows both incoming and outgoing shared copies. Open a live row to read it without activating the mic. ⌘K searches shared text locally. Select a timestamp to correct or redact a phrase.
+
+**Use test content.** The [one-recorder flow](docs/one-recorder.md) and [versioned relay](infra/relay/DOCUMENTS.md) run in the local test suite. Upgrade a hosted relay separately for reliable retries. If disconnected, sign back in on the same Mac to reconcile pending deliveries. Words recorded after sharing stopped stay private. A workspace document lasts 30 days by default. An offline reader who misses that window can miss changes. Exports and independent copies can’t be recalled.
 
 Under **My transcripts**, choose a row’s **••• → Delete transcript** or choose **… → Manage history** beside **New Steno**. Personal cleanup defaults to off. It offers a preview, a date cutoff or an optional automatic policy for completed local transcripts. Shared copies stay untouched.
 

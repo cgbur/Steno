@@ -23,6 +23,8 @@ struct Preferences: View {
   @AppStorage("appearance") var appearance = Appearance.auto
   @AppStorage(TranscriptCopy.timestampsKey) private var timestamps = false
   var manageHistory: (() -> Void)? = nil
+  var workspaceName:String? = nil
+  var manageWorkspace:(() -> Void)? = nil
   let dismiss: () -> Void
   @ViewState private var copied = false
   private var helper: String {
@@ -52,6 +54,14 @@ struct Preferences: View {
         Toggle("Include timestamps",isOn:$timestamps)
           .toggleStyle(.checkbox)
           .help("Add the elapsed time at the start of each paragraph.")
+      }
+      if let manageWorkspace {
+        HStack {
+          Text("Workspace")
+          Spacer()
+          Text(workspaceName ?? "Local only").lineLimit(1).foregroundStyle(.secondary)
+          Button(workspaceName == nil ? "Connect…" : "Manage…",action:manageWorkspace)
+        }
       }
       if let manageHistory {
         Divider()

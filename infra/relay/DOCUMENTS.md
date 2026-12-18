@@ -28,7 +28,13 @@ The recorder is the authenticated sender A. Include the recorder and at least on
 {"room":"R","readers":["A","B"],"joined":["A"],"recorder":"A"}
 ```
 
-The same audience may have multiple transcripts. One person can be present in only one room at a time. Presence via `join` or `leave` does not grant access to additional material. Retained history is accessible even to a reader who never joined. Only the joined recorder can append, including earlier history. Wait for acknowledgments of pending inserts before leaving. Leaving or disconnecting the recorder ends live presence.
+The same audience may have multiple transcripts. One person can be present in only one room at a time. Presence via `join` or `leave` does not grant access to additional material. Retained history is accessible even to a reader who never joined. Only the original recorder can append, including earlier history. Wait for acknowledgments of pending inserts before leaving. Leaving or disconnecting the recorder ends live presence.
+
+### Recovering interrupted delivery
+
+A workspace with `"recovery":1` can resume writes after a dropped socket. After an involuntary disconnect the recorder alone sees the interrupted room ID in `interrupted`. Only that recorder, resubscribed under the same membership and device key, can insert missing phrases into that document. The server checks the original reader set, admission keys, expiry and phrase revision on every write. This capability authorizes appends until explicitly closed. The relay cannot distinguish previously queued text from new text. The client retries only its saved queue.
+
+Reconcile all pages before retrying. Ignore committed inserts and stale changes. Check each local source again at send time. Keep the same phrase ID across retries. Once the queue drains, send `leave` even if the recorder no longer appears live. If a replacement connection arrived before the disconnect, finish the still-joined document instead. An explicit leave, a new recording or expiry ends recovery. A workspace without this capability requires an upgrade before retrying interrupted inserts.
 
 ## Write or redact a phrase
 

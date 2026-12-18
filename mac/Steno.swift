@@ -142,15 +142,12 @@ struct SessionView: View {
   @ViewState private var initialTags = Set<String>()
   @ViewState private var startProblem = ""
   @ViewState private var libraryDocument:String?
-  @ViewState private var requestedDocument: String?
+  @ViewState private var libraryScope:LibraryScope = .all
   @ViewState private var sharedSearchTarget: SharedSearchTarget?
-  @ViewState private var workspaceSelection: ReaderGroup?
-  @ViewState private var browsingWorkspace = false
   @ViewState private var workspaces: WorkspaceDirectory
   @ViewState private var workspace: Bool
   @ViewState private var invitationProblem = ""
   @ViewState private var sharedPage = UUID()
-  @ViewState private var sharedBack = 0
 
   init(panel:Binding<Panel?>) {
     self._panel = panel
@@ -159,7 +156,6 @@ struct SessionView: View {
     self._workspace = State(initialValue:false)
   }
   @ViewState private var pickingWorkspace = false
-  @ViewState private var composingShared = false
   @ViewState private var cleaning = false
   @ViewState private var selection = TranscriptSelection()
   @ViewState private var overview: UInt64?
@@ -220,6 +216,7 @@ struct SessionView: View {
   func newSteno(_ ids: Set<String> = []) {
     guard !privateBusy, pilot.roster?.joined == nil, pilot.entering == nil, !demo else { return }
     select(.solo)
+    libraryScope = .all
     guard speechSetup.ready else { return }
     guard book.ready else { startProblem = "Wait for your library to open, then start again."; return }
     refreshSources()
@@ -435,17 +432,24 @@ struct SessionView: View {
     speechSetup.ready && pilot.roster?.documents == 1 && pilot.roster?.joined == nil && pilot.entering == nil && !privateBusy
   }
 
-  private func showShared(_ group:ReaderGroup? = nil, browse:Bool = true, compose:Bool = false, document:String? = nil) {
+  private func showShared(_ group:ReaderGroup? = nil, document:String? = nil) {
     guard !privateBusy, let profile = workspaces.selected else { return }
+    if let document {
+      selectLibrary(.solo)
+      openFromLibrary(document)
+      return
+    }
+    if let group, pilot.roster != nil {
+      if group.id.isEmpty { selectLibrary(.solo); libraryScope = .shared }
+      else if Set(group.id).isSubset(of:Set(readers.map(\.id))) { newSteno(Set(group.id)) }
+      else { showShared() }
+      return
+    }
     libraryDocument = nil
     overview = nil
-    requestedDocument = document
     sharedSearchTarget = nil
     workspaces.select(profile)
-    if !compose || !workspace { workspaceSelection = group }
-    browsingWorkspace = browse
     if pilot.roster?.joined == nil && !pilot.connecting { sharedPage = UUID() }
-    composingShared = compose && canCompose
     workspace = true
     panel = nil
   }
@@ -558,7 +562,7 @@ struct SessionView: View {
     workspace = false
     person = nil
     group = []
-    if target == .solo { browsingPrivate = false }
+    if target == .solo { browsingPrivate = false; libraryScope = .all }
     room = target
     highlight = nil
     if target == .solo { book.open() }
@@ -931,7 +935,7 @@ struct SessionView: View {
       } else if !demo && book.ready && !privateBusy && (acceptsImport || !book.items.isEmpty) {
         Menu {
           if acceptsImport { Button("Import recording…",systemImage:"square.and.arrow.down",action:chooseRecording) }
-          if !book.selectable.isEmpty {
+          if libraryScope != .shared && !book.selectable.isEmpty {
             Button("Select local transcripts",systemImage:"checkmark.circle") { selection.enabled = true }
           }
           if !book.items.isEmpty {
@@ -1133,15 +1137,31 @@ struct SessionView: View {
             .environment(\.readingSize,18 + CGFloat(zoom)*1.5)
         }
       } else if book.ready {
+        if !selection.enabled && pilot.roster != nil {
+          HStack(spacing:12) {
+            Picker("Transcripts",selection:$libraryScope) {
+              ForEach(LibraryScope.allCases,id:\.self) { value in Text(value.rawValue).tag(value) }
+            }.labelsHidden().pickerStyle(.segmented).frame(width:232)
+            Spacer()
+            if pilot.pendingCount > 0 || pilot.entering != nil {
+              Label("Syncing",systemImage:"arrow.triangle.2.circlepath").foregroundStyle(.secondary)
+            } else if !pilot.pendingSenders.isEmpty {
+              Button("Verify devices…") { showShared() }.disabled(privateBusy)
+            }
+          }.padding(.bottom,14)
+        }
+        if !pilot.issue.isEmpty {
+          Label(pilot.issue,systemImage:"exclamationmark.triangle").font(.callout)
+            .foregroundStyle(.secondary).padding(.horizontal,24).padding(.bottom,8)
+        }
         if selection.enabled { SelectionBar(book:book,selection:$selection) }
         NotesView(book: book,selection:$selection,importing:imports.running,canSelect:!privateBusy,openSaved:{ savedMode = $1; overview = $0.id }, people: { item in tagging = item; panel = .people }, share: reviewLink,
                   wide: wide, edit: edit, removePhrase:confirmRemoval,
-                  incoming:pilot.incoming,openIncoming:openFromLibrary,
+                  scope:selection.enabled ? .mine : libraryScope,
+                  incoming:libraryScope == .mine ? [] : libraryScope == .shared ? pilot.sharedLibrary : pilot.incoming,
+                  openIncoming:openFromLibrary,
                   activeStatus:ending || mic.finishing ? "Finishing" : localTrack.status ?? (!mic.problem.isEmpty ? "Check Audio" : mic.active ? "Live" : "Paused"),
                   openActive:{ browsingPrivate = false },stopActive:stopTranscript)
-        if book.active == nil, pilot.roster?.joined != nil {
-          Button("Return to shared transcript") { workspace = true; browsingWorkspace = false }.buttonStyle(InkAction()).padding()
-        }
       } else if book.problem.isEmpty {
         ProgressView().accessibilityLabel("Opening transcripts").frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -1156,7 +1176,7 @@ struct SessionView: View {
   }
 
   private func openFromLibrary(_ id:String) {
-    guard pilot.incoming.contains(where:{ $0.id == id }) else { return }
+    guard pilot.sharedLibrary.contains(where:{ $0.id == id }) else { return }
     sharedSearchTarget = nil
     overview = nil
     libraryDocument = id
@@ -1166,7 +1186,7 @@ struct SessionView: View {
     guard !workspace, !demo, libraryDocument == nil else { return nil }
     if let overview { return overview }
     if let active = book.active, !browsingPrivate { return active }
-    return book.expanded.last { $0 != book.active }
+    return libraryScope == .shared ? nil : book.expanded.last { $0 != book.active }
   }
 
   private var searchableSharedLines:[PilotLine] {
@@ -1176,15 +1196,12 @@ struct SessionView: View {
   }
 
   private var visibleSharedDocument: String? {
-    if !workspace, let libraryDocument { return libraryDocument }
-    guard workspace, let roster = pilot.roster else { return nil }
-    if !browsingWorkspace, let live = roster.joined { return live.id }
-    return requestedDocument
+    workspace ? nil : libraryDocument
   }
 
   private func openSearchDocument(_ room:String, phrase:UInt64?) {
     if visibleSharedDocument != room {
-      if !workspace && !demo && pilot.incoming.contains(where:{ $0.id == room }) {
+      if !workspace && !demo && pilot.sharedLibrary.contains(where:{ $0.id == room }) {
         openFromLibrary(room)
       } else { showShared(document:room) }
     }
@@ -1220,12 +1237,19 @@ struct SessionView: View {
             Preferences(mic:mic,manageHistory:book.ready && !privateBusy && !demo ? {
               self.panel = nil
               cleaning = true
-            } : nil) { self.panel = nil }
+            } : nil,workspaceName:pilot.roster == nil ? nil : workspaces.selected?.name,
+              manageWorkspace:workspaces.selected != nil && !privateBusy && !demo ? {
+                self.panel = nil
+                showShared()
+              } : nil) { self.panel = nil }
           } else if panel == .search || panel == .switcher {
             SearchPane(panel: $panel, room: workspace ? .solo : room,
                        workspaceName: !privateBusy && (!demo || workspace) ? workspaces.selected?.name : nil,
                        roster: pilot.roster, sharedLines: searchableSharedLines,
-                       sharedFirst: workspace, openShared: { showShared($0) }, openDocument: openSearchDocument,
+                       sharedFirst: workspace, openShared: { choice in
+                         if choice == nil && pilot.roster != nil { selectLibrary(.solo); libraryScope = .shared }
+                         else { showShared(choice) }
+                       }, openDocument: openSearchDocument,
                        currentTranscript:visibleTranscript,currentDocument:visibleSharedDocument, select: select,
                        library: conversations.filter { $0.key != .solo }, audiences: audiences,
                        notes: book, openMatch:openMatch, initialQuery:overview == nil ? "" : savedMode.query, link: reviewLink, directory: openPeople) { hit in
@@ -1277,7 +1301,7 @@ struct SessionView: View {
     if overview != nil, savedMode.dismissSearch() { return }
     if overview != nil, case .trim(let start) = savedMode { savedMode = .reading(start); return }
     if overview != nil { overview = nil; return }
-    if workspace { sharedBack += 1; return }
+    if workspace { selectLibrary(.solo); return }
     if libraryDocument != nil { libraryDocument = nil; return }
     if demo {
       highlight = nil
@@ -1425,15 +1449,13 @@ struct SessionView: View {
       .onChange(of:pilot.roster?.me) { _,id in
         access.updateConnection(pilot.roster)
         if id == nil {
-          workspaceSelection = nil
-          composingShared = false
-          browsingWorkspace = false
+          libraryScope = .all
         }
       }
-      .onChange(of:libraryDocument.map { id in pilot.incoming.contains { $0.id == id } }) { _, visible in
+      .onChange(of:libraryDocument.map { id in pilot.sharedLibrary.contains { $0.id == id } }) { _, visible in
         if visible == false { libraryDocument = nil }
       }
-      .onChange(of:requestedDocument) { _, id in
+      .onChange(of:libraryDocument) { _, id in
         if sharedSearchTarget?.room != id { sharedSearchTarget = nil }
       }
       .onChange(of:workspace) {
@@ -1459,7 +1481,7 @@ struct SessionView: View {
         if access.sharedRoom == nil, let id = access.transcript, !book.items.contains(where: { $0.id == id }) { access.revoke() }
       }
       .onChange(of: book.ready) { _, ready in
-        if ready { pilot.restoreLocalEdits() }
+        if ready { pilot.restoreLocalEdits(); pilot.restoreDeliveries() }
         if !ready { if pilot.broadcasting != nil || pilot.entering != nil { pilot.stop() }; localTrack.finish {}; if access.sharedRoom == nil { access.revoke() } }
       }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -1479,13 +1501,10 @@ struct SessionView: View {
 
   private var libraryScreen: some View {
     HStack(spacing: 0) {
-      Sidebar(room: room, mic: mic, pilot:pilot, sharedMic:pilot.mic, workspace:workspace,
-              workspaceSelection:workspaceSelection, browsingWorkspace:browsingWorkspace,
+      Sidebar(room: room, mic: mic, pilot:pilot, workspace:workspace,
               workspaceName:workspaces.selected?.name,
               switchWorkspace:BuildFeatures.examples ? { pickingWorkspace = true } : nil,
-              compose:canCompose ? { newSteno() } : nil,
-              openWorkspace: { choice, browse in showShared(choice,browse:browse) },
-              openDocument: { showShared(document:$0) },
+              openWorkspace: { showShared() },
               directory: DemoAudience.Reader.allCases, joined: simulations.sorted { $0.title < $1.title },
               personal: book.items.filter { $0.kind == "session" && $0.id != book.active }, reveal: reveal, hasTranscript: book.active != nil,
               stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: selectLibrary, browse: browse, person: person, panel: $panel)
@@ -1493,9 +1512,8 @@ struct SessionView: View {
       if workspace, let profile = workspaces.selected {
         VStack(spacing:0) {
           if !speechSetup.ready { SpeechSetupView(setup:speechSetup).padding(.top,24) }
-          PilotView(config:profile.config,pilot:pilot,zoom:CGFloat(zoom),compose:$composingShared,name:profile.name,
-                  backRequest:sharedBack,canRecord:speechSetup.ready && pilot.roster?.documents == 1,openDocument:$requestedDocument,searchTarget:sharedSearchTarget,create:{ newSteno($0) },selection:$workspaceSelection,browsing:$browsingWorkspace) {
-          workspaces.useLocally(); select(.solo)
+          WorkspaceSettings(config:profile.config,pilot:pilot,name:profile.name) {
+            selectLibrary(.solo)
           }.id(sharedPage)
         }
       } else if let libraryDocument, let roster = pilot.roster {

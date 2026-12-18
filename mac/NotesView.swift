@@ -63,9 +63,9 @@ struct IncomingSteno: Identifiable {
   let date:Date?
   let live:Bool
 
-  static func list(_ roster:PilotRoster, _ lines:Dictionary<String,PilotLine>.Values) -> [Self] {
+  static func list(_ roster:PilotRoster, _ lines:Dictionary<String,PilotLine>.Values, includeOwned:Bool = false) -> [Self] {
     var first = [String:PilotLine]()
-    for line in lines where line.sender != roster.me && line.readers.contains(roster.me) {
+    for line in lines where (includeOwned || line.sender != roster.me) && line.readers.contains(roster.me) {
       if let prior = first[line.room], (prior.date,prior.nonce) <= (line.date,line.nonce) { continue }
       first[line.room] = line
     }
@@ -73,11 +73,11 @@ struct IncomingSteno: Identifiable {
       let title = line?.title ?? ""
       let preview = String((line?.text ?? "").prefix(96))
       return Self(id:room,title:title.isEmpty ? (preview.isEmpty ? "Untitled Steno" : preview) : title,
-                  recorder:roster.displayName(sender) ?? "Shared",date:line?.date,live:live)
+                  recorder:sender == roster.me ? "Shared by you" : roster.displayName(sender) ?? "Shared",date:line?.date,live:live)
     }
     var result = [Self]()
     for room in roster.rooms {
-      guard let recorder = room.recorder, recorder != roster.me, room.readers.contains(roster.me) else { continue }
+      guard let recorder = room.recorder, includeOwned || recorder != roster.me, room.readers.contains(roster.me) else { continue }
       result.append(entry(room.id,recorder,first.removeValue(forKey:room.id),true))
     }
     result += first.values.map { entry($0.room,$0.sender,$0,false) }
@@ -95,6 +95,8 @@ private enum LibraryItem:Identifiable {
   }
 }
 
+enum LibraryScope: String, CaseIterable { case all = "All", mine = "Mine", shared = "Shared" }
+
 struct NotesView: View {
   @ObservedObject var book: Notebook
   @Binding var selection:TranscriptSelection
@@ -107,6 +109,7 @@ struct NotesView: View {
   let edit: (Message, UInt64?) -> Void
   var activeOnly = false
   var removePhrase: ((Message,UInt64) -> Void)? = nil
+  var scope:LibraryScope = .all
   var incoming:[IncomingSteno] = []
   var openIncoming:(String)->Void = { _ in }
   var activeStatus = "Live"
@@ -327,7 +330,7 @@ struct NotesView: View {
 
   private var saved:[LibraryItem] {
     if selection.enabled { return book.selectable.map(LibraryItem.local) }
-    let local = book.items.filter { $0.id != book.active }.map(LibraryItem.local)
+    let local = scope == .shared ? [] : book.items.filter { $0.id != book.active }.map(LibraryItem.local)
     let shared = incoming.filter { !$0.live }.map(LibraryItem.shared)
     return (local+shared).sorted { lhs,rhs in
       if case .local(let a) = lhs, case .local(let b) = rhs { return Record.mostRecent(a,b) }
@@ -353,7 +356,7 @@ struct NotesView: View {
               row(item).id(item.id)
             }
           } else {
-            if let active = book.active {
+            if scope != .shared, let active = book.active {
               let title = book.items.first(where:{ $0.id == active })?.text ?? ""
               liveRow(title.isEmpty ? "Untitled Steno" : title,status:activeStatus,by:nil,open:openActive)
             }
@@ -372,7 +375,7 @@ struct NotesView: View {
                 }
               }
             }
-            if book.more.contains(0) {
+            if scope != .shared && book.more.contains(0) {
               Button("Load older items") { book.reload(older: true); following = false }
             }
           }
@@ -423,7 +426,9 @@ struct NotesView: View {
         if activeOnly && following { DispatchQueue.main.async { if following { reader.scrollTo("last", anchor: .bottom) } } }
       }
       .overlay {
-        if !activeOnly && !importing && book.active == nil && book.items.isEmpty && incoming.isEmpty {
+        if !activeOnly && scope == .shared && incoming.isEmpty {
+          Label("No shared transcripts yet",systemImage:"person.2").foregroundStyle(.secondary)
+        } else if !activeOnly && !importing && book.active == nil && book.items.isEmpty && incoming.isEmpty {
           EmptyLibrary()
         }
       }

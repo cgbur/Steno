@@ -64,7 +64,8 @@ extension PilotVault {
           !(redact && edit != nil) else { throw PilotError.invalid }
     if base == 0 {
       let ms = line.date.timeIntervalSince1970 * 1000
-      guard edit == nil, !redact, line.sender == roster.me, roster.joined?.id == line.room,
+      guard edit == nil, !redact, line.sender == roster.me,
+            roster.joined?.id == line.room || roster.interrupted == line.room,
             store.lines[line.id] == nil, ms > 0, ms < 253_402_300_800_000 else { throw PilotError.invalid }
       order = UInt64(ms.rounded())
     } else {

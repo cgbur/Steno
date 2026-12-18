@@ -28,12 +28,7 @@ struct StenoHeadline: View {
   private var title:String { String(Self.split(draft).title.prefix(96)) }
   private var query:String? { Self.split(draft).query }
   private var options:[PilotMember] {
-    guard let query else { return [] }
-    return readers.filter { !tags.contains($0.id) }.compactMap { reader -> (PilotMember,Int)? in
-      if query.isEmpty { return (reader,0) }
-      guard let score = PeopleIndex.score(query,names:reader.searchNames) else { return nil }
-      return (reader,score)
-    }.sorted { $0.1 < $1.1 }.map(\.0)
+    StenoDraft(text:draft,tags:tags).matches(readers)
   }
   private func save() {
     if book.active == id && title != saved { book.rename(id,title) }

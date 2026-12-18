@@ -45,6 +45,10 @@ struct Member {
     // Stable across reconnects, rotated on removal and readmission.
     #[serde(default)]
     incarnation: String,
+    // A lost connection ends presence. Remember only the last interrupted
+    // document for this admission, so queued writes can drain without rejoining.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interrupted: Option<(String, u64)>,
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Room {
@@ -191,6 +195,7 @@ impl Workspace {
                 until: a.until,
                 documents: false,
                 incarnation,
+                interrupted: self.members.get(&a.id).and_then(|m| m.interrupted.clone()),
             },
         );
         Ok(())
@@ -203,6 +208,17 @@ impl Workspace {
             .ok_or("expired")
     }
     fn leave_all(&mut self, id: &str) {
+        if let Some((room, until)) = self.rooms.iter().find_map(|(room, r)| {
+            if r.recorder.as_deref() == Some(id) {
+                Some((room.clone(), r.expires?))
+            } else {
+                None
+            }
+        }) {
+            if let Some(member) = self.members.get_mut(id) {
+                member.interrupted = Some((room, until));
+            }
+        }
         self.rooms.retain(|_, r| {
             r.joined.remove(id);
             !r.joined.is_empty() && r.recorder.as_deref() != Some(id)
@@ -233,10 +249,21 @@ impl Workspace {
         for s in &expired {
             self.disconnect(s);
         }
+        let mut changed = false;
+        for member in self.members.values_mut() {
+            if member
+                .interrupted
+                .as_ref()
+                .is_some_and(|(_, end)| *end <= now)
+            {
+                member.interrupted = None;
+                changed = true;
+            }
+        }
         let old_len = self.rooms.len();
         self.rooms
             .retain(|_, room| room.expires.is_none_or(|until| until > now));
-        !expired.is_empty() || old_len != self.rooms.len()
+        changed || !expired.is_empty() || old_len != self.rooms.len()
     }
     pub fn live(&self, now: u64) -> impl Iterator<Item = (&String, &str)> {
         self.members
@@ -269,7 +296,8 @@ impl Workspace {
                 value
             })
             .collect();
-        json!({"type":"workspace","documents":DOCUMENTS_VERSION,"retentionDays":self.retention_days.unwrap_or(DEFAULT_DAYS),"version":self.version,"me":id,"owner":self.owner()==Some(id),"members":members,"rooms":rooms})
+        json!({"type":"workspace","documents":DOCUMENTS_VERSION,
+        "recovery":1,"interrupted":self.members.get(id).and_then(|m|m.interrupted.as_ref()).map(|(room,_)| room),"retentionDays":self.retention_days.unwrap_or(DEFAULT_DAYS),"version":self.version,"me":id,"owner":self.owner()==Some(id),"members":members,"rooms":rooms})
     }
     pub fn apply(&mut self, id: &str, action: &Action, now: u64) -> Result<Effect> {
         if !self.members.contains_key(id) {
@@ -347,6 +375,15 @@ impl Workspace {
                     .filter(|r| r.readers.contains(id) && (r.recorder.is_none() || subscribed))
                     .ok_or("forbidden")?;
                 r.joined.insert(id.into());
+            }
+            Action::Leave { room }
+                if self
+                    .members
+                    .get(id)
+                    .and_then(|m| m.interrupted.as_ref())
+                    .is_some_and(|(r, _)| r == room) =>
+            {
+                self.members.get_mut(id).ok_or("unknown")?.interrupted = None;
             }
             Action::Leave { room } => {
                 let r = self.rooms.get_mut(room).ok_or("unknown")?;

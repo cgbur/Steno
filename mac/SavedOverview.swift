@@ -91,7 +91,7 @@ struct SavedOverview: View {
       }.padding(.horizontal,22).padding(.top,22)
       if submitted {
         if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout) }
-        else if pilot.roster == nil { Text("Disconnected. Check delivery in Shared.").font(.callout) }
+        else if pilot.roster == nil { Text("Reconnect to check delivery.").font(.callout) }
         else if pilot.entering != nil || pilot.broadcasting == item.id || pilot.leaving || !pilot.awaiting.isEmpty {
           ProgressView("Sharing transcript…").controlSize(.small)
         } else { Text("Sharing finished").font(.callout).foregroundStyle(.secondary) }
@@ -204,32 +204,68 @@ private struct ShareRecording: View {
   let history: [UInt64:Record]
   @Binding var submitted: Bool
   @Environment(\.dismiss) private var dismiss
-  @ViewState private var selected = Set<String>()
+  @ViewState private var draft = StenoDraft(text:"@")
+  @FocusState private var focused:Bool
+
+  private func add(_ member:PilotMember) {
+    draft.add(member)
+    draft.text = "@"
+    focused = true
+  }
 
   var body: some View {
     let readers = (pilot.roster?.members ?? []).filter { $0.id != pilot.roster?.me && pilot.vault?.verified($0) == true }
+    let options = draft.matches(readers)
     VStack(alignment:.leading,spacing:14) {
       Text("Share transcript").font(.headline)
       if readers.isEmpty {
-        Text("Verify a reader in Shared first.").foregroundStyle(.secondary)
+        Text("Verify a reader in Workspace settings first.").foregroundStyle(.secondary)
       } else {
-        ScrollView {
-          LazyVStack(alignment:.leading,spacing:9) {
-            ForEach(readers) { person in
-              Toggle(pilot.roster?.display(person) ?? person.name,isOn:Binding(
-                get:{ selected.contains(person.id) },
-                set:{ if $0 { selected.insert(person.id) } else { selected.remove(person.id) } }))
+        TextField("@name",text:$draft.text).textFieldStyle(.roundedBorder).focused($focused)
+          .onAppear { focused = true }
+          .onChange(of:draft.text) { _,text in
+            draft.selected = 0
+            if !text.hasPrefix("@") { draft.text = "@" + text }
+          }
+          .onKeyPress(keys:[.tab,.return,.downArrow,.upArrow]) { event in
+            guard !options.isEmpty else { return .ignored }
+            if event.key == .tab || event.key == .return {
+              add(options[min(draft.selected,options.count-1)])
+            } else {
+              draft.selected = (draft.selected + (event.key == .downArrow ? 1 : -1) + options.count) % options.count
+            }
+            return .handled
+          }
+        if !draft.tags.isEmpty {
+          ScrollView(.horizontal,showsIndicators:false) {
+            HStack {
+              ForEach(readers.filter { draft.tags.contains($0.id) }) { member in
+                Button { draft.tags.remove(member.id) } label: {
+                  HStack { Text(member.alias ?? member.name); Image(systemName:"xmark").font(.caption) }
+                    .padding(6).background(StageInk.accent.opacity(0.1),in:Capsule())
+                }.buttonStyle(.plain).help("Remove " + member.name)
+              }
             }
           }
-        }.frame(height:min(175,CGFloat(readers.count*30)))
-        Text("Selected readers can read, edit and redact the full transcript. Audio stays on this Mac.")
+        }
+        ForEach(Array(options.enumerated()),id:\.element.id) { index,member in
+          Button { add(member) } label: {
+            Text(pilot.roster?.display(member) ?? member.name).lineLimit(1)
+              .padding(6).frame(maxWidth:.infinity,alignment:.leading)
+              .background(draft.selected == index ? Color.primary.opacity(0.06) : Color.clear,in:RoundedRectangle(cornerRadius:7))
+          }.buttonStyle(TranscriptRowStyle())
+        }
+        if options.isEmpty && draft.text != "@" { Text("No matching verified readers").foregroundStyle(.secondary) }
+        Text("Everyone selected can read, edit and redact the full transcript.")
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         Button("Share full transcript") {
-          pilot.shareFinished(selected,item:item,history:Array(history.values))
+          pilot.shareFinished(draft.tags,item:item,history:Array(history.values))
           submitted = true
           dismiss()
-        }.disabled(selected.isEmpty || !selected.isSubset(of:Set(readers.map(\.id))) || pilot.entering != nil || pilot.roster?.joined != nil)
+        }.buttonStyle(InkAction())
+          .disabled(draft.tags.isEmpty || draft.text != "@" || !draft.tags.isSubset(of:Set(readers.map(\.id))) ||
+                    pilot.entering != nil || pilot.roster?.joined != nil || pilot.recovering)
       }
-    }.padding(20).frame(width:310)
+    }.padding(20).frame(width:330)
   }
 }

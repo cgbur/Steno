@@ -65,6 +65,10 @@ enum SessionCheck {
       try! PilotCheck().rehearse()
       exit(0)
     }
+    if CommandLine.arguments.contains("--delivery-check") {
+      try! PilotCheck().oneRecorder()
+      exit(0)
+    }
     checkPower()
     try! WorkspaceDirectory.check()
     try! PilotVault.check()
@@ -984,7 +988,6 @@ extension SessionView {
       pilot.mic.stop()
       precondition(pilot.canUnmute(joinedRoom))
       await SessionCheck.render("workspace-muted",short:true)
-      browsingWorkspace = true
       await SessionCheck.render("workspace-browse",compact:true)
       precondition(!pilot.canSwitch && !pilot.disconnectForSwitch())
       SessionCheck.searchQuery = "mc lr"
@@ -993,18 +996,16 @@ extension SessionView {
       precondition(panel == .switcher && SessionCheck.foundTitles.contains { $0.contains("Maya") && $0.contains("Leo") })
       panel = nil
       SessionCheck.searchQuery = ""
-      workspaceSelection = ReaderGroup(["1","2"],excluding:"0")
       await SessionCheck.render("workspace-group",short:true)
       panel = .switcher
       goBack()
-      precondition(panel == nil && workspaceSelection != nil)
+      precondition(panel == nil && workspace)
       goBack()
       try! await Task.sleep(nanoseconds: 160_000_000)
-      precondition(workspaceSelection == nil && pilot.roster?.joined?.id == currentRoom)
+      precondition(!workspace && pilot.roster?.joined?.id == currentRoom)
       select(.solo)
       precondition(primaryAction == nil && pilot.roster?.joined != nil)
       workspace = true
-      browsingWorkspace = false
       await SessionCheck.render("workspace-return",dark:true)
       precondition(!pilot.mic.active)
       pilot.stop()
@@ -1044,7 +1045,15 @@ extension SessionView {
       book.remove(mine)
       print("My transcripts showed the local recorder and two live readers, including before speech")
       showShared()
+      await SessionCheck.render("workspace-settings")
+      goBack()
+      precondition(!workspace && libraryScope == .all)
+      showShared(ReaderGroup([],excluding:""))
+      precondition(!workspace && libraryScope == .shared && pilot.sharedLibrary.count == 2)
       await SessionCheck.render("reader-overview")
+      libraryScope = .mine
+      await SessionCheck.render("library-mine")
+      libraryScope = .all
       showShared(document:incomingDocs.room.id)
       await SessionCheck.render("reader-page",dark:true)
       precondition(pilot.roster?.joined == nil && !mic.active && !pilot.mic.active)

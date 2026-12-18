@@ -394,7 +394,7 @@ struct SearchPane: View {
         for group in people + ReaderGroup.recent(sharedLines,roster:roster) {
           let names = group.names(roster)
           shared.append(ResultItem(room:.solo,local:nil,title:names.joined(separator:", "),
-                                   detail:names.count == 1 ? "Person" : "Group",names:names,group:group))
+                                   detail:"New Steno with…",names:names,group:group))
         }
       }
       options = sharedFirst ? shared + options : options + shared
@@ -448,7 +448,7 @@ struct SearchPane: View {
 
   func choose(_ item: ResultItem) {
     if let id = item.document { openDocument(id,nil); close(); return }
-    if let group = item.group { openShared(group.id.isEmpty ? nil : group); close(); return }
+    if let group = item.group { close(); openShared(group.id.isEmpty ? nil : group); return }
     if let readers = item.readers { directory(readers); return }
     if let record = item.local { openMatch(record,nil) } else { select(item.room) }
     close()

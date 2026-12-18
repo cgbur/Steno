@@ -595,3 +595,35 @@ fn only_valid_envelopes_and_unexpired_rows() {
     };
     assert_eq!(second.expires, 20 + 3 * 86400);
 }
+
+#[test]
+fn only_the_interrupted_recorder_can_drain_without_live_presence() {
+    let (mut w, d, c) = document();
+    let (a, b) = (digest("A"), digest("B"));
+    assert!(w.disconnect("again"));
+    assert!(d.advance(&w, &a, &c, None, 14).is_err());
+    w.connect("new", &user("A"), "", 15).unwrap();
+    w.apply(&a, &Action::Documents { after: None }, 16).unwrap();
+    assert_eq!(w.view(&a)["interrupted"], d.room);
+    assert_eq!(w.view(&b)["interrupted"], Value::Null);
+    assert_eq!(w.view(&a)["rooms"], json!([]));
+    let head = d.advance(&w, &a, &c, None, 17).unwrap();
+    assert!(d.advance(&w, &a, &c, Some(&head), 18).is_err());
+    assert!(d.advance(&w, &b, &c, None, 18).is_err());
+    assert!(d.advance(&w, &a, &c, None, d.expires).is_err());
+    let mut revoked = w.clone();
+    revoked
+        .apply(&a, &Action::Revoke { id: b.clone() }, 19)
+        .unwrap();
+    assert!(d.advance(&revoked, &a, &c, None, 19).is_err());
+    w.apply(
+        &a,
+        &Action::Leave {
+            room: d.room.clone(),
+        },
+        19,
+    )
+    .unwrap();
+    assert!(d.advance(&w, &a, &c, None, 20).is_err());
+    assert_eq!(w.view(&a)["interrupted"], Value::Null);
+}

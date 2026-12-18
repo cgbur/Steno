@@ -4,12 +4,12 @@ import CryptoKit
 // Production codecs and mic callbacks, disposable encrypted stores, scripted identities.
 // No HTTP server, Keychain access or real input devices are required.
 @MainActor final class PilotCheck {
-  let sender = Pilot(), reader = Pilot()
+  let sender = Pilot(), reader = Pilot(), third = Pilot()
   let engine = Process(), requests = Pipe(), replies = Pipe()
   private var outbox: [[String:Any]] = []
   private var outstanding = 0
   private var buffer = Data()
-  private func roundTrip(_ request: [String:Any], rejected: Bool = false) throws {
+  private func roundTrip(_ request: [String:Any], rejected: Bool = false, drop:String? = nil) throws {
     let bytes = try JSONSerialization.data(withJSONObject:request)
     precondition(!String(decoding:bytes,as:UTF8.self).contains("Private phrase"))
     try requests.fileHandleForWriting.write(contentsOf:bytes + Data([10]))
@@ -25,7 +25,9 @@ import CryptoKit
     if rejected { precondition(result["frames"] is NSNull);return }
     guard let frames = result["frames"] as? [[Any]] else { fatalError("Unexpected rejection") }
     for frame in frames {
-      let pilot = frame[0] as! String == "a" ? sender : reader
+      let recipient = frame[0] as! String
+      if recipient == drop { continue }
+      let pilot = recipient == "a" ? sender : recipient == "c" ? third : reader
       try pilot.receiveFixture(JSONSerialization.data(withJSONObject:frame[1]))
     }
   }
@@ -215,6 +217,102 @@ import CryptoKit
     let received = reader.vault!.store.lines.values.filter { $0.title == saved.text }
     precondition(Set(received.map(\.text)) == ["Private phrase 42","Private phrase 43"])
     precondition(sender.roster?.joined == nil && reader.roster?.rooms.isEmpty == true && !sender.mic.active)
+    // A third device joins the workspace but receives no earlier documents.
+    let thirdKey = SymmetricKey(size:.bits256)
+    let thirdPath = folder.appendingPathComponent("c")
+    third.useFixture(try PilotVault(api:"fixture",file:thirdPath,key:thirdKey))
+    third.transport = { [weak self] op in self?.outbox.append(["socket":"c","command":op]) }
+    let invite = freshCode()
+    sender.send(["action":"invite","digest":fingerprint(invite)])
+    try flush()
+    let thirdLogin = ["op":"connect","socket":"c","name":"Robin","key":third.vault!.publicKey]
+    try roundTrip(thirdLogin.merging(["invite":invite]) { _,v in v })
+    try flush()
+    precondition(third.incoming.isEmpty && third.vault!.store.lines.isEmpty)
+    let other = third.roster!.me
+    for app in [sender,reader,third] {
+      for member in app.roster!.members where member.id != app.roster!.me && !app.vault!.verified(member) {
+        app.verify(member)
+      }
+    }
+    try flush()
+    try roundTrip(["op":"disconnect","socket":"c"])
+    third.stop()
+    sender.beginHosted([other,peer],title:"Resilience",local:51)
+    try flush()
+    let interrupted = sender.roster!.joined!.id
+    for id in UInt64(60)...63 {
+      sender.publishLocal(51,text:"Private phrase \(id)",onset:st_ms(),recordID:id)
+    }
+    precondition(sender.pendingCount == 4 && outbox.count == 1)
+    // Server committed 60. Simulate losing its receipt and the Mac process.
+    try roundTrip(outbox.removeFirst(),drop:"a")
+    try roundTrip(["op":"disconnect","socket":"a"])
+    sender.stop()
+    sender.useFixture(try PilotVault(api:"fixture",file:folder.appendingPathComponent("a"),key:senderKey))
+    precondition(sender.pendingCount == 4)
+    sender.deliverySource = { id in
+      if id == 62 { return nil } // removed before delivery
+      if id == 63 { return "new local text" }
+      return "Private phrase \(id)"
+    }
+    try roundTrip(senderLogin)
+    try flush()
+    precondition(sender.pendingCount == 0 && sender.roster?.interrupted == nil)
+    precondition(sender.awaiting.isEmpty && sender.broadcasting == nil && !sender.mic.active)
+    third.useFixture(try PilotVault(api:"fixture",file:thirdPath,key:thirdKey))
+    try roundTrip(thirdLogin)
+    try flush()
+    func delivered(_ app:Pilot) -> [PilotLine] {
+      app.vault!.store.lines.values.filter { $0.room == interrupted }
+    }
+    for app in [sender,reader,third] {
+      precondition(delivered(app).count == 2 && !app.mic.active)
+      precondition(Set(delivered(app).map(\.text)) == ["Private phrase 60","Private phrase 61"])
+    }
+    let original = delivered(third).first { $0.text == "Private phrase 61" }!
+    // Lose an edit before upload and reconnect with the encrypted queue.
+    third.correct(original,text:"Updated arrival")
+    precondition(outbox.count == 1 && third.pendingCount == 1)
+    outbox.removeAll()
+    try roundTrip(["op":"disconnect","socket":"c"])
+    third.stop()
+    third.useFixture(try PilotVault(api:"fixture",file:thirdPath,key:thirdKey))
+    try roundTrip(thirdLogin)
+    try flush()
+    precondition(third.pendingCount == 0)
+    let revised = reader.vault!.store.lines[original.id]!
+    precondition(revised.text == "Updated arrival" && revised.revision == 2)
+    // A queued stale edit must never revive an offline redaction.
+    third.correct(revised,text:"Stale")
+    outbox.removeAll()
+    try roundTrip(["op":"disconnect","socket":"c"])
+    third.stop()
+    reader.redact(revised)
+    try flush()
+    third.useFixture(try PilotVault(api:"fixture",file:thirdPath,key:thirdKey))
+    try roundTrip(thirdLogin)
+    try flush()
+    for app in [sender,reader,third] {
+      precondition(app.pendingCount == 0 && delivered(app).count == 1)
+      precondition(app.vault!.isRedacted(room:interrupted,id:original.id))
+    }
+    // Refresh before the gateway delivers the previous socket's disconnect.
+    sender.beginHosted([peer],title:"Socket refresh",local:71)
+    try flush()
+    let refreshed = sender.roster!.joined!.id
+    sender.publishLocal(71,text:"Private phrase 72",onset:st_ms(),recordID:72)
+    outbox.removeAll()
+    sender.stop()
+    sender.useFixture(try PilotVault(api:"fixture",file:folder.appendingPathComponent("a"),key:senderKey))
+    try roundTrip(senderLogin)
+    try flush()
+    precondition(sender.pendingCount == 0 && sender.roster?.joined == nil)
+    precondition(reader.incoming.first(where:{ $0.id == refreshed })?.live == false)
+    precondition(!sender.incoming.contains { $0.id == refreshed })
+    precondition(sender.sharedLibrary.contains { $0.id == refreshed && !$0.live })
+    precondition(reader.vault!.store.lines.values.filter { $0.room == refreshed }.map(\.text) == ["Private phrase 72"])
+    print("Three clients passed lost receipt, interrupted upload, cold restart, offline edit, stale source and final redaction")
     print("Finished transcript sent to verified reader, stale speech rejected and room closed")
     print("One recorder passed private backfill, consent, ordered Stop, reconnect, edits, conflict and offline redaction")
   }

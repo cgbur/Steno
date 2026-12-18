@@ -116,16 +116,11 @@ struct Sidebar: View {
   let room: Room
   @ObservedObject var mic: Microphone
   @ObservedObject var pilot: Pilot
-  @ObservedObject var sharedMic: Microphone
   let workspace: Bool
-  let workspaceSelection: ReaderGroup?
-  let browsingWorkspace: Bool
   let workspaceName: String?
   @EnvironmentObject private var access: AgentAccess
   let switchWorkspace: (() -> Void)?
-  let compose: (() -> Void)?
-  let openWorkspace: (ReaderGroup?,Bool) -> Void
-  let openDocument: (String) -> Void
+  let openWorkspace: () -> Void
   let directory: [DemoAudience.Reader]
   let joined: [Room]
   let personal: [Record]
@@ -148,21 +143,6 @@ struct Sidebar: View {
         Text(key).foregroundStyle(.secondary).font(.callout)
       }.padding(.horizontal, 9).frame(height: 31).contentShape(Rectangle())
     }.buttonStyle(TranscriptRowStyle()).help(title + " (" + key + ")")
-  }
-
-  func workspaceRow(_ group:ReaderGroup,roster:PilotRoster) -> some View {
-    let names = group.names(roster)
-    return Button { openWorkspace(group,true) } label: {
-      HStack(spacing:9) {
-        FaceStack(names:names,size:25)
-        Text(names.count > 1 ? names.map { String($0.prefix { $0 != " " }) }.joined(separator:", ") : names[0]).lineLimit(1)
-        Spacer(minLength:0)
-        if roster.rooms.contains(where:{ReaderGroup($0.readers,excluding:roster.me) == group}) {
-          Circle().fill(StageInk.accent).frame(width:7,height:7).accessibilityLabel("Live transcript")
-        }
-      }.padding(.horizontal,8).frame(height:34).contentShape(Rectangle())
-        .background(workspace && group == workspaceSelection && (browsingWorkspace || roster.joined == nil) ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
-    }.buttonStyle(TranscriptRowStyle()).help(names.joined(separator:", "))
   }
 
   func heading(_ text: String) -> some View {
@@ -221,50 +201,9 @@ struct Sidebar: View {
             .accessibilityLabel("Stop private transcript")
         }
       }
-      if workspaceName != nil && joined.isEmpty {
-        HStack(spacing:2) {
-          Button { openWorkspace(nil,true) } label: {
-            Label("Shared",systemImage:"person.2")
-              .lineLimit(1).fontWeight(workspace && workspaceSelection == nil ? .semibold : .regular)
-              .padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:32,alignment:.leading)
-              .contentShape(Rectangle())
-          }.buttonStyle(TranscriptRowStyle())
-          if let compose {
-            Button(action:compose) {
-              Image(systemName:"square.and.pencil").font(.system(size:15,weight:.semibold))
-                .foregroundStyle(StageInk.accent).frame(width:28,height:28).contentShape(Rectangle())
-            }
-              .buttonStyle(.plain).help("New Steno (⌘N)").accessibilityLabel("New Steno")
-          }
-        }.background(workspace && workspaceSelection == nil ? Color.primary.opacity(0.07) : .clear,in:RoundedRectangle(cornerRadius:9))
-          .disabled(hasTranscript || mic.active || mic.finishing)
-      }
       ScrollView {
         VStack(alignment: .leading, spacing: 4) {
-          if let roster = pilot.roster, !hasTranscript && !mic.active && !mic.finishing && joined.isEmpty {
-
-            let incoming = roster.rooms.filter { $0.recorder != nil && $0.recorder != roster.me && $0.readers.contains(roster.me) }
-            if !incoming.isEmpty { heading("Live") }
-            ForEach(incoming) { recording in
-              let label = pilot.vault?.store.lines.values.first(where:{ $0.room == recording.id })?.title ?? ""
-              Button { openDocument(recording.id) } label: {
-                HStack(spacing:8) {
-                  Circle().fill(StageInk.accent).frame(width:7,height:7)
-                  Text(label.isEmpty ? roster.displayName(recording.recorder ?? "") ?? "Live Steno" : label)
-                    .lineLimit(1).fontWeight(.medium)
-                }.padding(.horizontal,10).frame(maxWidth:.infinity,minHeight:34,alignment:.leading).contentShape(Rectangle())
-              }.buttonStyle(TranscriptRowStyle()).help("View live transcript")
-            }
-            if roster.members.count > 1 { heading("People") }
-            ForEach(ReaderGroup.people(Array(pilot.vault?.store.lines.values ?? [:].values),roster:roster).prefix(10)) { member in
-              workspaceRow(ReaderGroup([member.id],excluding:roster.me), roster:roster)
-            }
-            let recent = ReaderGroup.recent(Array(pilot.vault?.store.lines.values ?? [:].values),roster:roster)
-            if !recent.isEmpty {
-              heading("Groups")
-              ForEach(recent) { group in workspaceRow(group,roster:roster) }
-            }
-          } else if !workspace && room != .solo {
+          if !workspace && room != .solo {
             heading("People · Demo")
             ForEach(directory, id: \.self) { reader in
               Button { browse(reader) } label: {
@@ -306,18 +245,6 @@ struct Sidebar: View {
               Image(systemName:"stop.circle")
             }.buttonStyle(.plain).help("Stop sharing and keep transcribing privately")
           }.padding(.horizontal,9).frame(height:40)
-        } else if let live = pilot.roster?.joined, let roster = pilot.roster {
-          HStack {
-            Button { openWorkspace(ReaderGroup(live.readers,excluding:roster.me),false) } label: {
-              Label(sharedMic.active ? "Live" : "Viewing",systemImage:"waveform")
-                .fontWeight(.semibold).frame(maxWidth:.infinity,alignment:.leading)
-            }.buttonStyle(.plain)
-            SharedLinkButton(pilot:pilot,roster:roster,room:live.id,live:true)
-            if sharedMic.active {
-              StageButton(label:"Mute",icon:"mic.slash",iconOnly:true,perform:{sharedMic.stop()})
-            }
-          }.padding(.horizontal,9).frame(height:40)
-            .background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
         }
         if let switchWorkspace {
         Button(action:switchWorkspace) {
@@ -329,14 +256,20 @@ struct Sidebar: View {
           }.padding(.horizontal,9).frame(minHeight:36).contentShape(Rectangle())
         }.buttonStyle(.plain).help("Switch workspaces").accessibilityLabel("Workspaces")
           .disabled(hasTranscript || mic.active || mic.finishing)
-        } else if let roster = pilot.roster, let me = roster.member(roster.me) {
-          HStack(spacing:10) {
-            Avatar(name:me.name,size:28)
-            VStack(alignment:.leading,spacing:2) {
-              Text(roster.display(me)).font(.callout.weight(.medium)).lineLimit(1)
-              Text(workspaceName ?? "Connected").font(.caption).lineLimit(1).foregroundStyle(.secondary)
-            }
-          }.padding(.horizontal,9).frame(height:42)
+        } else if let workspaceName {
+          Button(action:openWorkspace) {
+            HStack(spacing:9) {
+              if let roster = pilot.roster, let me = roster.member(roster.me) {
+                Avatar(name:me.name,size:26)
+                Text(workspaceName).lineLimit(1)
+              } else {
+                Label("Connect workspace",systemImage:"person.2")
+              }
+              Spacer(minLength:0)
+              Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+            }.padding(.horizontal,9).frame(height:36).contentShape(Rectangle())
+          }.buttonStyle(TranscriptRowStyle()).help("Workspace settings")
+            .disabled(hasTranscript || mic.active || mic.finishing)
         }
       }
       if BuildFeatures.examples && pilot.roster?.joined == nil && pilot.entering == nil { item(.library) }

@@ -105,6 +105,7 @@ impl Workspace {
             return Err("retention");
         }
         let expires = now.checked_add(days * 86400).ok_or("retention")?;
+        self.members.get_mut(id).ok_or("roster")?.interrupted = None;
         self.rooms.insert(
             room.into(),
             Room {
@@ -152,11 +153,17 @@ impl Document {
             None if c.base == 0
                 && !redacted
                 && actor == self.recorder
-                && w.rooms.get(&self.room).is_some_and(|r| {
+                && (w.rooms.get(&self.room).is_some_and(|r| {
                     r.recorder.as_deref() == Some(actor)
                         && r.joined.contains(actor)
                         && r.readers.iter().eq(self.readers.keys())
-                }) => {}
+                }) || (w.subscribed(actor)
+                    && w.members
+                        .get(actor)
+                        .and_then(|m| m.interrupted.as_ref())
+                        .is_some_and(|(room, end)| {
+                            room == &self.room && *end == self.expires
+                        }))) => {}
             Some(h) if h.revision == c.base && !h.redacted && h.order == c.order => {}
             _ => return Err("conflict"),
         }

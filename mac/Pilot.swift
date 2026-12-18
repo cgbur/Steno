@@ -1,9 +1,17 @@
 import SwiftUI
 
 @MainActor final class Pilot: ObservableObject {
-  @Published private(set) var roster: PilotRoster? { didSet { incomingCache = nil } }
+  @Published private(set) var roster: PilotRoster? { didSet { incomingCache = nil; sharedCache = nil } }
   // Rebuild only on relay changes, never for microphone level or hover updates.
   private var incomingCache:[IncomingSteno]?
+  private var sharedCache:[IncomingSteno]?
+  var sharedLibrary:[IncomingSteno] {
+    if let sharedCache { return sharedCache }
+    guard let roster, let vault else { return [] }
+    let rows = IncomingSteno.list(roster,vault.store.lines.values,includeOwned:true)
+    sharedCache = rows
+    return rows
+  }
   var incoming:[IncomingSteno] {
     if let incomingCache { return incomingCache }
     guard let roster, let vault else { return [] }
@@ -11,7 +19,7 @@ import SwiftUI
     incomingCache = rows
     return rows
   }
-  @Published private(set) var vault: PilotVault? { didSet { incomingCache = nil } }
+  @Published private(set) var vault: PilotVault? { didSet { incomingCache = nil; sharedCache = nil } }
   @Published var issue = ""
   @Published var connecting = false
   @Published var awaiting = Set<String>()
@@ -28,6 +36,14 @@ import SwiftUI
   var didChangeDocument: ((String) -> Void)?
   var canShareLocal: ((UInt64,String) -> Bool)?
   private var subscribed = false
+  private var reconciled = false
+  private var closingRecovery:String?
+  var deliverySource: (UInt64) throws -> String? = { id in
+    try HistoryDB.call("deliverySource",id:id).rows?.first?.text
+  }
+  var pendingCount:Int { vault?.store.deliveries?.count ?? 0 }
+  var recovering:Bool { pendingCount > 0 && broadcasting == nil && pendingHost == nil }
+
   private var pendingHistory: [(PilotLine,UInt64?)] = []
   private var closingHost = false
 
@@ -51,12 +67,84 @@ import SwiftUI
     mutations = []
   }
 
-  private func enqueue(_ line: PilotLine, recordID:UInt64? = nil, edit:String? = nil, redact:Bool = false) {
+  private func stage(_ batch:[Mutation]) -> Bool {
+    guard vault != nil else { return false }
+    do {
+      try vault?.stage(batch.map { PendingDelivery($0.line,recordID:$0.recordID,edit:$0.edit,redact:$0.redact) })
+      return true
+    } catch {
+      issue = "Couldn’t save this change for delivery. Check the workspace and try again."
+      return false
+    }
+  }
+
+  private func retire(_ refs:Set<String>) {
+    do { try vault?.retire(refs) }
+    catch { issue = "Couldn’t update delivery status. Reconnect to check." }
+  }
+
+  private func append(_ ops:[Mutation]) {
+    let idle = sending == nil
+    for op in ops where awaiting.insert(op.ref).inserted { mutations.append(op) }
+    if idle { sendNext() }
+  }
+
+  private func enqueue(_ line:PilotLine, recordID:UInt64? = nil, edit:String? = nil, redact:Bool = false) {
     let op = Mutation(line:line,recordID:recordID,edit:edit,redact:redact)
     guard !awaiting.contains(op.ref) else { issue = "Waiting for the current change."; return }
-    awaiting.insert(op.ref)
-    mutations.append(op)
-    if mutations.count == 1 { sendNext() }
+    if stage([op]) { append([op]) }
+  }
+
+  // First consume every page of committed revisions. A missing receipt can
+  // mean success, and a newer correction or tombstone must always win.
+  func restoreDeliveries() {
+    guard reconciled, let roster, let store = vault?.store, store.me == roster.me,
+          pendingHost == nil, broadcasting == nil, sending == nil else { return }
+    var batch:[Mutation] = []
+    var skip = Set<String>()
+    for item in store.deliveries ?? [] {
+      let line = item.line
+      if store.tombstones?[item.ref] != nil { skip.insert(item.ref); continue }
+      if let base = line.revision {
+        guard let saved = store.lines[line.id], saved.room == line.room, saved.revision == base,
+              saved.readers == line.readers, (saved.expires ?? 0) > UInt64(Date().timeIntervalSince1970) else {
+          skip.insert(item.ref)
+          issue = "A shared phrase changed or expired. Review it before editing again."
+          continue
+        }
+        batch.append(Mutation(line:saved,recordID:nil,edit:item.edit,redact:item.redact))
+        continue
+      }
+      if store.lines[line.id] != nil { skip.insert(item.ref); continue }
+      guard roster.interrupted == line.room || roster.joined?.id == line.room else {
+        guard roster.recovery == 1 else {
+          issue = "Update the relay and reconnect to resume sharing. Pending phrases are saved on this Mac."
+          return
+        }
+        skip.insert(item.ref)
+        issue = "Sharing ended before delivery. Unsent speech remains on this Mac."
+        continue
+      }
+      do {
+        guard let id = item.recordID, let text = try deliverySource(id),
+              fingerprint(text) == item.digest, canShareLocal?(id,text) == true else {
+          skip.insert(item.ref)
+          issue = "Skipped a phrase that changed or was removed before sharing."
+          continue
+        }
+        let original = PilotLine(nonce:line.nonce,room:line.room,sender:line.sender,text:text,
+                                 date:line.date,readers:line.readers,title:line.title)
+        batch.append(Mutation(line:original,recordID:id,edit:nil,redact:false))
+      } catch {
+        issue = "Open the local library to resume delivery."
+        return
+      }
+    }
+    // A new socket can supersede the old one before its disconnect callback.
+    // Close that orphaned recorder only after its durable backlog drains.
+    if let room = roster.joined, room.recorder == roster.me { leaving = true }
+    if !skip.isEmpty { retire(skip) }
+    append(batch)
   }
 
   func correct(_ line:PilotLine, text:String) {
@@ -87,13 +175,13 @@ import SwiftUI
       if staleSource(op) {
         issue = "Skipped a phrase that changed or was removed before sharing."
         awaiting.remove(op.ref)
+        retire([op.ref])
         mutations.removeFirst()
         continue
       }
       do {
         guard let roster, let command = try vault?.documentCommand(op.line,roster:roster,
           edit:op.edit,redact:op.redact) else { throw PilotError.invalid }
-        if let record = op.recordID { try vault?.linkDocument(op.line,recordID:record) }
         receiptTimeout = Task { [weak self] in
           try? await Task.sleep(for:.seconds(15))
           guard !Task.isCancelled, let self, self.sending?.ref == op.ref else { return }
@@ -105,18 +193,24 @@ import SwiftUI
       } catch {
         issue = op.line.revision == nil ? "A phrase couldn’t be shared. It remains on this Mac."
                                       : "The phrase changed or couldn’t be updated. Review it and try again."
+        retire([op.ref])
         awaiting.remove(op.ref)
         mutations.removeFirst()
       }
     }
     mutations = []
     if leaving && awaiting.isEmpty, let room = roster?.joined { finishLeave(room) }
+    if reconciled, pendingCount == 0, let id = roster?.interrupted, closingRecovery != id {
+      closingRecovery = id
+      send(["action":"leave","room":id])
+    }
   }
 
   private func completeMutation() {
     guard let op = sending else { return }
     receiptTimeout?.cancel()
     receiptTimeout = nil
+    retire([op.ref])
     awaiting.remove(op.ref)
     mutations.removeFirst()
     sendNext()
@@ -180,6 +274,10 @@ import SwiftUI
   }
 
   func beginHosted(_ tags:Set<String>, title:String, local:UInt64, history:[Record] = []) {
+    guard pendingCount == 0, closingRecovery == nil else {
+      issue = "Wait for pending changes to sync before sharing another Steno."
+      return
+    }
     guard let roster, roster.joined == nil, entering == nil, !tags.isEmpty,
           !mic.active, !mic.finishing, broadcasting == nil, !leaving, !tags.contains(roster.me),
           tags.allSatisfy({ id in roster.member(id).map { vault?.verified($0) == true } == true }) else {
@@ -200,6 +298,10 @@ import SwiftUI
         (PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:record.text,date:record.date,
                    readers:room.readers,title:heading),record.id)
       }
+    guard stage(pendingHistory.map { Mutation(line:$0.0,recordID:$0.1,edit:nil,redact:false) }) else {
+      clearHost()
+      return
+    }
     entering = room
     wantsMic = false
     hostTimer = Task { [weak self] in
@@ -226,7 +328,7 @@ import SwiftUI
     hostedTitle = request.title
     approvedRoom = actual
     broadcasting = request.local
-    for (line,id) in pendingHistory { enqueue(line,recordID:id) }
+    append(pendingHistory.map { Mutation(line:$0.0,recordID:$0.1,edit:nil,redact:false) })
     pendingHistory = []
     if closingHost { leave(actual) }
   }
@@ -248,7 +350,11 @@ import SwiftUI
     let date = Date().addingTimeInterval(-Double(now - min(now,onset))/1000)
     let line = PilotLine(nonce:freshCode(),room:room.id,sender:roster.me,text:text,date:date,
                          readers:room.readers,title:title)
-    if pendingHost != nil { pendingHistory.append((line,recordID)) }
+    if pendingHost != nil {
+      if stage([Mutation(line:line,recordID:recordID,edit:nil,redact:false)]) {
+        pendingHistory.append((line,recordID))
+      }
+    }
     else { enqueue(line,recordID:recordID) }
   }
 
@@ -347,6 +453,7 @@ import SwiftUI
   }
 
   func stop() {
+    let interrupted = pendingCount > 0 || pendingHost != nil || broadcasting != nil
     generation = UUID()
     clearHost()
     resetLeave()
@@ -372,10 +479,12 @@ import SwiftUI
     inviteCopied = false
     pendingSenders.removeAll()
     reviewInvite = nil
-    if !awaiting.isEmpty { issue = "Some phrases were saved locally without delivery confirmation." }
+    if interrupted || !awaiting.isEmpty { issue = "Sharing interrupted. Reconnect to check delivery. New speech stays private." }
     awaiting.removeAll()
     clearDocuments()
     subscribed = false
+    reconciled = false
+    closingRecovery = nil
   }
   func connect(_ config: PilotConfig, invite: String) {
     stop()
@@ -508,6 +617,7 @@ import SwiftUI
       if vault?.api == bootstrap?.api { bootstrap = nil }
       if !pendingSenders.isEmpty { pendingSenders.formIntersection(next.members.map(\.id)) }
       roster = next
+      if next.interrupted == nil { closingRecovery = nil }
       connecting = false
       if next.documents == 1 && !subscribed {
         subscribed = true
@@ -525,6 +635,10 @@ import SwiftUI
         receiveDocument(phrase)
       }
       if let next = raw["next"] as? String, !next.isEmpty { send(["action":"documents","after":next]) }
+      else if raw["type"] as? String == "documents" && !reconciled {
+        reconciled = true
+        restoreDeliveries()
+      }
     case "conflict":
       if let op = sending, raw["id"] as? String == op.line.id, raw["room"] as? String == op.line.room {
         issue = "This phrase changed or expired. Check the latest version and try again."

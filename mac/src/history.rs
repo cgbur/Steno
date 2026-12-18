@@ -171,6 +171,17 @@ fn run(db: &mut Connection, q: &Value) -> Result<Value> {
     if q.get("source").is_some() || (captured && (op != "phrase" || elapsed < 0)) {
         return Err(invalid());
     }
+    if op == "deliverySource" && id > 0 {
+        let mut statement = db.prepare(
+            "SELECT id,parent,kind,body,wall,elapsed,removed,NULL FROM records
+             WHERE id=? AND kind='phrase' AND typed=0 AND removed=0
+               AND id IN (SELECT phrase FROM syncable WHERE phrase=?1)",
+        )?;
+        let rows = statement
+            .query_map([id], record)?
+            .collect::<Result<Vec<_>>>()?;
+        return Ok(json!({"rows":rows}));
+    }
     if op == "matchesPhrase" && id > 0 {
         let matches = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM records JOIN syncable ON id=phrase
@@ -768,6 +779,12 @@ END;";
             &mut db,
             &json!({"op":"note","unixMS":3,"id":1,"text":"personal"}),
         )?;
+        let source = json!({"op":"deliverySource","id":2});
+        assert_eq!(run(&mut db, &source)?["rows"][0]["text"], "before");
+        assert_eq!(
+            run(&mut db, &json!({"op":"deliverySource","id":3}))?["rows"],
+            json!([])
+        );
         let edit = json!({"op":"syncCorrection","id":2,"text":"after"});
         let remove = json!({"op":"syncRedaction","id":2});
         assert_eq!(run(&mut db, &edit)?["id"], 1);
@@ -776,6 +793,7 @@ END;";
             assert!(run(&mut db, &json!({"op":"syncRedaction","id":id}))?["id"].is_null());
         }
         assert_eq!(run(&mut db, &remove)?["id"], 1);
+        assert_eq!(run(&mut db, &source)?["rows"], json!([]));
         assert!(run(&mut db, &edit)?["id"].is_null());
         assert!(run(&mut db, &remove)?["id"].is_null());
         assert_eq!(

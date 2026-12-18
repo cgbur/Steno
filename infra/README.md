@@ -39,6 +39,8 @@ The installer creates the function once. If route deployment fails after creatio
 
 After the first installation, rebuild the ZIP as above. Keep a copy of the currently deployed ZIP in `infra/relay/target/.pilot-rollback/<lowercase SHA256 hex>.zip`. The upgrade script archives the candidate there for the next deployment. Use a deployment role scoped to the pilot with Lambda GetFunctionConfiguration, UpdateFunctionCode, InvokeFunction and DynamoDB DescribeTimeToLive. The probe expects an enrolled owner.
 
+Use `./test-ui.sh --delivery-check` from the repository root to run three disposable clients against the Rust rehearsal. It simulates a missing receipt, a recorder restart, an offline reader, a socket replacement and a redaction racing an edit. No cloud login or microphone is required.
+
 Run `python3 -B infra/test_upgrade.py` for isolated checks. With the intended profile, run `python3 infra/upgrade.py` for preflight. It compares the endpoint, OAuth client, table, TTL, runtime and rollback digest. A matching live version also gets a read-only probe. Run `python3 infra/upgrade.py --apply` in a quiet window to replace code using a revision precondition. An unsuccessful workspace probe triggers a rollback with another revision precondition. A transport error during upload or a conflicting deployment needs manual verification. Keep the old package and check the live digest before retrying. Never run the installation script over an existing function.
 
 A passing probe confirms table access and schema compatibility. Use the two-device check below for real sign-in, encrypted writes and reconnect.
