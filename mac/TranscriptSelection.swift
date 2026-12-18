@@ -50,9 +50,13 @@ struct SelectionBar: View {
     let rows = book.selectable
     let subset = rows.filter { selection.ids.contains($0.id) }
     HStack(spacing:12) {
-      Button(subset.count == rows.count ? "Deselect all" : book.more.contains(0) ? "Select loaded" : "Select all") {
+      Button(book.more.contains(0) ? "Select loaded" : "Select all") {
         selection.toggleAll(rows)
-      }.foregroundStyle(StageInk.accent)
+      }.foregroundStyle(StageInk.accent).disabled(subset.count == rows.count)
+      if !subset.isEmpty {
+        Button("Clear") { selection = TranscriptSelection(); selection.enabled = true }
+          .keyboardShortcut("a",modifiers:[.command,.shift]).help("Deselect all (⇧⌘A)")
+      }
       Text("\(subset.count) selected").foregroundStyle(.secondary).monospacedDigit()
       Spacer()
       Button { copying = true } label: {
@@ -103,6 +107,12 @@ struct SelectionBar: View {
   }
 }
 
+extension Record {
+  static func mostRecent(_ lhs:Record,_ rhs:Record)->Bool {
+    (lhs.unixMS,lhs.id) > (rhs.unixMS,rhs.id)
+  }
+}
+
 extension Notebook {
-  var selectable:[Record] { items.filter { $0.kind == "session" && $0.id != active } }
+  var selectable:[Record] { items.filter { $0.kind == "session" && $0.id != active }.sorted(by:Record.mostRecent) }
 }

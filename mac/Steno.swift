@@ -479,6 +479,7 @@ struct SessionView: View {
   private var messages: [Message] { conversations[room] ?? [] }
   @ViewState private var keyMonitor: Any?
   @ViewState private var zoom = 0
+  @ViewState private var railZoom = 1
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @ViewState private var ending = false
   @StateObject var mic = Microphone()
@@ -498,6 +499,7 @@ struct SessionView: View {
   }
 
   private var outputSource:TranscriptSource? {
+    if overview != nil, case .trim = savedMode { return nil }
     guard !selection.enabled, !demo, !output.busy, correction == nil,
           !cleaning, !pickingWorkspace, removeRequest == nil else { return nil }
     if let room = visibleSharedDocument { return .workspace(pilot,room) }
@@ -828,6 +830,15 @@ struct SessionView: View {
   func handleZoomKey(_ event: NSEvent) -> Bool {
     let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
     guard modifiers == .command || modifiers == [.command, .shift] else { return false }
+    if overview != nil, case .trim = savedMode, panel == nil {
+      switch event.charactersIgnoringModifiers {
+      case "+", "=": railZoom = min(3,railZoom+1)
+      case "-", "−": railZoom = max(0,railZoom-1)
+      case "0": railZoom = 1
+      default: return false
+      }
+      return true
+    }
     switch event.charactersIgnoringModifiers {
     case "+", "=": zoom = min(7, zoom + 1)
     case "-", "−": zoom = max(-3, zoom - 1)
@@ -884,21 +895,24 @@ struct SessionView: View {
       }
       Spacer()
       AccessIndicator(access: access)
-      if !demo && book.ready && !privateBusy && !book.selectable.isEmpty {
-        Button(selection.enabled ? "Done" : "Select") {
-          if selection.enabled { selection = TranscriptSelection() } else { selection.enabled = true }
-        }.buttonStyle(.plain).foregroundStyle(selection.enabled ? StageInk.accent : Color.primary)
-          .help(selection.enabled ? "Finish selection (Esc)" : "Select local transcripts (⌘-click or ⇧-click)")
-      }
-      if !selection.enabled && !demo && book.ready && !privateBusy && !book.items.isEmpty {
-        Button { cleaning = true } label: { Image(systemName:"ellipsis.circle").font(.title3) }
-          .buttonStyle(.plain).help("Manage transcripts")
-          .accessibilityLabel("Manage transcripts")
-      }
-      if acceptsImport {
-        StageButton(label:wide ? "Import" : "Import recording (⌘O)",
-                    icon:"square.and.arrow.down",iconOnly:!wide,perform:chooseRecording)
-          .help("Import recording (⌘O)")
+      if selection.enabled {
+        StageButton(label:"Done",icon:"checkmark") { selection = TranscriptSelection() }.help("Finish selection (Esc)")
+      } else if !demo && book.ready && !privateBusy && (acceptsImport || !book.items.isEmpty) {
+        Menu {
+          if acceptsImport { Button("Import recording…",systemImage:"square.and.arrow.down",action:chooseRecording) }
+          if !book.selectable.isEmpty {
+            Button("Select local transcripts",systemImage:"checkmark.circle") { selection.enabled = true }
+          }
+          if !book.items.isEmpty {
+            Divider()
+            Button("Manage history…",systemImage:"calendar") { cleaning = true }
+          }
+        } label: {
+          Image(systemName:"ellipsis").font(.title3.weight(.medium)).frame(width:34,height:32)
+            .contentShape(Rectangle())
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+          .help("Library options · Import (⌘O), select or manage history")
+          .accessibilityLabel("Library options")
       }
       if !selection.enabled && canStartInHeader && speechSetup.ready {
         micButton
@@ -1104,7 +1118,7 @@ struct SessionView: View {
         }
       } else if book.ready {
         if selection.enabled { SelectionBar(book:book,selection:$selection) }
-        NotesView(book: book,selection:$selection,importing:imports.running,openSaved:{ savedMode = $1; overview = $0.id }, people: { item in tagging = item; panel = .people }, share: reviewLink,
+        NotesView(book: book,selection:$selection,importing:imports.running,canSelect:!privateBusy,openSaved:{ savedMode = $1; overview = $0.id }, people: { item in tagging = item; panel = .people }, share: reviewLink,
                   wide: wide, edit: edit, removePhrase:confirmRemoval,
                   incoming:pilot.incoming,openIncoming:openFromLibrary,
                   activeStatus:ending || mic.finishing ? "Finishing" : localTrack.status ?? (!mic.problem.isEmpty ? "Check Audio" : mic.active ? "Live" : "Paused"),
@@ -1252,7 +1266,7 @@ struct SessionView: View {
         }
       }
       .environmentObject(access).frame(minWidth: 740, minHeight: 540)
-      .modifier(HistoryRetention(book:book,blocked:selection.enabled || cleaning || panel != nil || privateBusy || demo || correction != nil))
+      .modifier(HistoryRetention(book:book,blocked:overview != nil || selection.enabled || cleaning || panel != nil || privateBusy || demo || correction != nil))
       .allowsHitTesting(panel == nil).accessibilityHidden(panel != nil)
       .overlay { overlay }
       .tint(StageInk.accent)
@@ -1439,7 +1453,7 @@ struct SessionView: View {
         }.padding(26).frame(maxWidth:900,maxHeight:.infinity).frame(maxWidth:.infinity)
           .background(ReadingPaper(reading:true))
       } else if let overview, book.ready, let item = book.items.first(where:{ $0.id == overview }) {
-        SavedOverview(item:item,book:book,pilot:pilot,back:{ self.overview = nil },mode:$savedMode,
+        SavedOverview(item:item,book:book,pilot:pilot,back:{ self.overview = nil },mode:$savedMode,railZoom:$railZoom,
                       edit:{ edit($0,parent:item.id) },redact:{ confirmRemoval($0,item.id) },
                       revoke:{ invalidateAccess(item.id) },link:{ reviewLink(item) })
           .environment(\.readingSize,18 + CGFloat(zoom)*1.5)

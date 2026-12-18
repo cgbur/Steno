@@ -123,13 +123,13 @@ struct PassageMap {
   }
   let blocks: [Block]
   let vertical: Bool
-  init(_ rows: [Message], width: CGFloat, fromStart: Bool = false) {
+  init(_ rows: [Message], width: CGFloat, fromStart: Bool = false, fullDetail: Bool = false) {
     vertical = fromStart
     let passages = Moment.group(rows.filter { $0.fixture == nil && !$0.entry.pending && $0.entry.speech })
     guard !passages.isEmpty, width > 0 else { blocks = []; return }
     // Leave space to distinguish paragraphs and still hit them with a pointer.
     let limit = max(1, Int(width / (fromStart ? 17 : 9)))
-    let n = min(limit,passages.count)
+    let n = fullDetail ? passages.count : min(limit,passages.count)
     var marks = [(Message,CGFloat,[CGFloat],[Message],CGFloat)]()
     // Only sample visible lines and their candidate phrases. Cache within
     // this layout pass, never across edits or redactions.
@@ -162,7 +162,7 @@ struct PassageMap {
       // phrases as the map gets denser without scrolling away the beginning.
       let phrases = passages[start..<end].flatMap(\.speech)
       let capacity = fromStart ? max(2,Int(width/CGFloat(n)/4)-1) : 8
-      let count = min(8,capacity,phrases.count)
+      let count = fullDetail ? phrases.count : min(8,capacity,phrases.count)
       let lines = (0..<count).map { j -> CGFloat in
         let span = phrases[(j*phrases.count/count)..<((j+1)*phrases.count/count)]
         let letters = span.reduce(0) { $0 + $1.entry.text.utf16.count }
@@ -250,6 +250,8 @@ struct PassageStrip: View {
   var excerptWidth: CGFloat? = nil
   var columnWidth: CGFloat = 42
   var speaking = false
+  var fullDetail = false
+  var latest = true
   @Environment(\.accessibilityReduceMotion) private var reduced
   @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
@@ -258,14 +260,14 @@ struct PassageStrip: View {
     GeometryReader { geo in
       let centered = vertical && columnWidth > 42
       let scale:CGFloat = centered ? 1.85 : 1
-      let map = PassageMap(rows,width:vertical ? max(1,geo.size.height - (centered ? 22 : 0))/scale : geo.size.width,fromStart:vertical)
+      let map = PassageMap(rows,width:vertical ? max(1,geo.size.height - (centered ? 22 : 0))/scale : geo.size.width,fromStart:vertical,fullDetail:fullDetail)
       let length = map.blocks.last.map { ($0.left + $0.width)*scale } ?? 0
       let topInset = centered ? max(0,(geo.size.height - length - 16)/2) : 0
       ZStack {
         Canvas { context,size in
           for block in map.blocks {
             let selected = preview.map { id in block.targets.contains { $0.id == id } }
-              ?? (block.first.id == map.blocks.last?.first.id)
+              ?? (latest && block.first.id == map.blocks.last?.first.id)
             let ink = selected && !centered ? StageInk.accent : Color.primary
             let opacity = selected ? (centered ? 0.63 : 0.95) : contrast == .increased ? 0.68 : 0.34
             let leading: CGFloat = vertical ? scale * block.width / CGFloat(block.lines.count) : 5.25
@@ -331,5 +333,120 @@ struct PassageStrip: View {
       }
       .accessibilityLabel("Transcript outline")
       .accessibilityHint("Hover to preview a passage or select it to read.")
+  }
+}
+
+// Keep complete paragraphs together. Appending text only changes the last
+// section, so earlier anchors stay put even as the document grows.
+struct OutlineSection: Identifiable {
+  let rows:[Message]
+  let height:CGFloat
+  var id:UInt64 { rows[0].id }
+  var anchor:Message {
+    rows.prefix(4).first { $0.entry.text.split(whereSeparator:\.isWhitespace).count >= 5 } ?? rows[0]
+  }
+  var excerpt:String {
+    let text = anchor.entry.text
+    let words = text.split(whereSeparator:\.isWhitespace)
+    return words.prefix(7).joined(separator:" ") + (words.count > 7 ? "…" : "")
+  }
+
+  static func make(_ rows:[Message])->[Self] {
+    let blocks = Moment.group(rows)
+    return stride(from:0,to:blocks.count,by:6).compactMap { offset in
+      let group = blocks[offset..<min(offset+6,blocks.count)]
+      let lines = group.flatMap(\.speech)
+      guard !lines.isEmpty else { return nil }
+      // Reserve space for every stroke, including uneven paragraph lengths.
+      let gap = zip(lines,lines.dropFirst()).reduce(CGFloat(0)) { total,pair in
+        total + min(0.95,max(0,CGFloat(pair.1.date.timeIntervalSince(pair.0.date)-16)/26))*15
+      }
+      let units = 8*CGFloat(group.count) + 5.6*CGFloat(lines.count) + gap
+      return Self(rows:lines,height:ceil(22 + 1.85*units))
+    }
+  }
+}
+
+private struct OutlineStrip:View {
+  let section:OutlineSection
+  let read:(Message)->Void
+  let column:CGFloat
+  let aside:CGFloat
+  let speaking:Bool
+  let latest:Bool
+  @ViewState private var preview:UInt64?
+
+  var body:some View {
+    PassageStrip(rows:section.rows,preview:$preview,read:read,vertical:true,
+                 excerptWidth:aside,columnWidth:column,speaking:speaking && latest,
+                 fullDetail:true,latest:latest)
+      .frame(height:section.height)
+  }
+}
+
+struct ScrollingOutline:View {
+  let rows:[Message]
+  let read:(Message)->Void
+  let column:CGFloat
+  let aside:CGFloat
+  var live = false
+  var speaking = false
+  @ViewState private var follow = true
+  @ViewState private var away = false
+  @Environment(\.accessibilityReduceMotion) private var reduced
+
+  var body:some View {
+    let sections = OutlineSection.make(rows)
+    GeometryReader { geo in
+      ScrollViewReader { proxy in
+        ScrollView {
+          LazyVStack(spacing:0) {
+            if sections.isEmpty {
+              PassageStrip(rows:[],preview:.constant(nil),read:read,vertical:true,columnWidth:column,speaking:speaking)
+                .frame(height:38)
+            }
+            ForEach(sections) { section in
+              VStack(spacing:0) {
+                if sections.count > 1 {
+                  Button { read(section.anchor) } label: {
+                    HStack(spacing:10) {
+                      Text(clock(section.anchor.entry.ms)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                      Text(verbatim:section.excerpt).font(.system(size:15,weight:.medium,design:.serif))
+                        .lineLimit(1).foregroundStyle(.primary.opacity(0.78))
+                    }.padding(.horizontal,10).frame(height:32).contentShape(Rectangle())
+                  }.buttonStyle(TranscriptRowStyle()).padding(.top,14).help("Read from this phrase")
+                }
+                OutlineStrip(section:section,read:read,column:column,aside:aside,
+                             speaking:speaking,latest:section.id == sections.last?.id)
+              }.frame(maxWidth:.infinity)
+            }
+            Color.clear.frame(height:1).id("outline-end")
+          }.frame(minHeight:geo.size.height)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .onScrollPhaseChange { _,phase in
+          if phase == .interacting || phase == .tracking { follow = false }
+          if phase == .idle && !away { follow = true }
+        }
+        .onScrollGeometryChange(for:Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 28 } action:{ _,far in
+          away = far
+          if !far { follow = true }
+        }
+        .onChange(of:rows.last?.id,initial:true) { old,_ in
+          guard live, follow else { return }
+          DispatchQueue.main.async {
+            guard follow else { return }
+            withAnimation(reduced || old == nil ? nil : .easeOut(duration:0.35)) {
+              proxy.scrollTo("outline-end",anchor:.bottom)
+            }
+          }
+        }
+        .overlay(alignment:.bottomTrailing) {
+          if live && !follow && away {
+            FollowLive { follow = true; proxy.scrollTo("outline-end",anchor:.bottom) }
+          }
+        }
+      }
+    }
   }
 }

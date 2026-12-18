@@ -16,9 +16,32 @@ struct RangeReview {
     }
   }
 
-  mutating func clear() { selected.removeAll(); anchor = nil }
+  private var prior: [(Set<Int>,Int?)] = []
+  var canUndo:Bool { !prior.isEmpty }
+  private mutating func remember() {
+    if prior.count >= 24 { prior.removeFirst() }
+    prior.append((selected,anchor))
+  }
+
+  mutating func undo() {
+    guard let state = prior.popLast() else { return }
+    selected = state.0
+    anchor = state.1
+  }
+
+  mutating func clear() { remember(); selected.removeAll(); anchor = nil }
+
+  mutating func stroke(from start:Int,to end:Int,extending:Bool = false) {
+    guard rows.indices.contains(start), rows.indices.contains(end) else { return }
+    if start == end { toggle(start,extending:extending); return }
+    remember()
+    let range = min(start,end)...max(start,end)
+    if selected.contains(start) { selected.subtract(range); anchor = nil }
+    else { selected.formUnion(range); anchor = end }
+  }
 
   mutating func toggle(_ index:Int, extending:Bool = false) {
+    remember()
     if extending, let anchor {
       selected.formUnion(min(anchor,index)...max(anchor,index))
     } else if !selected.insert(index).inserted {
@@ -29,7 +52,9 @@ struct RangeReview {
     anchor = index
   }
 
-  mutating func selectTail(_ start:Int) {
+  mutating func selectTail(_ start:Int,replace:Bool = false) {
+    remember()
+    if replace { selected.removeAll() }
     selected.formUnion(start..<rows.count)
     anchor = start
   }
@@ -41,6 +66,7 @@ struct RangeReview {
   }
 
   func matching(_ query:String, whole:Bool = false) -> [Int] {
+    if query.isEmpty { return Array(rows.indices) }
     let ignored = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
     let term = query.trimmingCharacters(in:ignored)
     if whole && !term.isEmpty {
@@ -52,6 +78,7 @@ struct RangeReview {
   }
 
   mutating func addMatches(_ matches:[Int]) {
+    remember()
     selected.formUnion(matches)
     anchor = nil
   }
@@ -61,6 +88,7 @@ struct RangeReview {
 
 struct RangeEditor: View {
   @ViewState var review: RangeReview
+  @Binding var zoom:Int
   let cancel: ()->Void
   let commit: ([Message]) throws -> Void
   @ViewState private var query = ""
@@ -68,6 +96,7 @@ struct RangeEditor: View {
   @ViewState private var whole = false
   @ViewState private var confirming = false
   @ViewState private var stale = false
+  @ViewState private var visible = Set<Int>()
   private var count: String {
     let n = review.selected.count
     return "\(n) " + (n == 1 ? "phrase" : "phrases")
@@ -76,6 +105,7 @@ struct RangeEditor: View {
   var body:some View {
     let filtered = !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
     let indices = reviewing ? review.selected.sorted() : review.matching(filtered ? query : "",whole:whole)
+    let hidden = filtered && !reviewing && !review.selected.isSubset(of:indices)
     VStack(spacing:0) {
       HStack {
         StageButton(label:"Back to transcript",icon:"chevron.left",iconOnly:true,perform:cancel)
@@ -103,7 +133,7 @@ struct RangeEditor: View {
             Button("Select matches") { review.addMatches(indices) }.disabled(indices.isEmpty)
           } else {
             ViewThatFits(in:.horizontal) {
-              Text("Click a phrase, then Shift-click to extend.")
+              Text("Click to toggle · Shift-click for a range")
               Text("Shift-click to extend")
             }.foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength:4)
@@ -115,7 +145,7 @@ struct RangeEditor: View {
                 let start = review.tail(minutes:minutes)
                 Button(minutes == 1 ? "Last minute" : "Last \(minutes) minutes") {
                   if let start {
-                    review.selectTail(start)
+                    review.selectTail(start,replace:true)
                     reader.scrollTo(start,anchor:.top)
                   }
                 }.disabled(start == nil)
@@ -123,43 +153,63 @@ struct RangeEditor: View {
             }.fixedSize()
           }
         }.font(.callout).frame(height:40).padding(.horizontal,30)
-        if !reviewing && !filtered && review.rows.count > 5 {
-          PhraseMap(rows:review.rows,selected:review.selected,jump:{ reader.scrollTo($0,anchor:.center) },
-                    mark:{ review.addMatches(Array($0)) })
-        }
         Divider()
-        ScrollView {
-          LazyVStack(spacing:3) {
-            if indices.isEmpty { Text("No matching phrases").foregroundStyle(.secondary).padding() }
-            ForEach(indices,id:\.self) { i in
-              RangePhrase(row:review.rows[i],checked:review.selected.contains(i),
-                          extend:!reviewing && !filtered && review.anchor != nil && i != review.anchor) { extend in
-                review.toggle(i,extending:!filtered && !reviewing && extend)
-                if review.selected.isEmpty { reviewing = false }
-              }.id(i)
+        HStack(spacing:0) {
+          ScrollView {
+            LazyVStack(spacing:3) {
+              if indices.isEmpty { Text("No matching phrases").foregroundStyle(.secondary).padding() }
+              ForEach(indices,id:\.self) { i in
+                RangePhrase(row:review.rows[i],checked:review.selected.contains(i),
+                            extend:!reviewing && !filtered && review.anchor != nil && i != review.anchor) { extend in
+                  review.toggle(i,extending:!filtered && !reviewing && extend)
+                  if review.selected.isEmpty { reviewing = false }
+                }.id(i)
+              }
+            }.scrollTargetLayout().padding(.vertical,12).padding(.horizontal,14).frame(maxWidth:830).frame(maxWidth:.infinity)
+          }
+          .onScrollTargetVisibilityChange(idType:Int.self,threshold:0.2) { ids in if !filtered && !reviewing { visible = Set(ids) } }
+          .onAppear { if let i = review.anchor { reader.scrollTo(i,anchor:.top) } }
+          .onChange(of:whole) { _,_ in if let i = indices.first { reader.scrollTo(i,anchor:.top) } }
+          .onChange(of:query) { _,_ in if let i = indices.first { reader.scrollTo(i,anchor:.top) } }
+          .onChange(of:reviewing) { _,value in
+            if let i = value ? indices.first : indices.first(where:review.selected.contains) { reader.scrollTo(i,anchor:.top) }
+          }
+          if !reviewing && !filtered && review.rows.count > 1 {
+            Divider()
+            PhraseMap(rows:review.rows,selected:review.selected,visible:visible,zoom:$zoom) { start,end,extend in
+              review.stroke(from:start,to:end,extending:extend)
+              reader.scrollTo(end,anchor:.center)
             }
-          }.padding(.vertical,12).padding(.horizontal,20).frame(maxWidth:830).frame(maxWidth:.infinity)
-        }
-        .onAppear { if let i = review.anchor { reader.scrollTo(i,anchor:.top) } }
-        .onChange(of:whole) { _,_ in if let i = indices.first { reader.scrollTo(i,anchor:.top) } }
-        .onChange(of:query) { _,_ in if let i = indices.first { reader.scrollTo(i,anchor:.top) } }
-        .onChange(of:reviewing) { _,value in
-          if let i = value ? indices.first : indices.first(where:review.selected.contains) { reader.scrollTo(i,anchor:.top) }
+          }
         }
       }
       Divider()
       HStack(spacing:8) {
+        if review.canUndo {
+          Button {
+            review.undo()
+            if review.selected.isEmpty { reviewing = false }
+          } label: { Image(systemName:"arrow.uturn.backward").frame(width:28,height:30) }
+            .buttonStyle(TranscriptRowStyle())
+            .help("Undo selection").accessibilityLabel("Undo selection")
+        }
         if review.selected.isEmpty {
-          Label("Only on this Mac",systemImage:"lock").foregroundStyle(.secondary)
+          Text("Only on this Mac").foregroundStyle(.secondary).lineLimit(1)
         } else {
           Text(count).monospacedDigit().fixedSize()
           Button("Clear") { review.clear(); reviewing = false }.buttonStyle(.plain).foregroundStyle(StageInk.accent)
-          StageButton(label:reviewing ? "Show all" : "Review",icon:reviewing ? "list.bullet" : "checklist",
-                      iconOnly:false,selected:reviewing) { reviewing.toggle() }
+            .keyboardShortcut("a",modifiers:[.command,.shift]).help("Deselect all (⇧⌘A)")
+          if !hidden {
+            StageButton(label:reviewing ? "Show all" : "Review",icon:reviewing ? "list.bullet" : "checklist",
+                        selected:reviewing) { reviewing.toggle() }
+          }
         }
         Spacer(minLength:0)
         Button("Cancel",action:cancel).buttonStyle(.plain).padding(.horizontal,6)
-        StageButton(label:"Redact…",icon:"scissors",destructive:true) { confirming = true }
+        StageButton(label:hidden ? "Review all" : "Redact…",icon:hidden ? "checklist" : "scissors",destructive:!hidden) {
+          if hidden { reviewing = true }
+          else { confirming = true }
+        }
           .disabled(review.selected.isEmpty)
       }.padding(.horizontal,24).padding(.vertical,14)
     }
@@ -209,57 +259,91 @@ private struct RangePhrase: View {
   }
 }
 
-// One slot per phrase. The strip is a map of transcript order, so a long
-// silence doesn't make short, adjacent phrases impossible to reach.
+// A fixed hit area for every phrase, even if there are thousands. Keep the
+// rail scrollable independently, and align it when the text viewport changes.
 private struct PhraseMap: View {
   let rows:[Message]
   let selected:Set<Int>
-  let jump:(Int)->Void
-  let mark:(ClosedRange<Int>)->Void
+  let visible:Set<Int>
+  @Binding var zoom:Int
+  let mark:(Int,Int,Bool)->Void
   @ViewState private var hovered:Int?
   @ViewState private var drag:ClosedRange<Int>?
+  @ViewState private var subtract = false
+  @ViewState private var railCenter = 0
+  private var pitch:CGFloat { [8,14,22,32][zoom] }
+  private var center:Int { ((visible.min() ?? 0) + (visible.max() ?? 0))/2 }
+
+  private func index(_ y:CGFloat)->Int {
+    max(0,min(rows.count-1,Int(y/pitch)))
+  }
+
+  private func bar(_ i:Int)->some View {
+    let active = drag?.contains(i) == true ? !subtract : selected.contains(i)
+    let color:Color = active ? StageInk.accent : .secondary
+    let fraction = min(1,0.22 + sqrt(Double(rows[i].entry.text.utf8.count)/240))
+    return HStack(spacing:5) {
+      Capsule().fill(visible.contains(i) ? StageInk.accent.opacity(0.7) : Color.clear).frame(width:2)
+      Capsule().fill(color.opacity(active || hovered == i ? 1 : visible.contains(i) ? 0.62 : 0.28))
+        .frame(width:CGFloat(fraction)*55,height:min(7,pitch*0.44))
+      Spacer(minLength:0)
+    }.frame(width:68,height:pitch).contentShape(Rectangle())
+      .accessibilityElement(children:.ignore)
+      .accessibilityLabel(clock(rows[i].entry.ms) + " " + rows[i].entry.text)
+      .accessibilityAddTraits(active ? [.isButton,.isSelected] : .isButton)
+      .accessibilityAction { mark(i,i,false) }
+  }
 
   var body:some View {
-    GeometryReader { geo in
-      let width = max(1,geo.size.width)
-      let step = width / CGFloat(rows.count)
-      let index:(CGFloat)->Int = { min(rows.count-1,max(0,Int($0 / step))) }
-      Canvas { context,size in
-        for i in rows.indices {
-          let height = min(22,6 + CGFloat(rows[i].entry.text.utf8.count)/7)
-          let rect = CGRect(x:CGFloat(i)*step,y:(size.height-height)/2,width:max(1,step*0.70),height:height)
-          let color = drag?.contains(i) == true || selected.contains(i) ? StageInk.accent : Color.secondary.opacity(0.38)
-          context.fill(Path(roundedRect:rect,cornerRadius:min(2,step/3)),with:.color(color))
-        }
-        if let hovered {
-          context.fill(Path(CGRect(x:(CGFloat(hovered)+0.35)*step,y:0,width:2,height:size.height)),with:.color(.primary))
-        }
-      }.contentShape(Rectangle())
-        .onContinuousHover { phase in
-          if case .active(let point) = phase { hovered = index(point.x) }
-          else { hovered = nil }
-        }
-        .gesture(DragGesture(minimumDistance:0).onChanged { value in
-          let a = index(value.startLocation.x), b = index(value.location.x)
-          hovered = b
-          drag = min(a,b)...max(a,b)
-        }.onEnded { value in
-          let a = index(value.startLocation.x), b = index(value.location.x)
-          if abs(value.translation.width) > 4 && a != b { mark(min(a,b)...max(a,b)) }
-          drag = nil
-          jump(b)
-        })
+    ScrollViewReader { proxy in
+      VStack(spacing:4) {
+        HStack(spacing:2) {
+          Button { zoom -= 1 } label: { Image(systemName:"minus").frame(width:30,height:27) }
+            .disabled(zoom == 0).help("Zoom out (⌘−)").accessibilityLabel("Zoom out")
+          Button { zoom += 1 } label: { Image(systemName:"plus").frame(width:30,height:27) }
+            .disabled(zoom == 3).help("Zoom in (⌘+)").accessibilityLabel("Zoom in")
+        }.buttonStyle(TranscriptRowStyle())
+        Text(clock(rows[hovered ?? railCenter].entry.ms))
+          .font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.bottom,5)
+        ScrollView {
+          LazyVStack(spacing:0) {
+            ForEach(rows.indices,id:\.self) { i in bar(i).id("rail-\(i)") }
+          }.contentShape(Rectangle())
+            .onContinuousHover { phase in
+              if case .active(let point) = phase { hovered = index(point.y) }
+              else { hovered = nil }
+            }
+            .gesture(DragGesture(minimumDistance:0).onChanged { value in
+              let a = index(value.startLocation.y), b = index(value.location.y)
+              hovered = b
+              subtract = selected.contains(a)
+              drag = min(a,b)...max(a,b)
+            }.onEnded { value in
+              let a = index(value.startLocation.y), b = index(value.location.y)
+              drag = nil
+              let end = abs(value.translation.height) < 3 ? a : b
+              mark(a,end,NSEvent.modifierFlags.contains(.shift))
+            })
+        }.scrollBounceBehavior(.basedOnSize)
+          .onScrollGeometryChange(for:Int.self) { index($0.visibleRect.midY) } action:{ _,i in railCenter = i }
+          .onChange(of:center,initial:true) { _,i in
+            if drag == nil && hovered == nil { proxy.scrollTo("rail-\(i)",anchor:.center) }
+          }
+          .onChange(of:zoom) { _,_ in
+            let focus = hovered ?? railCenter
+            hovered = nil
+            DispatchQueue.main.async { proxy.scrollTo("rail-\(focus)",anchor:.center) }
+          }
+      }.padding(.top,8).padding(.bottom,12).frame(width:92)
         .overlay(alignment:.topLeading) {
-          if let hovered, rows.indices.contains(hovered) {
-            let phrase = rows[hovered]
-            HStack(spacing:10) {
-              Text(clock(phrase.entry.ms)).monospacedDigit().foregroundStyle(StageInk.accent)
-              Text(verbatim:phrase.entry.text).lineLimit(1)
-            }.font(.callout).padding(9).background(.regularMaterial,in:RoundedRectangle(cornerRadius:9))
-              .allowsHitTesting(false).offset(y:32)
+          if let hovered {
+            Text(verbatim:rows[hovered].entry.text).font(.callout).lineLimit(4)
+              .padding(12).frame(width:232,alignment:.leading)
+              .background(.regularMaterial,in:RoundedRectangle(cornerRadius:12))
+              .shadow(color:.black.opacity(0.09),radius:8,y:3)
+              .offset(x:-240,y:10).allowsHitTesting(false)
           }
         }
-        .accessibilityLabel("Phrase map. Click to jump, drag to select.")
-    }.frame(height:26).padding(.horizontal,30).padding(.bottom,9).zIndex(2)
+    }
   }
 }

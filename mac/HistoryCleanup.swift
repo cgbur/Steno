@@ -158,7 +158,7 @@ struct HistoryCleanup: View {
 
   var body: some View {
     VStack(alignment:.leading,spacing:18) {
-      Text("Manage Stenos").font(.system(size:26,weight:.medium,design:.serif))
+      Text("Manage history").font(.system(size:26,weight:.medium,design:.serif))
       Picker("Cleanup",selection:$mode) {
         Text("Automatic").tag(Mode.automatic)
         Text("Before date").tag(Mode.before)

@@ -11,13 +11,13 @@ struct SavedOverview: View {
   @ObservedObject var pilot: Pilot
   let back: () -> Void
   @Binding var mode: SavedMode
+  @Binding var railZoom:Int
   let edit: (Message) -> Void
   let redact: (Message) -> Void
   let revoke: () -> Void
   @ViewState private var blocks: [Moment] = []
   @ViewState private var revisionID = UUID()
   let link: () -> Void
-  @ViewState private var preview: UInt64?
   @ViewState private var rows: [Message] = []
   @ViewState private var records: [UInt64:Record] = [:]
   @ViewState private var loaded: Int?
@@ -97,11 +97,11 @@ struct SavedOverview: View {
         if rows.count <= 4 { Spacer(minLength:0) }
         GeometryReader { geo in
           let width = min(216,max(96,geo.size.width*0.30))
-          PassageStrip(rows:rows,preview:$preview,read:{ phrase in
+          ScrollingOutline(rows:rows,read:{ phrase in
             if let record = records[phrase.id] { mode = .reading(record.id) }
-          },vertical:true,excerptWidth:min(290,max(142,(geo.size.width-width)/2-22)),columnWidth:width)
+          },column:width,aside:min(290,max(142,(geo.size.width-width)/2-22)))
           .frame(maxWidth:.infinity,maxHeight:.infinity)
-        }.frame(maxHeight:rows.count <= 4 ? 132 : .infinity).padding(.vertical,rows.count <= 4 ? 0 : 32)
+        }.frame(maxHeight:rows.count <= 4 ? OutlineSection.make(rows).first?.height : .infinity).padding(.vertical,rows.count <= 4 ? 0 : 32)
         if rows.count <= 4, let first = rows.first, let record = records[first.id] {
           Button { mode = .reading(record.id) } label: {
             Text(verbatim:first.entry.text).font(.system(size:24,design:.serif))
@@ -116,7 +116,7 @@ struct SavedOverview: View {
   var body:some View {
     Group {
       if case .trim(let start) = mode, !rows.isEmpty {
-        RangeEditor(review:RangeReview(rows:rows,duration:item.ms,from:start),cancel:{ mode = .reading(start) }) { phrases in
+        RangeEditor(review:RangeReview(rows:rows,duration:item.ms,from:start),zoom:$railZoom,cancel:{ mode = .reading(start) }) { phrases in
           try book.changeSaved(item.id,phrases:phrases)
           revoke()
         }.id(revisionID)
@@ -125,7 +125,6 @@ struct SavedOverview: View {
     .background(ReadingPaper(reading:true))
     .task(id:book.revision) {
       let revision = book.revision, id = item.id
-      preview = nil
       failed = false
       let work = Task.detached(priority:.userInitiated) { try HistoryDB.records(id) }
       do {

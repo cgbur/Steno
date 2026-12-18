@@ -31,11 +31,11 @@ Files run one at a time. Each completed transcript appears in the encrypted libr
 
 Click a saved transcript to read and edit it on its own page. The chevron previews it inside the library. Click a timestamp for individual edits or **Redact from Here to End**.
 
-For several cuts, choose **Redact range** (scissors) or **… → Redact Range** in the library. Click phrases to toggle them, Shift-click to extend a selection, or drag across the phrase map. Click the map to jump. Each stroke represents a phrase in sequence. Use **Select last…** for a trailing interval based on phrase start times. Search and **Select matches** can add whole phrases containing the search text. Enable **Whole phrase** to isolate standalone matches such as “Thank you.” Review your selection and uncheck anything you want to keep.
+For several cuts, choose **Redact range** (scissors) or **… → Redact Range** in the library. Click a phrase or its stroke on the vertical map to toggle it. Shift-click extends the selection. Drag from an unselected stroke to add a range or from a selected one to remove it. Scroll the map independently and zoom with **⌘+** or **⌘−**. **⌘0** resets the zoom. Undo the last selection change or clear all with **⇧⌘A** before confirming. Use **Select last…** for a trailing interval based on phrase start times. Search and **Select matches** can add whole phrases containing the search text. Enable **Whole phrase** to isolate standalone matches such as “Thank you.” Review your selection and uncheck anything you want to keep.
 
 Bulk redaction permanently removes those phrases from the local transcript and its search index. It preserves timestamps, shared copies, original media and earlier exports. Use the shared transcript’s individual redaction action to update readers.
 
-Choose **Overview** on a saved recording or import. Hover to preview, click a line to read the passage or use **Transcript** to open the text. **⌘F** searches that recording. **⇧⌘C** copies the complete transcript and **⇧⌘S** saves a UTF-8 text file. Both commands work during capture, in Overview and on an expanded transcript, including earlier pages. You can also choose them from a saved transcript’s **…** menu. The commands use the most recently opened transcript when several are expanded.
+Choose **Overview** on a saved recording or import. Long outlines scroll automatically as you record. Scroll back to browse, then click the down arrow to return to live. Section labels use timestamped excerpts from your transcript. Hover to preview, click a line to read the passage or use **Transcript** to open the text. **⌘F** searches that recording. **⇧⌘C** copies the complete transcript and **⇧⌘S** saves a UTF-8 text file. Both commands work during capture, in Overview and on an expanded transcript, including earlier pages. You can also choose them from a saved transcript’s **…** menu. The commands use the most recently opened transcript when several are expanded.
 
 Live copy and save include finished phrases so far and leave capture running. **Settings → Copy and save** controls paragraph timestamps. A text file or clipboard copy is outside Steno’s encryption and cannot receive later edits or redactions.
 
@@ -45,7 +45,7 @@ In the connected Pilot, choose **Share** in Overview and confirm the verified re
 
 In **My transcripts**, click a title to open it. The highlighted header and outline enclose the whole transcript. Click the header again, use **Collapse transcript** at the end, or press Escape.
 
-Choose **Select** or ⌘-click a finished local transcript. Click to toggle more rows or ⇧-click to extend a range. **Copy** includes titles and dates in library order and respects the timestamp preference. **Delete** asks for confirmation and removes the selected local copies together. Workspace copies are unaffected. Selection is available when recording is stopped and excludes incoming transcripts. **Select loaded** covers only the rows loaded so far.
+Choose **… → Select local transcripts** or ⌘-click a finished local transcript. **⇧⌘A** clears your selection. The same **…** menu offers Import (**⌘O**) and Manage history. Click to toggle more rows or ⇧-click to extend a range. **Copy** includes titles and dates in library order and respects the timestamp preference. **Delete** asks for confirmation and removes the selected local copies together. Workspace copies are unaffected. Selection is available when recording is stopped and excludes incoming transcripts. **Select loaded** covers only the rows loaded so far.
 
 The centered recording outline highlights words in place. Violet marks full questions, amber marks numbers and times, and ember marks phrases like “I’ll send” or “let’s meet.” Hover over a line to see the matching words, then click to read the passage. The app uses punctuation, digits and a few English word patterns on this Mac. It samples representative phrases in long recordings.
 
@@ -81,7 +81,7 @@ In a connected development build, use **⌘N**, type a title and add verified re
 
 **Use test content.** The [one-recorder flow](docs/one-recorder.md) and [versioned relay](infra/relay/DOCUMENTS.md) run in the local test suite. Existing hosted pilots need a separate update. A workspace document lasts 30 days by default. An offline reader who misses that window can miss changes. Exports and independent copies can’t be recalled.
 
-Under **My transcripts**, choose a row’s **••• → Delete transcript** or **Manage Stenos** in Settings. Personal cleanup defaults to off. It offers a preview, a date cutoff or an optional automatic policy for completed local transcripts. Shared copies stay untouched.
+Under **My transcripts**, choose a row’s **••• → Delete transcript** or choose **… → Manage history** beside **New Steno**. Personal cleanup defaults to off. It offers a preview, a date cutoff or an optional automatic policy for completed local transcripts. Shared copies stay untouched.
 
 ## Developer examples
 

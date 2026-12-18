@@ -344,8 +344,8 @@ struct LiveStage<Leading:View,Trailing:View,Controls:View,Reading:View>: View {
             if headline != nil {
               let span = min(216,max(96,sheet.size.width*0.30))
               let aside = (sheet.size.width-span)/2
-              PassageStrip(rows:rows,preview:$preview,read:reveal,vertical:true,
-                           excerptWidth:min(290,max(142,aside-22)),columnWidth:span,speaking:speaking != nil)
+              ScrollingOutline(rows:rows,read:reveal,column:span,
+                               aside:min(290,max(142,aside-22)),live:true,speaking:speaking != nil)
                 .padding(.vertical,short ? 10 : 28)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
@@ -428,5 +428,19 @@ struct DemoTransport: View {
         if !Task.isCancelled { next() }
       }
     StageButton(label:"Next phrase",icon:"forward.end.fill",iconOnly:true,perform:next)
+  }
+}
+
+struct FollowLive: View {
+  let action: () -> Void
+  @ViewState private var hover = false
+  var body: some View {
+    Button(action:action) {
+      Image(systemName:"arrow.down").font(.system(size:15,weight:.semibold))
+        .foregroundStyle(hover ? StageInk.accent : .primary)
+        .frame(width:38,height:38).contentShape(Circle())
+    }.buttonStyle(.plain).modifier(CallBar())
+      .onHover { hover = $0 }.accessibilityLabel("Follow live").help("Follow live")
+      .padding(.trailing,24).padding(.bottom,22)
   }
 }

@@ -99,6 +99,7 @@ struct NotesView: View {
   @ObservedObject var book: Notebook
   @Binding var selection:TranscriptSelection
   var importing = false
+  var canSelect = true
   var openSaved: ((Record,SavedMode)->Void)? = nil
   let people: (Record) -> Void
   let share: (Record) -> Void
@@ -159,7 +160,7 @@ struct NotesView: View {
     return HStack(spacing:4) {
       Button {
         let flags = NSApp.currentEvent?.modifierFlags ?? []
-        if book.active == nil && (selection.enabled || flags.contains(.command) || flags.contains(.shift)) {
+        if canSelect && !importing && book.active == nil && (selection.enabled || flags.contains(.command) || flags.contains(.shift)) {
           selection.toggle(item.id,among:book.selectable,extending:flags.contains(.shift))
         } else if let openSaved { openSaved(item,.reading(nil)) }
         else { book.toggle(item) }
@@ -328,8 +329,10 @@ struct NotesView: View {
     if selection.enabled { return book.selectable.map(LibraryItem.local) }
     let local = book.items.filter { $0.id != book.active }.map(LibraryItem.local)
     let shared = incoming.filter { !$0.live }.map(LibraryItem.shared)
-    if shared.isEmpty { return local }
-    return (local+shared).sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
+    return (local+shared).sorted { lhs,rhs in
+      if case .local(let a) = lhs, case .local(let b) = rhs { return Record.mostRecent(a,b) }
+      return lhs.date == rhs.date ? lhs.id < rhs.id : lhs.date > rhs.date
+    }
   }
 
   func locate(_ id: UInt64) -> UInt64 {
@@ -424,15 +427,9 @@ struct NotesView: View {
           EmptyLibrary()
         }
       }
-      .safeAreaInset(edge: .bottom, spacing: 0) {
+      .overlay(alignment:.bottomTrailing) {
         if activeOnly && !following && awayFromEnd {
-          Button {
-            selected = nil; following = true; reader.scrollTo("last", anchor: .bottom)
-          } label: {
-            Label(book.active == nil ? "Latest" : "Follow live", systemImage: "arrow.down")
-              .font(.callout.weight(.medium))
-          }.buttonStyle(.borderless).padding(.vertical, 7)
-            .frame(maxWidth: .infinity).background(.background)
+          FollowLive { selected = nil; following = true; reader.scrollTo("last", anchor:.bottom) }
         }
       }
     }

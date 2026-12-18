@@ -508,6 +508,9 @@ extension SessionView {
     precondition(changed[0].entry.text == "Updated first sentence.")
     savedMode = .trim(all[116].id)
     await SessionCheck.render("range-editor",dark:true,short:true)
+    precondition(outputSource == nil && transcriptAction == nil)
+    precondition(handleZoomKey(SessionCheck.shortcut("=")) && railZoom == 2)
+    precondition(handleZoomKey(SessionCheck.shortcut("0")) && railZoom == 1)
     goBack()
     precondition(overview == id && savedMode == .reading(all[116].id))
     var cuts = RangeReview(rows:changed,duration:finished.ms)
@@ -516,6 +519,31 @@ extension SessionView {
     cuts.toggle(3)
     cuts.addMatches(cuts.matching("Proof 8 "))
     precondition(cuts.selected == Set([2,4,5,8]))
+    cuts.stroke(from:2,to:5)
+    precondition(cuts.selected == [8])
+    cuts.undo()
+    precondition(cuts.selected == [2,4,5,8])
+    cuts.stroke(from:8,to:8)
+    precondition(cuts.selected == [2,4,5])
+    cuts.stroke(from:30,to:20)
+    precondition(Set(20...30).isSubset(of:cuts.selected))
+    cuts.selectTail(110,replace:true)
+    precondition(cuts.selected == Set(110...120))
+    cuts.undo()
+    precondition(cuts.selected.contains(20))
+    var huge:[Message] = []
+    for i in 0..<900 {
+      let offset = UInt64(i) * 8000
+      let words = i % 7 == 0 ? String(repeating:"a",count:450) : "line"
+      let entry = Entry(id:UInt64(i+1),ms:offset,unixMS:offset,pending:false,text:words,speech:true)
+      huge.append(Message(entry:entry,author:""))
+    }
+    let parsed = OutlineSection.make(huge)
+    let targets = parsed.flatMap { section in
+      PassageMap(section.rows,width:(section.height-22)/1.85,fromStart:true,fullDetail:true).blocks.flatMap(\.targets)
+    }
+    precondition(targets.map(\.id) == huge.map(\.id))
+    precondition(parsed.count > 1 && parsed.last?.rows.last?.id == huge.last?.id)
     let thank = RangeReview(rows:["Thank you.","Thank you for your time.","THANK YOU!"].enumerated().map { index,text in
       Message(entry:Entry(id:UInt64(index+1),ms:0,unixMS:0,pending:false,text:text,speech:true),author:"")
     },duration:200_000)
@@ -599,6 +627,10 @@ extension SessionView {
   }
 
   @MainActor private func checkLibrary() async {
+    // Previous scenarios use wall-clock times that can interleave the
+    // fixed morning and afternoon rows in this temporary test database.
+    for existing in book.items { book.remove(existing.id) }
+    precondition(book.items.isEmpty)
     let samples: [(Int,Int,Int,String,String)] = [
       (3,10,1397,"Field recordings","We can get the quietest ten minutes just before the ferry comes in."),
       (2,14,3760,"Design critique","I keep coming back to that opening spread with the photograph on the left."),
@@ -646,6 +678,7 @@ extension SessionView {
     precondition(PassageHighlight.spans("That’s 25 minutes").first?.range.length == 10)
     precondition(PassageHighlight.spans("1 2 3 4 5 6 7").count == 3)
     let batch = Array(book.selectable.prefix(3))
+    precondition(batch.map(\.text) == samples.suffix(3).reversed().map { $0.3 })
     selection.toggle(batch[0].id,among:book.selectable,extending:false)
     selection.toggle(batch[2].id,among:book.selectable,extending:true)
     precondition(selection.ids == Set(batch.map(\.id)))
