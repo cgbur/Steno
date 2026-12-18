@@ -9,8 +9,7 @@ use std::sync::Mutex;
 #[path = "agent.rs"]
 pub(crate) mod agent;
 
-const SCHEMA: &str = "
-BEGIN IMMEDIATE;
+const RECORDS_V1: &str = "
 CREATE TABLE records (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  parent INTEGER REFERENCES records(id) ON DELETE CASCADE,
@@ -20,27 +19,87 @@ CREATE TABLE records (
  CHECK((kind='phrase')=(parent IS NOT NULL))
 );
 CREATE INDEX children ON records(parent,id);
-CREATE VIRTUAL TABLE terms USING fts5(body,tokenize='unicode61 remove_diacritics 2');
+PRAGMA user_version=1;
+PRAGMA application_id=1398031695;";
+
+const ADD_TYPED: &str = "
+ALTER TABLE records ADD COLUMN typed INTEGER NOT NULL DEFAULT 0
+ CHECK(typed=0 OR (typed=1 AND kind='phrase'));
+PRAGMA user_version=2;";
+
+// Both a rebuild and incremental updates must exclude the same rows. The view
+// supplies the original text to FTS5 without a separate terms_content table.
+const SEARCH_INDEX: &str = "
+CREATE VIEW searchable_records AS
+ SELECT id,body FROM records WHERE removed=0 AND body<>'';
+CREATE VIRTUAL TABLE terms USING fts5(body,content='searchable_records',content_rowid='id',
+ tokenize='unicode61 remove_diacritics 2');
 INSERT INTO terms(terms,rank) VALUES('secure-delete',1);
-CREATE TRIGGER added AFTER INSERT ON records WHEN new.body<>'' BEGIN
+CREATE TRIGGER added AFTER INSERT ON records WHEN new.removed=0 AND new.body<>'' BEGIN
  INSERT INTO terms(rowid,body) VALUES(new.id,new.body);
 END;
 CREATE TRIGGER revised AFTER UPDATE OF body,removed ON records BEGIN
- DELETE FROM terms WHERE rowid=old.id;
+ INSERT INTO terms(terms,rowid,body) SELECT 'delete',old.id,old.body WHERE old.removed=0 AND old.body<>'';
  INSERT INTO terms(rowid,body) SELECT new.id,new.body WHERE new.removed=0 AND new.body<>'';
 END;
-CREATE TRIGGER erased AFTER DELETE ON records BEGIN
- DELETE FROM terms WHERE rowid=old.id;
-END;
-PRAGMA user_version=1;
-PRAGMA application_id=1398031695;
-COMMIT;";
+CREATE TRIGGER erased AFTER DELETE ON records WHEN old.removed=0 AND old.body<>'' BEGIN
+ INSERT INTO terms(terms,rowid,body) VALUES('delete',old.id,old.body);
+END;";
+
+fn setup_history(db: &mut Connection, create: bool) -> Result<()> {
+    if !create {
+        // Validate the encrypted library before writing, including truncated files.
+        let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if app != 1398031695 || !matches!(version, 1..=3) {
+            return Err(invalid());
+        }
+        db.query_row("SELECT count(*) FROM records WHERE id=0", [], |_| Ok(()))?;
+        db.query_row("SELECT count(*) FROM terms WHERE rowid=0", [], |_| Ok(()))?;
+        if version == 3 {
+            db.prepare("SELECT typed FROM records LIMIT 0")?;
+            db.prepare("SELECT id,body FROM searchable_records LIMIT 0")?;
+            return Ok(());
+        }
+    }
+
+    // Recheck the version under the write lock. Replace only the derived
+    // index, and keep the old one intact on interruption or any error.
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if create {
+        tx.execute_batch(RECORDS_V1)?;
+    }
+    match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
+        1 => tx.execute_batch(ADD_TYPED)?,
+        2 => (),
+        3 => return tx.commit(),
+        _ => return Err(invalid()),
+    }
+    tx.prepare("SELECT typed FROM records LIMIT 0")?;
+    if !create {
+        tx.execute_batch(
+            "DROP TRIGGER added;
+             DROP TRIGGER revised;
+             DROP TRIGGER erased;
+             DROP TABLE terms;",
+        )?;
+    }
+    tx.execute_batch(SEARCH_INDEX)?;
+    if !create {
+        tx.execute_batch(
+            "INSERT INTO terms(terms) VALUES('rebuild');
+             INSERT INTO terms(terms,rank) VALUES('integrity-check',1);",
+        )?;
+    }
+    tx.execute_batch("PRAGMA user_version=3;")?;
+    tx.commit()
+}
 
 fn invalid() -> rusqlite::Error {
     rusqlite::Error::InvalidQuery
 }
 
-fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
+fn connect(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
     if create {
         std::fs::OpenOptions::new()
             .write(true)
@@ -49,7 +108,7 @@ fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
             .open(path)
             .map_err(|_| invalid())?;
     }
-    let mut db = Connection::open_with_flags(
+    let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
@@ -62,30 +121,12 @@ fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
         return Err(invalid());
     }
     db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
-    if create {
-        db.execute_batch(SCHEMA)?;
-    }
-    // Validate before any write on reopen, including files truncated to zero.
-    let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if app != 1398031695 || !matches!(version, 1 | 2) {
-        return Err(invalid());
-    }
-    db.query_row("SELECT count(*) FROM records WHERE id=0", [], |_| Ok(()))?;
-    db.query_row("SELECT count(*) FROM terms WHERE rowid=0", [], |_| Ok(()))?;
-    if version == 1 {
-        // V1 constrains all transcript children to kind='phrase'. Keep its
-        // foreign keys and FTS triggers intact. Never guess ownership of old notes.
-        let tx = db.transaction()?;
-        tx.execute_batch(
-            "ALTER TABLE records ADD COLUMN typed INTEGER NOT NULL DEFAULT 0
-            CHECK(typed=0 OR (typed=1 AND kind='phrase'));
-            PRAGMA user_version=2;",
-        )?;
-        tx.commit()?;
-    }
-    db.prepare("SELECT typed FROM records LIMIT 0")?;
-    // Additive side table. Earlier clients can still read the original schema.
+    Ok(db)
+}
+
+fn open(path: &Path, key: &[u8; 32], create: bool) -> Result<Connection> {
+    let mut db = connect(path, key, create)?;
+    setup_history(&mut db, create)?;
     // A mark never holds a second copy of the text.
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS people(
@@ -575,6 +616,145 @@ pub unsafe extern "C" fn st_history(input: *const c_char) -> *mut c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn has_body_copy(db: &Connection) -> Result<bool> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='terms_content')",
+            [],
+            |r| r.get(0),
+        )
+    }
+
+    const OLD_INDEX: &str = "
+CREATE VIRTUAL TABLE terms USING fts5(body,tokenize='unicode61 remove_diacritics 2');
+INSERT INTO terms(terms,rank) VALUES('secure-delete',1);
+CREATE TRIGGER added AFTER INSERT ON records WHEN new.body<>'' BEGIN
+ INSERT INTO terms(rowid,body) VALUES(new.id,new.body);
+END;
+CREATE TRIGGER revised AFTER UPDATE OF body,removed ON records BEGIN
+ DELETE FROM terms WHERE rowid=old.id;
+ INSERT INTO terms(rowid,body) SELECT new.id,new.body WHERE new.removed=0 AND new.body<>'';
+END;
+CREATE TRIGGER erased AFTER DELETE ON records BEGIN
+ DELETE FROM terms WHERE rowid=old.id;
+END;";
+
+    #[test]
+    fn migrate_search_index_once() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        for version in 1..=2 {
+            let path = dir.path().join(format!("v{version}"));
+            let key = [63; 32];
+            let db = connect(&path, &key, true)?;
+            db.execute_batch(RECORDS_V1)?;
+            if version == 2 {
+                db.execute_batch(ADD_TYPED)?;
+            }
+            db.execute_batch(OLD_INDEX)?;
+            db.execute_batch(
+                "BEGIN;
+                 INSERT INTO records(kind,body,wall) VALUES('session','',1);
+                 WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<900)
+                 INSERT INTO records(kind,parent,body,wall,elapsed)
+                   SELECT 'phrase',1,'Café at the lighthouse, temporary landing and passenger maps for the new ferry route '||x,x+1,x*8000 FROM n;
+                 INSERT INTO records(kind,parent,body,wall,removed) VALUES('phrase',1,'excluded',902,1);
+                 UPDATE records SET body='',removed=1 WHERE id=2;
+                 COMMIT;"
+            )?;
+            let used = |db: &Connection| -> Result<i64> {
+                db.query_row(
+                    "SELECT (page_count-freelist_count)*page_size
+                     FROM pragma_page_count,pragma_freelist_count,pragma_page_size",
+                    [],
+                    |r| r.get(0),
+                )
+            };
+            let count = |db: &Connection, term: &str| -> Result<i64> {
+                db.query_row(
+                    "SELECT count(*) FROM terms WHERE terms MATCH ?",
+                    [term],
+                    |r| r.get(0),
+                )
+            };
+            assert!(has_body_copy(&db)?);
+            let before = used(&db)?;
+            drop(db);
+            let mut db = open(&path, &key, false)?;
+            let after = used(&db)?;
+            println!("v{version} SQLCipher used bytes {before} -> {after}");
+            assert!(after < before);
+            assert!(!has_body_copy(&db)?);
+            assert_eq!(count(&db, "cafe AND light*")?, 899);
+            assert_eq!(count(&db, "excluded")?, 0);
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM records", [], |r| r.get::<_, i64>(0))?,
+                902
+            );
+            assert_eq!(
+                db.query_row(
+                    "SELECT v FROM terms_config WHERE k='secure-delete'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                1
+            );
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+                3
+            );
+            let changes = db.total_changes();
+            setup_history(&mut db, false)?;
+            assert_eq!(db.total_changes(), changes);
+            drop(db);
+            let db = open(&path, &key, false)?;
+            db.execute_batch(
+                "UPDATE records SET body='sunrise' WHERE id=1;
+               UPDATE records SET body='replacement' WHERE id=3;
+               UPDATE records SET body='',removed=1 WHERE id=4;
+               INSERT INTO terms(terms,rank) VALUES('integrity-check',1);",
+            )?;
+            assert_eq!(count(&db, "ferry")?, 897);
+            assert_eq!(count(&db, "sunrise OR replacement")?, 2);
+            db.execute_batch(
+                "DELETE FROM records WHERE id=1;
+               INSERT INTO terms(terms,rank) VALUES('integrity-check',1);",
+            )?;
+            assert_eq!(count(&db, "sunrise OR replacement OR ferry")?, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_index_upgrade_rolls_back() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = connect(&dir.path().join("fail"), &[56; 32], true)?;
+        db.execute_batch(RECORDS_V1)?;
+        db.execute_batch(OLD_INDEX)?;
+        db.execute_batch(
+            "INSERT INTO records(kind,body,wall) VALUES('note','sunrise',1);
+                          CREATE TABLE searchable_records(dummy);",
+        )?;
+        assert!(setup_history(&mut db, false).is_err());
+        assert!(has_body_copy(&db)?);
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        db.execute_batch("UPDATE records SET body='sunset' WHERE id=1;")?;
+        assert_eq!(
+            db.query_row(
+                "SELECT body FROM terms WHERE terms MATCH 'sunset'",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            "sunset"
+        );
+        db.execute_batch("DROP TABLE searchable_records;")?;
+        setup_history(&mut db, false)?;
+        assert!(!has_body_copy(&db)?);
+        Ok(())
+    }
+
     #[test]
     fn sync_is_scoped_idempotent_and_final() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();

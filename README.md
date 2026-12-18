@@ -130,6 +130,8 @@ The audio script uses installed macOS Samantha and Eddy (English US) voices and 
 
 ## Privacy and limits
 
+Starting in 0.2.18, the local search index reads transcript text from the original records. The first open upgrades the encrypted library to schema 3 in a single transaction. Steno verifies the rebuilt index before committing. A failed migration rolls back. Earlier app versions cannot open an upgraded database. Keep a backup of the closed library and its original Keychain key if you need to roll back. SQLite reuses freed pages for new recordings, so Finder may show the same file size.
+
 Microphone and optional selected-app audio are processed in memory. There is no cloud transcription fallback. Steno stores personal text, timestamps and the search index in `~/Library/Application Support/<bundle identifier>/notes.sqlite3`. Rust checks [SQLCipher](https://www.zetetic.net/sqlcipher/sqlcipher-api/) before using the database. A random 32-byte secret is kept in a [non-syncing Keychain item](https://developer.apple.com/documentation/security/ksecattrsynchronizable). An unavailable key or unreadable database blocks access. Keep the original file and key together. There is no recovery service. Local expiry is opt-in.
 
 Redaction removes local text from the live database, previews and search. It cannot recall copies or guarantee forensic erasure. Unlocked processes, backups, OS snapshots, swap and crash reports remain relevant. A copy placed on the clipboard is plaintext. Opening a link may launch a browser.
