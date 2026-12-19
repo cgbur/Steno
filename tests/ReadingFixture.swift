@@ -10,6 +10,7 @@ import CryptoKit
   let app: Pilot
   let room: PilotRoom
   var sample: PilotLine?
+  private var frames:[String:Any] = [:]
   init(_ app: Pilot, folder:URL) throws {
     self.app = app
     var source = try PilotVault(api:"demo",file:folder.appendingPathComponent("recorder"),key:SymmetricKey(size:.bits256))
@@ -26,14 +27,16 @@ import CryptoKit
     try source.identify(recording)
     try source.trust(b)
     try reader.identify(open)
-    try reader.trust(a)
     try reader.trust(c)
     writer = source
     app.useFixture(reader)
-    app.transport = { request in precondition(request["action"] as? String == "documents") }
-    var frame = try JSONSerialization.jsonObject(with:JSONEncoder().encode(open)) as! [String:Any]
-    frame["type"] = "workspace"
-    try app.receiveFixture(JSONSerialization.data(withJSONObject:frame))
+    app.transport = { [weak self] request in
+      guard let self, let action = request["action"] as? String else { return }
+      if action == "sync" { return }
+      precondition(action == "documents")
+      try! self.app.receiveFixture(JSONSerialization.data(withJSONObject:["type":"documents","phrases":Array(self.frames.values)]))
+    }
+    try connect()
     for (index, statement) in [
       "I walked the site yesterday. There’s a narrow path along the water that’s easy to miss from the road.",
       "Could we put a sign by the footbridge? I don’t want people to think they have to cross that whole field.",
@@ -45,6 +48,11 @@ import CryptoKit
       if index == 2 { sample = writer.store.lines[line.id] }
     }
   }
+  func connect() throws {
+    var frame = try JSONSerialization.jsonObject(with:JSONEncoder().encode(open)) as! [String:Any]
+    frame["type"] = "workspace"
+    try app.receiveFixture(JSONSerialization.data(withJSONObject:frame))
+  }
   func deliver(_ line:PilotLine, edit:String? = nil, remove:Bool = false) throws {
     let command = try writer.documentCommand(line,roster:recording,edit:edit,redact:remove)
     let boxes = command["boxes"] as! [String:String]
@@ -55,6 +63,7 @@ import CryptoKit
     }
     try writer.apply(projection(recording.me),roster:recording)
     let frame = try JSONSerialization.jsonObject(with:JSONEncoder().encode(projection(open.me)))
+    frames[line.id] = frame
     try app.receiveFixture(JSONSerialization.data(withJSONObject:["type":"phrase","phrase":frame]))
   }
 }
@@ -97,6 +106,12 @@ import CryptoKit
       joined:[recorder.id],recorder:recorder.id)
     try workspace([requested])
     try remote.identify(viewer)
+  }
+
+  func acknowledgeLeave() throws {
+    let op = queue.removeFirst()
+    precondition(op["action"] as? String == "leave" && queue.isEmpty)
+    try workspace([])
   }
 
   var viewer: PilotRoster {

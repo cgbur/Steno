@@ -69,7 +69,7 @@ impl Fixture {
                         self.documents.insert(doc.room.clone(), doc);
                         notify = true;
                     }
-                    Effect::Documents { after, subscribed } => {
+                    Effect::Documents { page, subscribed } => {
                         if subscribed {
                             self.space.version += 1;
                             frames.push(json!([s, self.space.view(&id)]));
@@ -80,13 +80,21 @@ impl Fixture {
                             .entry(inbox)
                             .or_default()
                             .iter()
-                            .filter(|(key, _)| after.as_ref().is_none_or(|cursor| *key > cursor))
-                            .take(PAGE)
+                            .filter(|(key, row)| {
+                                page.room.as_ref().is_none_or(|room| room == &row.room)
+                                    && page.after.as_ref().is_none_or(|cursor| *key > cursor)
+                            })
+                            .take(page.limit())
                             .map(|(_, p)| p)
                             .collect();
-                        let next = (rows.len() == PAGE).then(|| rows[PAGE - 1].cursor());
-                        let page: Vec<_> = rows.iter().filter(|p| p.expires > now).collect();
-                        frames.push(json!([s,{"type":"documents","phrases":page,"next":next}]));
+                        let next =
+                            (rows.len() == page.limit()).then(|| rows[page.limit() - 1].cursor());
+                        let saved: Vec<_> = rows
+                            .into_iter()
+                            .filter(|p| p.expires > now)
+                            .cloned()
+                            .collect();
+                        frames.push(json!([s, page.frame(&saved, next.as_deref())]));
                     }
                     Effect::Phrase => {
                         let Action::Phrase(change) = &action else {
@@ -116,7 +124,15 @@ impl Fixture {
                             }
                             self.heads.insert(k, head);
                         } else {
-                            frames.push(json!([s, change.conflict()]));
+                            let inbox = self.space.inbox(&id).ok_or("reader")?;
+                            let response = self
+                                .revisions
+                                .get(&inbox)
+                                .and_then(|v| v.get(&change.cursor()))
+                                .filter(|p| p.expires > now && change.replay(&id, p))
+                                .map(Phrase::frame)
+                                .unwrap_or_else(|| change.conflict());
+                            frames.push(json!([s, response]));
                         }
                     }
                     Effect::Notify => notify = true,

@@ -29,6 +29,44 @@ private func documentID(_ s: String) -> Bool {
   s.utf8.count == 64 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
 }
 
+// Store just the routing metadata needed to surface an unopened share.
+// The title and words are available only once each held change is verified.
+struct HeldDocument {
+  let recorder:String
+  private(set) var date:Date
+  private(set) var devices = Set<String>()
+  private var revisions:[String:UInt64] = [:]
+  var isEmpty:Bool { revisions.isEmpty }
+
+  init(_ phrase:DocumentPhrase) {
+    recorder = phrase.recorder
+    date = Date(timeIntervalSince1970:Double(phrase.order)/1000)
+  }
+
+  mutating func hold(_ phrase:DocumentPhrase, from member:String) {
+    date = min(date,Date(timeIntervalSince1970:Double(phrase.order)/1000))
+    devices.insert(member)
+    revisions[phrase.id] = max(phrase.revision,revisions[phrase.id] ?? 0)
+  }
+
+  mutating func applied(_ phrase:DocumentPhrase) {
+    if let needed = revisions[phrase.id], phrase.revision >= needed {
+      revisions[phrase.id] = nil
+    }
+  }
+}
+
+// Only the decoder below constructs these, after checking the audience,
+// opening the authenticated envelope and validating the revision.
+struct VerifiedRevision {
+  let phrase:DocumentPhrase
+  let line:PilotLine?
+  fileprivate init(_ phrase:DocumentPhrase,_ line:PilotLine?) {
+    self.phrase = phrase
+    self.line = line
+  }
+}
+
 extension PilotVault {
   private func documentMember(_ id: String, in roster: PilotRoster, tombstone: Bool = false) throws -> PilotMember {
     // A former reader can be absent from the roster. Use only a previously
@@ -105,14 +143,21 @@ extension PilotVault {
   @discardableResult
   mutating func apply(_ phrase: DocumentPhrase, roster: PilotRoster,
                       now: UInt64 = UInt64(Date().timeIntervalSince1970)) throws -> Bool {
+    guard let revision = try check(phrase,roster:roster,now:now) else { return false }
+    try persistDocuments([revision])
+    return true
+  }
+
+  func check(_ phrase:DocumentPhrase, roster:PilotRoster,
+             now:UInt64 = UInt64(Date().timeIntervalSince1970)) throws -> VerifiedRevision? {
     try validate(phrase, roster: roster)
-    guard !isRedacted(room: phrase.room, id: phrase.id) else { return false }
+    guard !isRedacted(room: phrase.room, id: phrase.id) else { return nil }
     let previous = store.lines[phrase.id]
     if let previous {
       guard let version = previous.revision, previous.room == phrase.room,
             previous.sender == phrase.recorder, previous.order == phrase.order,
             previous.readers == phrase.readers, previous.expires == phrase.expires else { throw PilotError.invalid }
-      guard phrase.revision > version else { return false }
+      guard phrase.revision > version else { return nil }
     }
     let deleted = phrase.deleted == true
     _ = try documentMember(phrase.recorder, in: roster, tombstone:deleted)
@@ -131,13 +176,85 @@ extension PilotVault {
     guard documentID(body.nonce), line.id == phrase.id else { throw PilotError.invalid }
     if deleted {
       guard phrase.revision > 1, body.text.isEmpty, body.title == nil else { throw PilotError.invalid }
-      try persistDocument(phrase, line:nil)
-      return true
+      return VerifiedRevision(phrase,nil)
     }
     guard !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
           previous == nil || line.title == previous?.title
     else { throw PilotError.invalid }
-    try persistDocument(phrase, line: line)
-    return true
+    return VerifiedRevision(phrase,line)
+  }
+}
+
+
+// Keep one deadline per in-flight request. Either silence or a correlated
+// backpressure hint can trigger one retry. A later reply cancels both.
+// A stale timer must never resend a different edit or a new recording.
+@MainActor final class WorkspaceReply {
+  private var timer:Task<Void,Never>?
+  private var expedite:(()->Void)?
+
+  func cancel() {
+    timer?.cancel()
+    timer = nil
+    expedite = nil
+  }
+
+  func start(_ delay:Duration, canRetry:Bool, retry:@escaping ()->Void, lost:@escaping ()->Void) {
+    cancel()
+    let retryOnce = { [weak self] in
+      guard let self else { return }
+      self.cancel()
+      self.schedule(delay,lost)
+      retry()
+    }
+    if canRetry {
+      expedite = { [weak self] in self?.schedule(.milliseconds(900),retryOnce) }
+      schedule(delay,retryOnce)
+    } else { schedule(delay,lost) }
+  }
+
+  func backOff() {
+    let deferred = expedite
+    expedite = nil
+    deferred?()
+  }
+
+  private func schedule(_ delay:Duration,_ fire:@escaping ()->Void) {
+    timer?.cancel()
+    timer = Task {
+      try? await Task.sleep(for:delay)
+      if !Task.isCancelled { fire() }
+    }
+  }
+}
+
+// Do not pad every word with a fixed sleep. Space consecutive sends using
+// the previous request's start, so network and processing time count too.
+struct WorkspacePacing {
+  private var last:ContinuousClock.Instant?
+  private var nextRead:ContinuousClock.Instant?
+  private var nextWrite:ContinuousClock.Instant?
+  private var lastRead:ContinuousClock.Instant?
+  private var lastWrite:ContinuousClock.Instant?
+
+  func deadline(for action:String) -> ContinuousClock.Instant? {
+    guard let last else { return nil }
+    let minimum = last.advanced(by:.milliseconds(200))
+    if action == "documents" { return max(minimum,nextRead ?? last) }
+    if action == "phrase" { return max(minimum,nextWrite ?? last) }
+    return nil
+  }
+
+  mutating func sent(_ action:String, at time:ContinuousClock.Instant = .now) {
+    if action == "documents" { lastRead = time }
+    else if action == "phrase" { lastWrite = time }
+    else { return }
+    last = time
+  }
+
+  mutating func observe(ms:Int, page:Bool) {
+    let wait = Duration.milliseconds(min(4000,max(200,ms)))
+    if page { nextRead = lastRead?.advanced(by:wait) }
+    else { nextWrite = lastWrite?.advanced(by:wait) }
   }
 }

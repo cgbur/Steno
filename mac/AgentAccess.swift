@@ -155,7 +155,7 @@ struct SharedSnapshot {
 
   func payload() throws -> Data {
     guard let roster = pilot.roster, let vault = pilot.vault,
-          vault.api == api, vault.store.me == account, roster.me == account else {
+          vault.api == api, vault.store.me == account, roster.me == account, !pilot.contentHeld(room) else {
       throw HistoryError.unavailable
     }
     if live {

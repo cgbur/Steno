@@ -8,14 +8,14 @@ enum TranscriptSource {
   case shared(Pilot,String,String,String)
 
   @MainActor static func workspace(_ pilot:Pilot, _ room:String) -> Self? {
-    guard let roster = pilot.roster, let vault = pilot.vault else { return nil }
+    guard let roster = pilot.roster, let vault = pilot.vault, !pilot.contentHeld(room) else { return nil }
     return .shared(pilot,room,roster.me,vault.api)
   }
 
   @MainActor private func sharedLines() throws -> ([PilotLine],PilotRoster,String) {
     guard case let .shared(pilot,room,me,api) = self,
           let vault = pilot.vault, vault.api == api, let roster = pilot.roster,
-          roster.me == me else { throw HistoryError.unavailable }
+          roster.me == me, !pilot.contentHeld(room) else { throw HistoryError.unavailable }
     return (vault.store.lines.values.filter { $0.room == room && $0.readers.contains(me) },roster,room)
   }
 

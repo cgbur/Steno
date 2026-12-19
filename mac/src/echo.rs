@@ -82,7 +82,9 @@ mod tests {
         let mut out = [0.0; FRAME];
         let mut mic = [0.0; FRAME];
         let (mut before, mut after, mut overlap, mut near) = (0., 0., 0., 0.);
-        for (index, chunk) in render.chunks_exact(FRAME).enumerate() {
+        let (frames, tail) = render.as_chunks::<FRAME>();
+        assert!(tail.is_empty());
+        for (index, chunk) in frames.iter().enumerate() {
             for (offset, value) in mic.iter_mut().enumerate() {
                 let i = index * FRAME + offset;
                 let direct = if i >= 1120 {

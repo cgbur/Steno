@@ -85,7 +85,7 @@ In a connected development build, use **⌘N**, type a title and add verified re
 
 **My transcripts** opens on **All**, combining local recordings and incoming shares. **Mine** shows local recordings. **Shared** shows both incoming and outgoing shared copies. Open a live row to read it without activating the mic. ⌘K searches shared text locally. Select a timestamp to correct or redact a phrase.
 
-**Use test content.** The [one-recorder flow](docs/one-recorder.md) and [versioned relay](infra/relay/DOCUMENTS.md) run in the local test suite. Upgrade a hosted relay separately for reliable retries. If disconnected, sign back in on the same Mac to reconcile pending deliveries. Words recorded after sharing stopped stay private. A workspace document lasts 30 days by default. An offline reader who misses that window can miss changes. Exports and independent copies can’t be recalled.
+**Use test content.** The [one-recorder flow](docs/one-recorder.md) and [versioned relay](infra/relay/DOCUMENTS.md) run in the local test suite. Upgrade a hosted relay separately for reliable retries. For short interruptions the Mac reconnects and reconciles queued changes automatically. If the login expires, sign in again on the same Mac. Words recorded after sharing stopped stay private. A workspace document lasts 30 days by default. An offline reader who misses that window can miss changes. Exports and independent copies can’t be recalled.
 
 Under **My transcripts**, choose a row’s **••• → Delete transcript** or choose **… → Manage history** beside **New Steno**. Personal cleanup defaults to off. It offers a preview, a date cutoff or an optional automatic policy for completed local transcripts. Shared copies stay untouched.
 
@@ -152,6 +152,10 @@ open target/Steno.app --args --pair-demo
 2. Add a sample phrase from each speaker. Both copies should show the same text. The highlighted timestamps belong to the speaker who can correct or redact that phrase.
 3. **Disconnect** and change a phrase on Maya’s side. Her copy shows **Queued** while Leo’s still shows the previous words. **Reconnect** and check that they agree.
 4. **Done** discards the two temporary copies. This test uses one app process and two independent local databases. It never requests microphone access or contacts another Mac. Use fictional corrections.
+
+## Workspace relay test
+
+Use `./tests/test-workspace.sh` on a Mac to run three disposable clients against a local WebSocket gateway and the Rust workspace handler. The suite simulates dropped messages, temporary load, a recorder disconnect, offline verification and simultaneous edits. See [workspace tests](infra/README.md#local-rehearsal) for the longer backlog check and the separate hosted trial.
 
 ## Two-client local test
 

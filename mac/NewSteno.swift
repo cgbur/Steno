@@ -6,7 +6,6 @@ struct StenoHeadline: View {
   @ObservedObject var pilot: Pilot
   @ObservedObject var book: Notebook
   let id: UInt64
-  let initial: Set<String>
   @Binding var draft: String
   @ViewState private var tags = Set<String>()
   @ViewState private var attempted = false
@@ -43,7 +42,7 @@ struct StenoHeadline: View {
   var body: some View {
     let selected = readers.filter { tags.contains($0.id) }
     let sharing = pilot.broadcasting == id
-    let busy = pilot.entering != nil || pilot.leaving
+    let busy = pilot.isOpening(id) || (sharing && pilot.leaving)
     VStack(alignment:.leading,spacing:6) {
       if sharing || busy {
         Text(saved.isEmpty ? "Live transcript" : saved).lineLimit(1)
@@ -118,20 +117,17 @@ struct StenoHeadline: View {
                   historyFailed = false
                   pilot.beginHosted(tags,title:title,local:id,history:history)
                 } catch { historyFailed = true }
-              }.buttonStyle(.bordered).disabled(query != nil || pilot.roster?.joined != nil)
+              }.buttonStyle(.bordered).disabled(query != nil || !pilot.canShare)
               Button("Cancel") { tags.removeAll() }.buttonStyle(.plain)
             }
           }
         }
       }
+      if !tags.isEmpty && !sharing && !busy && !pilot.canShare { SharingStatus(pilot:pilot) }
       if historyFailed { Text("Can’t read earlier speech. Nothing was shared.").font(.caption) }
-      if (attempted || !initial.isEmpty || sharing) && !pilot.issue.isEmpty { Text(pilot.issue).font(.caption).foregroundStyle(.secondary) }
+      if (attempted || pilot.lastShareAttempt == id || sharing) && !pilot.issue.isEmpty { Text(pilot.issue).font(.caption).foregroundStyle(.secondary) }
     }
     .frame(maxWidth:.infinity,alignment:.leading)
-    .onAppear {
-      if let roster = pilot.roster, let room = roster.joined { tags = Set(room.readers).subtracting([roster.me]) }
-      else { tags = initial }
-    }
     .onChange(of:pilot.broadcasting) { old,now in
       if old == id && now == nil { tags.removeAll() }
     }

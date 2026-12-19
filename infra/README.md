@@ -11,7 +11,7 @@ One WebSocket API serves one invite-only workspace of up to eight Macs. The pilo
 
 ## Compatibility
 
-This source includes a new protocol tested in the local rehearsal. It is **not deployed** by building or publishing a DMG. Update the relay and both clients together before a trial. No extra telemetry or cloud services are needed for the offline tests.
+The app and Lambda are separate upgrades. A relay reporting `documents:1` can deliver versioned shares. The new Mac client falls back to full-inbox reads with an older versioned relay. Update the relay for scoped sync, bounded retry and prompt removal notifications. Both clients need the updated app to see the new verification and recovery flow.
 
 ## Prepare
 
@@ -43,11 +43,22 @@ Use `./test-ui.sh --delivery-check` from the repository root to run three dispos
 
 Run `python3 -B infra/test_upgrade.py` for isolated checks. With the intended profile, run `python3 infra/upgrade.py` for preflight. It compares the endpoint, OAuth client, table, TTL, runtime and rollback digest. A matching live version also gets a read-only probe. Run `python3 infra/upgrade.py --apply` in a quiet window to replace code using a revision precondition. An unsuccessful workspace probe triggers a rollback with another revision precondition. A transport error during upload or a conflicting deployment needs manual verification. Keep the old package and check the live digest before retrying. Never run the installation script over an existing function.
 
-A passing probe confirms table access and schema compatibility. Use the two-device check below for real sign-in, encrypted writes and reconnect.
+A passing probe confirms table access, schema compatibility and scoped sync support. Use the two-device check below for real sign-in, encrypted writes and reconnect.
 
 ## Local rehearsal
 
-Run ./test-ui.sh on an Apple silicon Mac before connecting a workspace. Two Swift clients send their normal commands over pipes to the Rust workspace model. The test exercises invitation checks, verification, consent, encrypted live delivery and three pages of pending mail after a restart. Only the test target can inject a transport. An in-memory mailbox stands in for DynamoDB. The rehearsal does not exercise Google authentication, WebSocket networking or AWS permissions.
+On an Apple silicon Mac, use these repository-root commands. They use disposable identities and stores. The workspace tests don't require a login, a running cloud stack, microphone access or a real transcript.
+
+| Command | Coverage |
+| --- | --- |
+| `./test-ui.sh` | Native screens and a fast, in-memory relay rehearsal over pipes |
+| `./tests/test-workspace.sh` | Three Mac clients over loopback WebSockets, Rust handler, AWS SDK transactions and a disposable DynamoDB emulator |
+| `STENO_WIRE_BENCH=1 ./tests/test-workspace.sh --reuse` | Same test with a 60-phrase offline backlog, large rows, timing and frame-size checks |
+| `target/ui/check --sync-bench` | Client-only timing for merging encrypted pages and constructing a long shared transcript |
+
+The WebSocket test builds a fresh native test binary by default. Pass `--reuse` only after building the current sources with `./test-ui.sh` or the workspace script. The Python driver uses `websockets`, `moto` and `boto3`. The shell wrapper can obtain them via a temporary Nix shell. The fixture admits synthetic identities only on a random loopback endpoint. The real handler processes document requests and callbacks. It tests lost receipts, throttling, late verification, duplicate and out-of-order frames, concurrent edits, revocation and recovery after a connection drop. The driver checks payload markers in sent commands and persisted rows.
+
+Use the two-device check for Google sign-in, deployed gateway limits and actual AWS permissions. The local emulator cannot certify those parts.
 
 ## Package a workspace pilot
 
@@ -79,4 +90,4 @@ The ownership record, single active socket per user, bounded fan-out, 25 read/wr
 
 Delete the steno-pilot-routes stack and wait for deletion. Delete the steno-pilot Lambda function. Finally delete the steno-pilot foundation and wait for deletion. This permanently deletes pending mail, invitations and roster data. Local device copies survive. Revoke the Google OAuth client separately if retiring the workspace.
 
-Before broader use, address token renewal, automatic reconnect and resend, stale presence cleanup, verified device replacement, owner revocation UI, large-library performance, durable recovery of interrupted uploads and audited key management. The local MCP helper can read an approved, temporary single-thread snapshot. It cannot browse pilot storage.
+Before broader use, address token renewal, stale presence after prolonged outages, verified device replacement, owner revocation UI, large-library performance and audited key management. The local MCP helper can read an approved, temporary single-thread snapshot. It cannot browse pilot storage.

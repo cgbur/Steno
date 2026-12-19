@@ -2,6 +2,8 @@ mod document_store;
 mod model;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wire_check;
 use aws_sdk_apigatewaymanagement::{primitives::Blob, Client as Gateway};
 use aws_sdk_dynamodb::{
     operation::transact_write_items::TransactWriteItemsError,
@@ -35,7 +37,8 @@ enum Probe {
 
 fn check_workspace(result: Result<Option<Workspace>>, days: u64) -> Value {
     let healthy = matches!(result, Ok(Some(w)) if w.owner().is_some());
-    json!({"healthy":healthy,"documents":DOCUMENTS_VERSION,"retentionDays":days})
+    json!({"healthy":healthy,"documents":DOCUMENTS_VERSION,
+           "scopedSync":SCOPED_SYNC_VERSION,"retentionDays":days})
 }
 
 fn decode_workspace(item: &HashMap<String, A>) -> Result<Workspace> {
@@ -115,6 +118,23 @@ fn roster_conflict(err: &TransactWriteItemsError) -> bool {
     ) && puts
         .iter()
         .all(|reason| matches!(reason.code(), Some("None") | None))
+}
+
+impl Action {
+    // Retry hints contain only the identity of the outstanding operation.
+    // Membership changes and microphone starts must never be replayed here.
+    pub fn retry_hint(&self) -> Option<Value> {
+        match self {
+            Self::Documents(page) if page.valid() => page
+                .request
+                .as_ref()
+                .map(|request| json!({"type":"retry","request":request})),
+            Self::Phrase(c) if valid_id(&c.room) && valid_id(&c.id) => {
+                Some(json!({"type":"retry","room":c.room,"id":c.id,"base":c.base}))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Server {
@@ -311,6 +331,36 @@ impl Server {
             .map_err(|_| "ack")?;
         Ok(())
     }
+    // Both Lambda and the loopback test gateway use this response path.
+    async fn respond(&self, event: &Event) -> u16 {
+        let ctx = &event.request_context;
+        match self.handle(event).await {
+            Ok(()) => 200,
+            Err(reason)
+                if ctx.route_key == "$default"
+                    && ctx.api_id == self.api
+                    && ctx.stage == "pilot" =>
+            {
+                let hint = match reason {
+                    "expired" => Some(json!({"type":"accessEnded","reason":"expired"})),
+                    "read" | "write" | "delivery" | "conflict" => event
+                        .body
+                        .as_deref()
+                        .and_then(|body| parse(body).ok())
+                        .and_then(|a| a.retry_hint()),
+                    _ => None,
+                };
+                let _ = self
+                    .post(
+                        &ctx.connection_id,
+                        hint.unwrap_or_else(|| json!({"type":"rejected"})),
+                    )
+                    .await;
+                400
+            }
+            Err(_) => 403,
+        }
+    }
     async fn handle(&self, e: &Event) -> Result<()> {
         let ctx = &e.request_context;
         if ctx.api_id != self.api
@@ -327,14 +377,37 @@ impl Server {
             "$default" => (None, Some(parse(e.body.as_deref().ok_or("body")?)?)),
             _ => return Err("route"),
         };
-        for _ in 0..4 {
+        self.dispatch(s, admit, action).await
+    }
+
+    async fn dispatch(
+        &self,
+        s: &str,
+        admit: Option<Admission>,
+        action: Option<Action>,
+    ) -> Result<()> {
+        for attempt in 0..4 {
+            if attempt > 0 {
+                // A transaction was cancelled, or a newer roster won the
+                // conditional save. Avoid racing the same writer in a tight loop.
+                tokio::time::sleep(Duration::from_millis(30 << (attempt - 1))).await;
+            }
             let mut w = self.read().await?.unwrap_or_default();
             w.retention_days = Some(self.retention_days);
             let time = now();
             let expired = w.prune(time);
             if let Some(a) = &admit {
+                let replaced = w
+                    .live(time)
+                    .find(|(id, socket)| **id == a.id && *socket != s)
+                    .map(|(_, socket)| socket.to_owned());
                 w.connect(s, a, &self.bootstrap, time)?;
                 if self.save(&mut w).await? {
+                    if let Some(old) = replaced {
+                        let _ = self
+                            .post(&old, json!({"type":"accessEnded","reason":"replaced"}))
+                            .await;
+                    }
                     self.notify(&w, s).await;
                     return Ok(());
                 }
@@ -346,6 +419,13 @@ impl Server {
                     continue;
                 }
                 let id = w.actor(s, time)?;
+                let removed = if let Action::Revoke { id } = action {
+                    w.live(time)
+                        .find(|(member, _)| *member == id)
+                        .map(|(_, socket)| socket.to_owned())
+                } else {
+                    None
+                };
                 match w.apply(&id, action, time)? {
                     Effect::Record(doc) => {
                         if !self.open_room(&mut w, &doc.room, Some(&doc)).await? {
@@ -353,14 +433,14 @@ impl Server {
                         }
                         self.notify(&w, "").await;
                     }
-                    Effect::Documents { after, subscribed } => {
+                    Effect::Documents { page, subscribed } => {
                         if subscribed {
                             if !self.save(&mut w).await? {
                                 continue;
                             }
                             self.post(s, w.view(&id)).await?;
                         }
-                        self.documents(&w, &id, s, after).await?
+                        self.documents(&w, &id, s, page).await?
                     }
                     Effect::Phrase => {
                         let Action::Phrase(c) = action else {
@@ -379,6 +459,11 @@ impl Server {
                         };
                         if !saved {
                             continue;
+                        }
+                        if let Some(old) = removed {
+                            let _ = self
+                                .post(&old, json!({"type":"accessEnded","reason":"removed"}))
+                                .await;
                         }
                         self.notify(&w, "").await;
                         if let Action::Invite { digest } = action {
@@ -457,21 +542,7 @@ async fn main() -> std::result::Result<(), Error> {
                 return Ok::<_, Error>(check_workspace(server.read().await, server.retention_days));
             }
         };
-        let ctx = &event.request_context;
-        let status = match server.handle(&event).await {
-            Ok(()) => 200,
-            Err(_)
-                if ctx.route_key == "$default"
-                    && ctx.api_id == server.api
-                    && ctx.stage == "pilot" =>
-            {
-                let _ = server
-                    .post(&ctx.connection_id, json!({"type":"rejected"}))
-                    .await;
-                400
-            }
-            Err(_) => 403,
-        };
+        let status = server.respond(&event).await;
         Ok::<_, Error>(json!({"statusCode":status}))
     }))
     .await

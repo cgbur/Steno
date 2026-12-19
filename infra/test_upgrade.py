@@ -30,6 +30,7 @@ class UpgradeTests(unittest.TestCase):
         self.writes = []
         self.env = {"STENO_TABLE":"steno-pilot-mailbox", "STENO_API":"pilot", "STENO_CLIENT":"test"}
         self.healthy = True
+        self.scoped = True
         self.ttl = "ENABLED"
         mocks = patch.multiple(u, PROFILE=profile, PACKAGE=package, BACKUPS=root, aws=self.aws)
         mocks.start()
@@ -57,7 +58,10 @@ class UpgradeTests(unittest.TestCase):
             return None
         self.assertEqual(op,"invoke")
         self.assertEqual(json.loads(args[args.index("--payload")+1]), {"check":"workspace"})
-        Path(args[-1]).write_text(json.dumps({"healthy":self.healthy, "documents":1, "retentionDays":30}))
+        report = {"healthy":self.healthy, "documents":1, "retentionDays":30}
+        if self.scoped:
+            report["scopedSync"] = 1
+        Path(args[-1]).write_text(json.dumps(report))
         return {"StatusCode":200}
 
     def test_preflight_apply_and_repeat(self):
@@ -83,6 +87,12 @@ class UpgradeTests(unittest.TestCase):
     def test_unhealthy_restores_previous(self):
         self.healthy = False
         with self.assertRaises(RuntimeError):
+            u.upgrade(True)
+        self.assertEqual(self.writes,[self.new,self.old])
+
+    def test_missing_sync_capability_restores_previous(self):
+        self.scoped = False
+        with self.assertRaisesRegex(RuntimeError, "Unexpected workspace"):
             u.upgrade(True)
         self.assertEqual(self.writes,[self.new,self.old])
 

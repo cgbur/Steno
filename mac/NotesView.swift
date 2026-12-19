@@ -63,17 +63,23 @@ struct IncomingSteno: Identifiable {
   let date:Date?
   let live:Bool
 
-  static func list(_ roster:PilotRoster, _ lines:Dictionary<String,PilotLine>.Values, includeOwned:Bool = false) -> [Self] {
+  var locked = false
+
+  static func list(_ roster:PilotRoster, _ lines:Dictionary<String,PilotLine>.Values,
+                   includeOwned:Bool = false, held:[String:HeldDocument] = [:]) -> [Self] {
     var first = [String:PilotLine]()
     for line in lines where (includeOwned || line.sender != roster.me) && line.readers.contains(roster.me) {
       if let prior = first[line.room], (prior.date,prior.nonce) <= (line.date,line.nonce) { continue }
       first[line.room] = line
     }
     func entry(_ room:String,_ sender:String,_ line:PilotLine?,_ live:Bool) -> Self {
+      let pending = held[room]
       let title = line?.title ?? ""
       let preview = String((line?.text ?? "").prefix(96))
-      return Self(id:room,title:title.isEmpty ? (preview.isEmpty ? "Untitled Steno" : preview) : title,
-                  recorder:sender == roster.me ? "Shared by you" : roster.displayName(sender) ?? "Shared",date:line?.date,live:live)
+      let heading = title.isEmpty ? (preview.isEmpty ? "Untitled Steno" : preview) : title
+      return Self(id:room,title:pending == nil ? heading : (live ? "Live transcript" : "Shared transcript"),
+                  recorder:sender == roster.me ? "Shared by you" : roster.displayName(sender) ?? "Shared",
+                  date:line?.date ?? pending?.date,live:live,locked:pending != nil)
     }
     var result = [Self]()
     for room in roster.rooms {
@@ -81,6 +87,12 @@ struct IncomingSteno: Identifiable {
       result.append(entry(room.id,recorder,first.removeValue(forKey:room.id),true))
     }
     result += first.values.map { entry($0.room,$0.sender,$0,false) }
+    if !held.isEmpty {
+      let known = Set(result.map(\.id))
+      for (room,pending) in held where !known.contains(room) && (includeOwned || pending.recorder != roster.me) {
+        result.append(entry(room,pending.recorder,nil,false))
+      }
+    }
     return result
   }
 }
@@ -319,7 +331,8 @@ struct NotesView: View {
               .foregroundStyle(.secondary).frame(width:72,alignment:.leading)
             VStack(alignment:.leading,spacing:5) {
               Text(verbatim:item.title).font(.system(size:wide ? 22 : 18,weight:.medium,design:.serif)).lineLimit(1)
-              Label(item.recorder,systemImage:"person.2").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+              Label(item.recorder,systemImage:item.locked ? "lock" : "person.2")
+                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }.frame(maxWidth:.infinity,alignment:.leading)
             Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
           }.padding(.horizontal,10).frame(minHeight:72).contentShape(Rectangle())

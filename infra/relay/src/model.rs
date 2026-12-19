@@ -9,6 +9,7 @@ mod documents;
 pub use documents::*;
 
 pub const DOCUMENTS_VERSION: u8 = 1;
+pub const SCOPED_SYNC_VERSION: u8 = 1;
 pub const MAIL_LIFETIME: u64 = 7 * 86400;
 const INVITE_LIFETIME: u64 = 24 * 60 * 60;
 
@@ -16,7 +17,7 @@ pub type Result<T> = std::result::Result<T, &'static str>;
 pub fn digest(s: &str) -> String {
     HEXLOWER.encode(&Sha256::digest(s.as_bytes()))
 }
-fn valid_id(s: &str) -> bool {
+pub(crate) fn valid_id(s: &str) -> bool {
     s.len() == 64 && HEXLOWER.decode(s.as_bytes()).is_ok()
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -62,9 +63,7 @@ struct Room {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
-    Documents {
-        after: Option<String>,
-    },
+    Documents(DocumentPage),
     Record {
         room: String,
         readers: Vec<String>,
@@ -107,7 +106,7 @@ pub struct Admission {
 }
 pub enum Effect {
     Documents {
-        after: Option<String>,
+        page: DocumentPage,
         subscribed: bool,
     },
     Record(Document),
@@ -296,20 +295,27 @@ impl Workspace {
                 value
             })
             .collect();
-        json!({"type":"workspace","documents":DOCUMENTS_VERSION,
-        "recovery":1,"interrupted":self.members.get(id).and_then(|m|m.interrupted.as_ref()).map(|(room,_)| room),"retentionDays":self.retention_days.unwrap_or(DEFAULT_DAYS),"version":self.version,"me":id,"owner":self.owner()==Some(id),"members":members,"rooms":rooms})
+        let me = self.members.get(id);
+        json!({
+            "type":"workspace","documents":DOCUMENTS_VERSION,"scopedSync":SCOPED_SYNC_VERSION,
+            "recovery":1,"interrupted":me.and_then(|m|m.interrupted.as_ref()).map(|(room,_)| room),
+            "sessionUntil":me.map(|m|m.until),"subscribed":self.subscribed(id),
+            "retentionDays":self.retention_days.unwrap_or(DEFAULT_DAYS),
+            "version":self.version,"me":id,"owner":self.owner()==Some(id),
+            "members":members,"rooms":rooms
+        })
     }
     pub fn apply(&mut self, id: &str, action: &Action, now: u64) -> Result<Effect> {
         if !self.members.contains_key(id) {
             return Err("forbidden");
         }
         match action {
-            Action::Documents { after } if after.as_deref().is_none_or(valid_cursor) => {
+            Action::Documents(page) if page.valid() => {
                 let member = self.members.get_mut(id).ok_or("forbidden")?;
                 let subscribed = !member.documents;
                 member.documents = true;
                 return Ok(Effect::Documents {
-                    after: after.clone(),
+                    page: page.clone(),
                     subscribed,
                 });
             }

@@ -1,6 +1,6 @@
 # Versioned transcript protocol
 
-This is the local implementation for the next relay version. Updating source does not update the deployed Lambda. The existing WebSocket route, table, and runtime permissions support these operations.
+The Mac and the relay ship separately. The existing WebSocket route, table and runtime permissions support these operations. Upgrade the function to enable scoped reads and bounded retries.
 
 ## Connect and reconcile
 
@@ -12,7 +12,20 @@ On each new socket, issue `{"action":"documents"}` once after seeing the capabil
 {"type":"documents","phrases":[],"next":null}
 ```
 
-Each page covers up to five recipient rows. When `next` is non-null send `{"action":"documents","after":"<next>"}`, even if the page is empty because of expired rows. Cursors are opaque and never choose the reader. A fresh pass always starts without a cursor. A pass can interleave with live updates. Merge by room, phrase ID and highest revision, never by arrival order. Keep final tombstones even when a stale phrase arrives later. Missing rows are not deletion instructions. An interrupted pass must restart after reconnection.
+### Scoped sync
+
+On a relay advertising `"scopedSync":1`, send a fresh random 64-character lowercase hex `request` ID on each page. Supply `room` for a single transcript, for example after Stop or when reopening a saved copy. Omit it to reconcile the whole inbox after reconnecting. The table partition always comes from the authenticated membership. The room only narrows that partition. Example IDs below are abbreviated.
+
+~~~json
+{"action":"documents","request":"Q","room":"R"}
+{"type":"documents","request":"Q","phrases":[],"next":null,"paceMs":200}
+~~~
+
+* Match the request ID and room before consuming a page. Send the opaque `next` cursor in `after` with the same scope and a fresh request ID. Continue even on an empty page until `next` is null. A fresh pass starts without a cursor.
+* A correlated page reads up to 12 rows. The frame limits its phrase payload to 30 KiB. When the byte limit cuts a page short, continue from the last sent phrase. Legacy clients omit the request ID and still receive at most five rows. A new client talking to an older relay omits both `request` and `room`.
+* On a new socket, the first directory can omit live rooms. Confirm `subscribed:true` before restoring deliveries. If the subscription callback is lost, request a fresh `sync`. In older workspaces the flag is absent. Only the current member sees their own `sessionUntil` deadline.
+* Live pushes can interleave with page responses. Merge by room, phrase ID and highest verified revision. Keep final tombstones even when a stale phrase arrives later. A missing row never implies deletion. Restart an interrupted pass after reconnecting.
+* The reader refreshes the affected document when the recorder leaves. Reopening that document also refreshes its revisions. A missed push can therefore be recovered without polling all transcripts.
 
 ## Record
 
@@ -47,14 +60,22 @@ Reconcile all pages before retrying. Ignore committed inserts and stale changes.
 * For inserts, edits and redactions seal a separate payload for every reader, including the writer. Bind the room, phrase, order, next revision, recorder, editor, deletion flag, sorted audience and recipient in authenticated client data. Each standard Base64 envelope holds at least 28 decoded bytes and at most 4096 encoded characters. The entire request is limited to 24576 bytes.
 * Redaction requires an existing revision, `"deleted":true` and fresh sealed deletion markers for the entire original audience. No cleartext, prior text, title or source is included in the marker. The server replaces every recipient copy with its corresponding authenticated tombstone. Empty envelopes, missing recipients and null markers are invalid. Clients must authenticate the marker and its context before removing text. No future revision is allowed. Clients must remove old local text and invalidate access on receipt. Redaction cannot recall independent exports, disconnected copies or information already supplied to an agent.
 
-A successful write echoes the committed phrase to the writer and pushes a separate frame to each subscribed reader. A receipt confirms persistence, not peer delivery. Each recipient sees just their own `sealed` value. A redaction always carries a sealed value and `"deleted":true`. For other changes `deleted` is omitted or false.
+A successful write echoes the committed phrase to the writer and pushes a separate frame to each subscribed reader. A receipt confirms persistence. A recipient may still be offline. Each recipient sees just their own `sealed` value. A redaction always carries a sealed value and `"deleted":true`. For other changes `deleted` is omitted or false.
 
 ```json
 {"type":"phrase","phrase":{"room":"R","id":"P","order":1776112000000,"revision":1,"recorder":"A","editor":"A","readers":["A","B"],"sealed":"...","expires":1778704000}}
 {"type":"phrase","phrase":{"room":"R","id":"P","order":1776112000000,"revision":2,"recorder":"A","editor":"B","readers":["A","B"],"deleted":true,"sealed":"...","expires":1778704000}}
 ```
 
-A stale, expired, unauthorized or incompatible phrase mutation receives `{"type":"conflict","room":"R","id":"P"}` without disclosing any current revision. Reconcile first. Never automatically overwrite the latest revision. Malformed, oversized or failed requests may return `{"type":"rejected"}`. If there is no receipt, fetch the latest state before assuming failure.
+A stale, expired, unauthorized or incompatible phrase mutation receives `{"type":"conflict","room":"R","id":"P","base":1}`. The base is the sender's claimed revision. Reconcile first. Never automatically overwrite the latest revision.
+
+### Delays, retries and loss of access
+
+The relay can include `paceMs` on a page or the writer's receipt. Use it to space consecutive requests of that type from the previous send time. The hint is bounded to 200–4,000 ms and uses the database response's capacity counters. An idle connection can send immediately.
+
+A transaction cancelled by contention or throttling can be retried after checking the roster and current revision again. Persistent temporary failures can produce `{"type":"retry","request":"Q"}` or `{"type":"retry","room":"R","id":"P","base":1}`. The Mac retries the matching page or the *identical sealed mutation* once. A lost receipt for a committed mutation is answered from that writer's stored projection if it still matches. Never reseal a new correction on a later base automatically. Reconcile on a new socket if the second receipt fails.
+
+A missing response to Start or Stop calls for a roster refresh. Never resend a new recording or invite automatically. Invalid requests may return `{"type":"rejected"}`. A displaced, revoked or expired socket may receive `accessEnded`. Clear its session and stop retries. Callback delivery is best effort. The relay checks the active socket on every operation regardless of callback success.
 
 ## Retention and trust boundaries
 
@@ -66,8 +87,8 @@ The relay sees room membership, presence, envelope sizes, timing, ordering, edit
 
 ## Code-only upgrade check
 
-An operator with direct Lambda invocation permission can send exactly `{"check":"workspace"}`. Expect `{"healthy":true,"documents":1,"retentionDays":30}` with the configured retention period. This checks a strongly consistent read of an initialized workspace, including the revision and owner membership. A missing, unreadable or inconsistent workspace returns `healthy:false`. The check never sends a socket frame, changes the roster or returns identifiers. API Gateway wraps incoming commands in a separate event and cannot trigger it. Test real connections and writes separately.
+An operator with direct Lambda invocation permission can send exactly `{"check":"workspace"}`. Expect `{"healthy":true,"documents":1,"scopedSync":1,"retentionDays":30}` with the configured retention period. This checks a strongly consistent read of an initialized workspace, including the revision and owner membership. A missing, unreadable or inconsistent workspace returns `healthy:false`. The check never sends a socket frame, changes the roster or returns identifiers. API Gateway wraps incoming commands in a separate event and cannot trigger it. Test real connections and writes separately.
 
 ## Local checks
 
-From `infra/relay`, run `cargo test --locked --offline --all-targets` and `cargo clippy --locked --offline --all-targets -- -D warnings` with cached dependencies. The rehearsal uses in-memory storage and no network. Its reconnect test covers out-of-order inserts, edits, final redaction and pagination. A real deployment still needs a smoke test for conditional writes, throughput and reconnecting clients. Each write scales with audience size. Keep bursts and backfill concurrency low under the pilot table's capacity limits.
+From `infra/relay`, run `cargo test --locked --offline --all-targets` and `cargo clippy --locked --offline --all-targets -- -D warnings` with cached dependencies. From the repository root, run [the Mac workspace suite](../README.md#local-rehearsal) to exercise the ignored loopback driver. It requires an ephemeral test gateway and database. A real deployment still needs a two-device check.

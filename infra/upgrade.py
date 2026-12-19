@@ -71,7 +71,8 @@ def smoke(days):
                 "Workspace probe failed")
         data = json.loads(output.read_bytes())
         require(data.get("healthy") is True and data["documents"] == 1
-                and data["retentionDays"] == days, "Unexpected workspace response")
+                and data.get("scopedSync") == 1 and data["retentionDays"] == days,
+                "Unexpected workspace response")
 
 
 def upgrade(apply):
@@ -112,7 +113,7 @@ def upgrade(apply):
         install(backup, updated, old)
         print("Probe failed. Previous Lambda code restored.")
         raise
-    print("Code updated. Workspace read and document capability passed.")
+    print("Code updated. Workspace read, documents and scoped sync passed.")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ struct StenoDraft {
   var audioIndex: Int?
   var explicitAudio = false
   var audioProblem = ""
+  var sharingProblem = ""
 
   mutating func configure(_ apps:[MeetingSource], defaults:UserDefaults = .standard) {
     let mode = AudioPreference.current(in:defaults)
@@ -75,6 +76,7 @@ struct QuickStart<Input:View>: View {
   @ObservedObject var mic: Microphone
   let roster: PilotRoster?
   let readers: [PilotMember]
+  let shareWait:String?
   let apps: [MeetingSource]
   let inputPicker:Input
   let cancel: () -> Void
@@ -87,6 +89,7 @@ struct QuickStart<Input:View>: View {
     let choices = draft.matches(readers)
     let recipients = readers.filter { draft.tags.contains($0.id) }
     let valid = draft.tags.count == recipients.count
+    let waiting = draft.tags.isEmpty ? nil : shareWait
     VStack(alignment:.leading,spacing:14) {
       Group {
         HStack(spacing:12) {
@@ -133,6 +136,11 @@ struct QuickStart<Input:View>: View {
         }
       }.disabled(busy)
       Divider()
+      if let waiting {
+        Label(waiting,systemImage:"clock").font(.callout).foregroundStyle(.secondary)
+      } else if !draft.sharingProblem.isEmpty && !draft.tags.isEmpty {
+        Text(draft.sharingProblem).font(.callout).foregroundStyle(.secondary)
+      }
       if !mic.problem.isEmpty {
         Text(mic.problem).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         if let app = draft.source {
@@ -174,7 +182,9 @@ struct QuickStart<Input:View>: View {
               Image(systemName:"return").font(.caption)
             }.padding(.horizontal,15).frame(height:32)
               .background(Color.primary,in:Capsule()).foregroundStyle(Color(nsColor:.controlBackgroundColor))
-          }.buttonStyle(.plain).fixedSize().disabled(!valid || draft.query != nil || draft.audioIndex != nil)
+          }.buttonStyle(.plain).fixedSize()
+            .opacity(valid && waiting == nil ? 1 : 0.48)
+            .disabled(!valid || waiting != nil || draft.query != nil || draft.audioIndex != nil)
         }
       }
       if !busy && mic.problem.isEmpty {
@@ -222,6 +232,7 @@ struct QuickStart<Input:View>: View {
       }
     }.padding(22).frame(width:512)
       .defaultFocus($focused, true)
+      .onChange(of:draft.tags) { draft.sharingProblem = "" }
       .onChange(of:mic.problem) { _,problem in
         if problem.isEmpty && !busy { focused = true }
       }

@@ -3,7 +3,64 @@
 use super::*;
 
 pub const DEFAULT_DAYS: u64 = 30;
-pub const PAGE: usize = 5;
+const LEGACY_PAGE: usize = 5;
+const SYNC_PAGE: usize = 12;
+// Leave room for the JSON wrapper, request ID and continuation cursor.
+const PAGE_BYTES: usize = 30 * 1024;
+
+// Membership selects the partition. A room can only narrow it. Each page
+// carries a fresh request ID so a delayed reply can't complete a later pass.
+#[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentPage {
+    pub after: Option<String>,
+    pub room: Option<String>,
+    pub request: Option<String>,
+}
+
+impl DocumentPage {
+    pub fn valid(&self) -> bool {
+        self.request.as_deref().is_none_or(valid_id)
+            && self.room.as_deref().is_none_or(valid_id)
+            && self.after.as_deref().is_none_or(|cursor| {
+                valid_cursor(cursor)
+                    && self
+                        .room
+                        .as_deref()
+                        .is_none_or(|room| cursor.starts_with(room))
+            })
+    }
+
+    pub fn limit(&self) -> usize {
+        if self.request.is_some() {
+            SYNC_PAGE
+        } else {
+            LEGACY_PAGE
+        }
+    }
+
+    pub fn frame(&self, phrases: &[Phrase], next: Option<&str>) -> Value {
+        // A small phrase should not cost a whole round trip. Large phrases
+        // still have to fit one callback. Continue from the last *sent*
+        // row, not DynamoDB's last evaluated key, if we hit the byte limit.
+        let mut bytes = 0;
+        let mut end = phrases.len();
+        for (i, row) in phrases.iter().enumerate() {
+            bytes += serde_json::to_vec(row).expect("serializable phrase").len() + 1;
+            if i > 0 && bytes > PAGE_BYTES {
+                end = i;
+                break;
+            }
+        }
+        let resume = (end < phrases.len()).then(|| phrases[end - 1].cursor());
+        let mut value =
+            json!({"type":"documents","phrases":&phrases[..end],"next":resume.as_deref().or(next)});
+        if let Some(request) = &self.request {
+            value["request"] = json!(request);
+        }
+        value
+    }
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,8 +74,22 @@ pub struct Change {
     pub boxes: BTreeMap<String, String>,
 }
 impl Change {
+    pub fn cursor(&self) -> String {
+        format!("{}#{:020}#{}", self.room, self.order, self.id)
+    }
+    // A retry can arrive after the original commit. Only the same writer's
+    // identical sealed receipt counts, never a second edit at the same base.
+    pub fn replay(&self, actor: &str, current: &Phrase) -> bool {
+        self.room == current.room
+            && self.id == current.id
+            && self.order == current.order
+            && self.base.checked_add(1) == Some(current.revision)
+            && self.deleted == current.deleted
+            && current.editor == actor
+            && self.boxes.get(actor) == Some(&current.sealed)
+    }
     pub fn conflict(&self) -> Value {
-        json!({"type":"conflict","room":self.room,"id":self.id})
+        json!({"type":"conflict","room":self.room,"id":self.id,"base":self.base})
     }
 }
 

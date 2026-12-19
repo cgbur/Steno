@@ -5,6 +5,16 @@ import Foundation
 // networking, Keychain access, microphone, or real transcript data.
 enum DocumentCheck {
   static func run() throws {
+    var pacing = WorkspacePacing()
+    let now = ContinuousClock.now
+    precondition(pacing.deadline(for:"phrase") == nil)
+    pacing.sent("phrase",at:now)
+    pacing.observe(ms:500,page:false)
+    precondition(pacing.deadline(for:"phrase") == now.advanced(by:.milliseconds(500)))
+    precondition(pacing.deadline(for:"documents") == now.advanced(by:.milliseconds(200)))
+    precondition(pacing.deadline(for:"leave") == nil)
+    pacing.observe(ms:Int.max,page:false)
+    precondition(pacing.deadline(for:"phrase") == now.advanced(by:.seconds(4)))
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -113,5 +123,76 @@ enum DocumentCheck {
     precondition((try? b.apply(second,roster:viewer,now:4000)) == false && b.store.lines.isEmpty)
     precondition((try? b.apply(tombstone,roster:viewer,now:4000)) == false)
     print("Document check passed. Private copies, verification, offline edits and redaction replay.")
+  }
+}
+
+
+extension DocumentCheck {
+  // Measure the production page decoder + sealed file writer, independently
+  // from network wait. Reopening the same reader must be idempotent.
+  @MainActor static func measureSync() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+    defer { try? FileManager.default.removeItem(at:root) }
+    var author = try PilotVault(api:"bench",file:root.appendingPathComponent("host"),key:SymmetricKey(size:.bits256))
+    let key = SymmetricKey(size:.bits256), file = root.appendingPathComponent("reader")
+    var reader = try PilotVault(api:"bench",file:file,key:key)
+    let a = PilotMember(id:freshCode(),name:"Author",key:author.publicKey)
+    let b = PilotMember(id:freshCode(),name:"Reader",key:reader.publicKey)
+    let room = PilotRoom(room:freshCode(),readers:[a.id,b.id].sorted(),joined:[a.id],recorder:a.id)
+    let live = PilotRoster(version:1,me:a.id,owner:true,members:[a,b],rooms:[room],documents:1)
+    let ended = PilotRoster(version:2,me:b.id,owner:false,members:[a,b],rooms:[],documents:1)
+    try author.identify(live)
+    try reader.identify(ended)
+    try author.trust(b)
+    try reader.trust(a)
+    let count = 400, pageSize = 5
+    var samples = [PilotLine]()
+    var pages = [Data]()
+    var items:[Any] = []
+    let encoder = JSONEncoder()
+    let expires = UInt64(Date().timeIntervalSince1970) + 3600
+    for i in 0..<2000 {
+      let text = "Test \(i). The path curves around the lake to the fork in the trail. How far is the next crossing?"
+      let line = PilotLine(nonce:freshCode(),room:room.id,sender:a.id,text:text,
+        date:Date(timeIntervalSince1970:Double(1700000000 + (i * 907 % 2000) * 4)),readers:room.readers,title:"Fixture")
+      guard i < count else { samples.append(line); continue }
+      let patch = try author.documentCommand(line,roster:live)
+      let row = DocumentPhrase(room:room.id,id:line.id,order:patch["order"] as! UInt64,revision:1,
+        recorder:a.id,editor:a.id,readers:room.readers,sealed:(patch["boxes"] as! [String:String])[b.id]!,expires:expires)
+      items.append(try JSONSerialization.jsonObject(with:encoder.encode(row)))
+      samples.append(PilotLine(nonce:line.nonce,room:line.room,sender:line.sender,text:text,date:line.date,
+        readers:room.readers,title:line.title,revision:1,order:row.order,editor:a.id,expires:expires))
+      if items.count == pageSize {
+        var page:[String:Any] = ["type":"documents","phrases":items]
+        if i < count - 1 { page["next"] = String(format:"%08d",i) }
+        pages.append(try JSONSerialization.data(withJSONObject:page))
+        items = []
+      }
+    }
+    var roster = try JSONSerialization.jsonObject(with:encoder.encode(ended)) as! [String:Any]
+    roster["type"] = "workspace"
+    let frame = try JSONSerialization.data(withJSONObject:roster)
+    let pilot = Pilot()
+    pilot.transport = { op in precondition(op["action"] as? String == "documents") }
+    for round in 1...2 {
+      pilot.useFixture(try PilotVault(api:"bench",file:file,key:key))
+      try pilot.receiveFixture(frame)
+      var longest = Duration.zero
+      let start = ContinuousClock.now
+      for page in pages {
+        let began = ContinuousClock.now
+        try pilot.receiveFixture(page)
+        longest = max(longest,began.duration(to:.now))
+      }
+      let elapsed = start.duration(to:.now)
+      precondition(!pilot.syncing && pilot.vault?.store.lines.count == count && pilot.documentRevision == count)
+      print("Shared sync \(round) · \(count) phrases · \(elapsed) · longest page \(longest)")
+      pilot.stop()
+    }
+    let start = ContinuousClock.now
+    let result = SharedSpeech(lines:samples,room:room.id,roster:ended)
+    precondition(result.originals.count == samples.count)
+    print("Shared reading · \(samples.count) phrases · \(start.duration(to:.now))")
   }
 }

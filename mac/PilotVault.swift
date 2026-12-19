@@ -26,6 +26,9 @@ struct PilotRoster: Codable {
   var documents: Int? = nil
   var retentionDays: Int? = nil
   var recovery:Int? = nil
+  var scopedSync:Int? = nil
+  var subscribed:Bool? = nil
+  var sessionUntil:UInt64? = nil
   var interrupted: String? = nil
   func display(_ m:PilotMember) -> String {
     if let alias = m.alias { return m.name + " " + alias }
@@ -196,27 +199,38 @@ struct PilotVault {
     try save(next)
   }
 
-  mutating func finishLocal(_ ref: String) throws {
+  mutating func finishLocal(_ refs:Set<String>) throws {
+    guard !refs.isEmpty else { return }
     var next = store
-    next.pendingLocal?.remove(ref)
-    if next.tombstones?[ref] != nil { next.localRecordIDs?[ref] = nil }
+    next.pendingLocal?.subtract(refs)
+    for ref in refs where next.tombstones?[ref] != nil { next.localRecordIDs?[ref] = nil }
     try save(next)
   }
 
-  mutating func persistDocument(_ phrase: DocumentPhrase, line: PilotLine?) throws {
+  // Commit a page and clear any superseded outbox entries in one replace.
+  // Never expose a change to the UI or retire its receipt before save succeeds.
+  mutating func persistDocuments(_ revisions:[VerifiedRevision]) throws {
+    guard !revisions.isEmpty else { return }
     var next = store
-    let ref = phrase.room + "." + phrase.id
-    if phrase.revision > 1, phrase.recorder == store.me, store.localRecordIDs?[ref] != nil {
-      if next.pendingLocal == nil { next.pendingLocal = [] }
-      next.pendingLocal?.insert(ref)
+    var committed = [String:UInt64]()
+    for change in revisions {
+      let phrase = change.phrase
+      let ref = phrase.room + "." + phrase.id
+      guard next.tombstones?[ref] == nil, (next.lines[phrase.id]?.revision ?? 0) < phrase.revision else {
+        throw PilotError.invalid
+      }
+      if phrase.revision > 1, phrase.recorder == store.me, store.localRecordIDs?[ref] != nil {
+        if next.pendingLocal == nil { next.pendingLocal = [] }
+        next.pendingLocal?.insert(ref)
+      }
+      committed[ref] = phrase.revision
+      next.lines[phrase.id] = change.line
+      if change.line == nil {
+        if next.tombstones == nil { next.tombstones = [:] }
+        next.tombstones?[ref] = phrase.revision
+      }
     }
-    // The committed projection and removal of its pending write are atomic.
-    next.deliveries?.removeAll { $0.ref == ref && phrase.revision > ($0.line.revision ?? 0) }
-    next.lines[phrase.id] = line
-    if line == nil {
-      if next.tombstones == nil { next.tombstones = [:] }
-      next.tombstones?[phrase.room + "." + phrase.id] = phrase.revision
-    }
+    next.deliveries?.removeAll { (committed[$0.ref] ?? 0) > ($0.line.revision ?? 0) }
     try save(next)
   }
 

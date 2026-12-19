@@ -8,18 +8,27 @@ import SwiftUI
   var sharedLibrary:[IncomingSteno] {
     if let sharedCache { return sharedCache }
     guard let roster, let vault else { return [] }
-    let rows = IncomingSteno.list(roster,vault.store.lines.values,includeOwned:true)
+    let rows = IncomingSteno.list(roster,vault.store.lines.values,includeOwned:true,held:waitingByRoom)
     sharedCache = rows
     return rows
   }
   var incoming:[IncomingSteno] {
     if let incomingCache { return incomingCache }
     guard let roster, let vault else { return [] }
-    let rows = IncomingSteno.list(roster,vault.store.lines.values)
+    let rows = IncomingSteno.list(roster,vault.store.lines.values,held:waitingByRoom)
     incomingCache = rows
     return rows
   }
-  @Published private(set) var vault: PilotVault? { didSet { incomingCache = nil; sharedCache = nil } }
+  @Published private(set) var vault: PilotVault? {
+    didSet { incomingCache = nil; sharedCache = nil; speechCache = nil }
+  }
+  private var speechCache:(room:String,me:String,value:SharedSpeech)?
+  func speech(in room:String, roster:PilotRoster) -> SharedSpeech {
+    if let cached = speechCache, cached.room == room, cached.me == roster.me { return cached.value }
+    let speech = SharedSpeech(lines:Array(vault?.store.lines.values ?? [:].values),room:room,roster:roster)
+    speechCache = (room,roster.me,speech)
+    return speech
+  }
   @Published var issue = ""
   @Published var connecting = false
   @Published var awaiting = Set<String>()
@@ -27,7 +36,7 @@ import SwiftUI
   // A relay subscription to one local recorder. Workspace traffic can never
   // arm a microphone. Each audience gets a fresh, immutable delivery room.
   private var pendingHost: (room:PilotRoom,title:String,local:UInt64)?
-  private var hostTimer: Task<Void,Never>?
+  private var rosterTimeout: Task<Void,Never>?
   private var hostedTitle: String?
   @Published private(set) var broadcasting: UInt64?
 
@@ -37,12 +46,183 @@ import SwiftUI
   var canShareLocal: ((UInt64,String) -> Bool)?
   private var subscribed = false
   private var reconciled = false
-  private var closingRecovery:String?
+  private var closingRoom:String?
+  // Only one page at a time. A second request during a pass (e.g. Stop
+  // while the reader is connecting) must revisit rows already paged past.
+  private struct Pull {
+    let room:String?
+    let after:String?
+    let ticket:String?
+    var command:[String:Any] {
+      var result:[String:Any] = ["action":"documents"]
+      if let room { result["room"] = room }
+      if let after { result["after"] = after }
+      if let ticket { result["request"] = ticket }
+      return result
+    }
+  }
+  private var pull:Pull?
+  private var queuedPulls:[String?] = []
+  private let pageTimeout = WorkspaceReply()
+  @Published private(set) var syncing = false
+  private var responseTime: Duration {
+    #if STENO_UI_CHECK
+    if socket != nil { return .milliseconds(1250) }
+    #endif
+    return .seconds(12)
+  }
+
+  // Reopening an older shared document should pick up missed corrections.
+  // Only request a room the connected user can already see.
+  func refreshShared(_ room:String) {
+    guard subscribed, reconciled,
+          let roster, roster.rooms.contains(where:{ $0.id == room && $0.recorder != nil }) ||
+          vault?.store.lines.values.contains(where:{ $0.room == room && $0.revision != nil }) == true,
+          pull == nil || (pull?.room != nil && pull?.room != room) else { return }
+    if socket != nil && roster.rooms.contains(where:{ $0.id == room }) {
+      send(["action":"sync"])
+    }
+    requestDocuments(room)
+  }
+
+  private func requestDocuments(_ room:String? = nil) {
+    guard subscribed else { return }
+    let scope = roster?.scopedSync == 1 ? room : nil
+    if pull != nil {
+      if scope == nil { queuedPulls = [nil] }
+      else if !queuedPulls.contains(nil) && !queuedPulls.contains(scope) { queuedPulls.append(scope) }
+      return
+    }
+    syncing = true
+    requestPage(scope, after:nil)
+  }
+
+  private func requestPage(_ room:String?, after:String?) {
+    let page = Pull(room:room,after:after,ticket:roster?.scopedSync == 1 ? freshCode() : nil)
+    pull = page
+    pageTimeout.start(responseTime,canRetry:page.ticket != nil,
+      retry:{ [weak self] in self?.send(page.command) },
+      lost:{ [weak self] in self?.connectionLost() })
+    send(page.command)
+  }
+
+  private func finishPage(_ next:String?) throws {
+    guard let page = pull else { return }
+    if let next, !next.isEmpty {
+      guard page.after.map({ next > $0 }) ?? true,
+            page.room.map({ next.hasPrefix($0 + "#") }) ?? true else { throw PilotError.invalid }
+      requestPage(page.room,after:next)
+      return
+    }
+    pageTimeout.cancel()
+    pull = nil
+    // Live rooms are omitted before subscription. If we lost the roster
+    // callback, fetch it before deciding which durable work may be replayed.
+    if !reconciled, roster?.subscribed == false {
+      expectRoster()
+      send(["action":"sync"])
+    } else { reconcile() }
+    if queuedPulls.isEmpty { syncing = false }
+    else { requestPage(queuedPulls.removeFirst(),after:nil) }
+  }
+
+  private func reconcile() {
+    guard subscribed, !reconciled, pull == nil, roster?.subscribed != false else { return }
+    reconciled = true
+    restoreDeliveries()
+  }
+
   var deliverySource: (UInt64) throws -> String? = { id in
     try HistoryDB.call("deliverySource",id:id).rows?.first?.text
   }
   var pendingCount:Int { vault?.store.deliveries?.count ?? 0 }
-  var recovering:Bool { pendingCount > 0 && broadcasting == nil && pendingHost == nil }
+  // A completed upload may still be draining. It owns no capture device.
+  var permitsLocalStart:Bool {
+    if entering != nil { return pendingHost != nil && closingHost }
+    if let room = roster?.joined { return leaving && room.recorder == roster?.me }
+    return true
+  }
+  var canShare:Bool {
+    roster?.documents == 1 && !restoringReader && roster?.joined == nil && entering == nil && !leaving &&
+      pendingCount == 0 && awaiting.isEmpty && closingRoom == nil && !connecting
+  }
+  // Mic permission can take long enough for a sign-out or device change.
+  // Bind that approval to the exact people and keys chosen on this Mac.
+  struct Audience:Equatable {
+    let workspace:String
+    let recorder:String
+    let devices:[String:String]
+  }
+  func audience(_ ids:Set<String>) -> Audience? {
+    guard !ids.isEmpty, canShare, let vault, let roster, !ids.contains(roster.me) else { return nil }
+    var devices = [roster.me:vault.publicKey]
+    for id in ids {
+      guard let member = roster.member(id), vault.verified(member) else { return nil }
+      devices[id] = member.key
+    }
+    return Audience(workspace:vault.api,recorder:roster.me,devices:devices)
+  }
+
+  var shareWait:String? {
+    guard !canShare else { return nil }
+    if reconnecting { return "Reconnecting to the workspace…" }
+    if connecting || restoringReader { return "Connecting to the workspace…" }
+    if roster == nil { return "Reconnect to share this Steno." }
+    if leaving || closingRoom != nil {
+      return pendingCount > 1 ? "Finishing the last share · \(pendingCount) phrases left" : "Finishing the last share…"
+    }
+    return deliveryStatus ?? "Sharing is unavailable."
+  }
+  @Published private(set) var lastShareAttempt:UInt64?
+  func isOpening(_ id:UInt64) -> Bool { pendingHost?.local == id }
+  var deliveryStatus:String? {
+    if reconnecting { return "Reconnecting…" }
+    if entering != nil { return "Starting share…" }
+    if pendingCount > 1 { return "Sharing · \(pendingCount) phrases left" }
+    if pendingCount == 1 || !awaiting.isEmpty { return "Saving changes…" }
+    if leaving { return "Finishing…" }
+    if syncing { return "Syncing…" }
+    return nil
+  }
+  // Keep navigation while the socket is being re-established. Do not
+  // keep the old roster or make it possible to act on it during the gap.
+  var restoringReader: Bool {
+    reconnecting || roster?.subscribed == false || (socket != nil && subscribed && !reconciled)
+  }
+  func keepReaderOpen(_ room:String) -> Bool {
+    restoringReader || syncing || sharedLibrary.contains { $0.id == room }
+  }
+
+  private var waitingByRoom:[String:HeldDocument] = [:]
+  func contentHeld(_ room:String) -> Bool {
+    restoringReader || waitingByRoom[room] != nil || needsVerification(room) != nil
+  }
+  func searchableLines(in room:String? = nil) -> [PilotLine] {
+    guard let roster, let lines = vault?.store.lines.values, !restoringReader else { return [] }
+    let held = Set(waitingByRoom.keys).union(roster.rooms.compactMap {
+      needsVerification($0.id) == nil ? nil : $0.id
+    })
+    return lines.filter { (room == nil || $0.room == room) && !held.contains($0.room) }
+  }
+  func needsVerification(_ room:String) -> PilotMember? {
+    guard let roster else { return nil }
+    let recorder = roster.rooms.first { $0.id == room }?.recorder
+    return roster.members.first {
+      $0.id != roster.me && vault?.verified($0) != true &&
+        ($0.id == recorder || waitingByRoom[room]?.devices.contains($0.id) == true)
+    }
+  }
+  private var lastActiveRefresh:ContinuousClock.Instant?
+  // Live pushes are primary. Re-check presence on returning to Steno in case
+  // sleep or a dropped notification left the Live badge stale.
+  func becameActive(viewing room:String?) {
+    guard socket != nil, roster != nil, !connecting else { return }
+    let now = ContinuousClock.now
+    guard lastActiveRefresh.map({ $0.duration(to:now) >= .seconds(30) }) ?? true else { return }
+    lastActiveRefresh = now
+    if let room { refreshShared(room) }
+    else if !leaving, entering == nil { send(["action":"sync"]) }
+  }
 
   private var pendingHistory: [(PilotLine,UInt64?)] = []
   private var closingHost = false
@@ -57,12 +237,11 @@ import SwiftUI
     var ref: String { line.room + "." + line.id }
   }
   private var mutations: ArraySlice<Mutation> = []
-  private var receiptTimeout: Task<Void,Never>?
+  private let receiptTimeout = WorkspaceReply()
   private var sending: Mutation? { mutations.first }
 
   private func clearDocuments() {
-    receiptTimeout?.cancel()
-    receiptTimeout = nil
+    receiptTimeout.cancel()
     for op in mutations { awaiting.remove(op.ref) }
     mutations = []
   }
@@ -182,12 +361,11 @@ import SwiftUI
       do {
         guard let roster, let command = try vault?.documentCommand(op.line,roster:roster,
           edit:op.edit,redact:op.redact) else { throw PilotError.invalid }
-        receiptTimeout = Task { [weak self] in
-          try? await Task.sleep(for:.seconds(15))
-          guard !Task.isCancelled, let self, self.sending?.ref == op.ref else { return }
-          self.stop()
-          self.issue = "Delivery wasn’t confirmed. Reconnect to check the shared transcript."
-        }
+        // Reuse the original sealed boxes, so a missed receipt cannot
+        // cause a new edit. send() rechecks the local source at send time.
+        receiptTimeout.start(responseTime,canRetry:roster.scopedSync == 1,
+          retry:{ [weak self] in self?.send(command) },
+          lost:{ [weak self] in self?.connectionLost() })
         send(command)
         return
       } catch {
@@ -200,16 +378,12 @@ import SwiftUI
     }
     mutations = []
     if leaving && awaiting.isEmpty, let room = roster?.joined { finishLeave(room) }
-    if reconciled, pendingCount == 0, let id = roster?.interrupted, closingRecovery != id {
-      closingRecovery = id
-      send(["action":"leave","room":id])
-    }
+    if reconciled, pendingCount == 0, let id = roster?.interrupted { closeRoom(id) }
   }
 
   private func completeMutation() {
     guard let op = sending else { return }
-    receiptTimeout?.cancel()
-    receiptTimeout = nil
+    receiptTimeout.cancel()
     retire([op.ref])
     awaiting.remove(op.ref)
     mutations.removeFirst()
@@ -217,43 +391,74 @@ import SwiftUI
   }
 
   func restoreLocalEdits() {
-    guard let didReviseLocal, let pending = vault?.store.pendingLocal else { return }
+    guard let didReviseLocal, let pending = vault?.store.pendingLocal, !pending.isEmpty else { return }
+    var completed = Set<String>()
     for ref in pending {
       guard let record = vault?.store.localRecordIDs?[ref],
             let id = ref.split(separator:".").last else { continue }
       let text = vault?.store.lines[String(id)]?.text
       guard text != nil || vault?.store.tombstones?[ref] != nil else { continue }
-      do {
-        guard didReviseLocal(record,text) else { throw PilotError.invalid }
-        try vault?.finishLocal(ref)
-      } catch { issue = "The local copy needs to sync. Reconnect to retry." }
+      if didReviseLocal(record,text) { completed.insert(ref) }
+      else { issue = "The local copy needs to sync. Reconnect to retry." }
     }
+    guard !completed.isEmpty else { return }
+    do { try vault?.finishLocal(completed) }
+    catch { issue = "The local copy needs to sync. Reconnect to retry." }
   }
 
-  private func receiveDocument(_ phrase: DocumentPhrase) {
+  private func receiveDocuments(_ phrases:[DocumentPhrase]) {
     guard let roster else { return }
-    do {
-      if try vault?.apply(phrase,roster:roster) == true {
-        documentRevision &+= 1
-        if phrase.revision > 1 { didChangeDocument?(phrase.room) }
-        restoreLocalEdits()
+    var updates = [VerifiedRevision]()
+    var seen = Set<String>()
+    for phrase in phrases {
+      do {
+        guard seen.insert(phrase.id).inserted else { throw PilotError.invalid }
+        if let update = try vault?.check(phrase,roster:roster) { updates.append(update) }
+      } catch PilotError.unverified {
+        for id in [phrase.recorder,phrase.editor] where id != roster.me {
+          if let member = roster.member(id), vault?.verified(member) != true {
+            let firstHold = waitingByRoom[phrase.room] == nil
+            waitingByRoom[phrase.room,default:HeldDocument(phrase)].hold(phrase,from:id)
+            if firstHold {
+              incomingCache = nil
+              sharedCache = nil
+              didChangeDocument?(phrase.room)
+            }
+            if firstHold || !pendingSenders.contains(id) { pendingSenders.insert(id) }
+          }
+        }
+      } catch { issue = "A shared phrase couldn’t be verified or saved." }
+    }
+    guard !updates.isEmpty else { return }
+    do { try vault?.persistDocuments(updates) }
+    catch { issue = "Couldn’t save shared changes. Reconnect to retry."; return }
+    // Verifying a key is not a receipt. Hold the old revision until the
+    // new encrypted page has been authenticated and saved successfully.
+    for change in updates where waitingByRoom[change.phrase.room] != nil {
+      let room = change.phrase.room
+      waitingByRoom[room]?.applied(change.phrase)
+      if waitingByRoom[room]?.isEmpty == true { waitingByRoom[room] = nil }
+    }
+    documentRevision &+= UInt64(updates.count)
+    for room in Set(updates.filter { $0.phrase.revision > 1 }.map { $0.phrase.room }) {
+      didChangeDocument?(room)
+    }
+    restoreLocalEdits()
+    if let op = sending, let match = updates.first(where: {
+      $0.phrase.room == op.line.room && $0.phrase.id == op.line.id
+    }), match.phrase.revision > (op.line.revision ?? 0) {
+      // Another reader can win the same base before our reply arrives.
+      // The committed projection is enough to settle the pending operation.
+      if match.phrase.editor != roster.me || match.phrase.revision != (op.line.revision ?? 0) + 1 {
+        issue = "This phrase changed. Review the latest version before editing again."
       }
-      if let op = sending, op.line.room == phrase.room, op.line.id == phrase.id,
-         phrase.editor == roster.me, phrase.revision == (op.line.revision ?? 0) + 1 {
-        completeMutation()
-      }
-    } catch PilotError.unverified {
-      for id in [phrase.recorder,phrase.editor] where id != roster.me {
-        if let member = roster.member(id), vault?.verified(member) != true { pendingSenders.insert(id) }
-      }
-    } catch { issue = "A shared phrase couldn’t be verified or saved." }
+      completeMutation()
+    }
   }
 
   private func clearHost() {
     pendingHistory = []
     closingHost = false
-    hostTimer?.cancel()
-    hostTimer = nil
     pendingHost = nil
     hostedTitle = nil
     broadcasting = nil
@@ -274,7 +479,8 @@ import SwiftUI
   }
 
   func beginHosted(_ tags:Set<String>, title:String, local:UInt64, history:[Record] = []) {
-    guard pendingCount == 0, closingRecovery == nil else {
+    lastShareAttempt = local
+    guard pendingCount == 0, awaiting.isEmpty, closingRoom == nil else {
       issue = "Wait for pending changes to sync before sharing another Steno."
       return
     }
@@ -304,18 +510,13 @@ import SwiftUI
     }
     entering = room
     wantsMic = false
-    hostTimer = Task { [weak self] in
-      try? await Task.sleep(for:.seconds(12))
-      guard !Task.isCancelled, let self, self.pendingHost?.room.id == room.id else { return }
-      self.stop()
-      self.issue = "No response from the workspace. Sign in and try again."
-    }
+    expectRoster()
     send(["action":"record","room":room.id,"readers":room.readers])
   }
 
   private func confirmHost(_ next:PilotRoster) {
     guard let request = pendingHost, let actual = next.joined else { return }
-    hostTimer?.cancel()
+    rosterTimeout?.cancel()
     pendingHost = nil
     entering = nil
     guard actual.id == request.room.id, actual.readers == request.room.readers,
@@ -368,11 +569,21 @@ import SwiftUI
   }
 
   private var login: DesktopLogin?
+  // Hold this only for the lifetime of an authenticated connection. Never
+  // persist a token, replay a one-use invite, or open a browser on retry.
+  private struct Session { let endpoint:URL; let token:String }
+  private var session:Session?
+  private var retryDates:[ContinuousClock.Instant] = []
+  @Published private(set) var reconnecting = false
+  private var sessionTimer:Task<Void,Never>?
+  private var expiry:UInt64?
+  private var pingTimeout:Task<Void,Never>?
   private var socket: URLSessionWebSocketTask?
   private var client: URLSession?
   private var generation = UUID()
   private var receiveTask: Task<Void,Never>?
   private var queue: Task<Void,Never>?
+  private var pacing = WorkspacePacing()
   @Published private var pendingInvite: String?
   @Published private(set) var inviteCopied = false
   @Published private(set) var pendingSenders = Set<String>()
@@ -387,7 +598,7 @@ import SwiftUI
   }()
   func ownerCode(for api:String) -> String? { bootstrap?.api == api ? bootstrap?.code : nil }
   var canSwitch: Bool {
-    !connecting && entering == nil && roster?.joined == nil && !mic.active && !mic.finishing && awaiting.isEmpty && pendingInvite == nil
+    !connecting && entering == nil && roster?.joined == nil && !leaving && !mic.active && !mic.finishing && awaiting.isEmpty && pendingInvite == nil
   }
   func disconnectForSwitch() -> Bool {
     guard canSwitch else { return false }
@@ -401,6 +612,24 @@ import SwiftUI
   #if STENO_UI_CHECK
   var transport: (([String:Any]) -> Void)?
   func useFixture(_ storage:PilotVault) {vault = storage}
+  func interruptFixture() {
+    precondition(socket == nil && transport != nil)
+    let saved = vault
+    stop()
+    vault = saved
+    connecting = true
+    reconnecting = true
+  }
+  var fixtureReady:Bool { reconciled && !connecting && roster != nil }
+  var fixtureInvite:((String)->Void)?
+  func connectFixture(_ url:URL, _ store:PilotVault, _ name:String, _ code:String) {
+    precondition(url.scheme == "ws" && url.host == "127.0.0.1")
+    stop()
+    issue = ""
+    connecting = true
+    vault = store
+    openSocket(Session(endpoint:url,token:name), invite:code)
+  }
   func receiveFixture(_ frame: Data) throws {try accept(frame)}
   #endif
   private var heartbeat: Task<Void,Never>?
@@ -444,17 +673,46 @@ import SwiftUI
   func finishLeave(_ room:PilotRoom) {
     guard roster?.joined?.id == room.id, !mic.active, !mic.finishing else { return }
     guard sending == nil else { return }
-    resetLeave()
     if !awaiting.isEmpty {
       issue = "Some phrases were saved locally without delivery confirmation."
       awaiting.removeAll()
     }
-    send(["action":"leave","room":room.id])
+    closeRoom(room.id)
+  }
+
+  private func closeRoom(_ id:String) {
+    guard closingRoom == nil else { return }
+    closingRoom = id
+    leaving = true
+    expectRoster()
+    send(["action":"leave","room":id])
+  }
+
+  // A successful write and a delivered reply are different events. Ask for
+  // the latest state before treating a missing Start or Stop as a lost link.
+  private func expectRoster() {
+    rosterTimeout?.cancel()
+    let delay = responseTime
+    rosterTimeout = Task { [weak self] in
+      for retry in 0...1 {
+        try? await Task.sleep(for:delay)
+        guard !Task.isCancelled, let self else { return }
+        if retry == 0 { self.send(["action":"sync"]) }
+        else { self.connectionLost(); return }
+      }
+    }
   }
 
   func stop() {
     let interrupted = pendingCount > 0 || pendingHost != nil || broadcasting != nil
     generation = UUID()
+    rosterTimeout?.cancel()
+    sessionTimer?.cancel()
+    pingTimeout?.cancel()
+    expiry = nil
+    session = nil
+    retryDates = []
+    reconnecting = false
     clearHost()
     resetLeave()
     entering = nil
@@ -464,8 +722,12 @@ import SwiftUI
     login?.cancel()
     login = nil
     receiveTask?.cancel()
+    receiveTask = nil
     heartbeat?.cancel()
+    heartbeat = nil
     queue?.cancel()
+    queue = nil
+    pacing = WorkspacePacing()
     socket?.cancel(with:.goingAway,reason:nil)
     client?.invalidateAndCancel()
     socket = nil
@@ -478,13 +740,19 @@ import SwiftUI
     pendingInvite = nil
     inviteCopied = false
     pendingSenders.removeAll()
+    waitingByRoom = [:]
+    lastActiveRefresh = nil
     reviewInvite = nil
     if interrupted || !awaiting.isEmpty { issue = "Sharing interrupted. Reconnect to check delivery. New speech stays private." }
     awaiting.removeAll()
     clearDocuments()
     subscribed = false
     reconciled = false
-    closingRecovery = nil
+    pageTimeout.cancel()
+    queuedPulls = []
+    pull = nil
+    syncing = false
+    closingRoom = nil
   }
   func connect(_ config: PilotConfig, invite: String) {
     stop()
@@ -498,43 +766,131 @@ import SwiftUI
       do {
         let token = try await auth.signIn(config)
         guard generation == attempt else { return }
-        let store = try PilotVault.open(config.api)
-        vault = store
-        var request = URLRequest(url:config.endpoint)
-        request.setValue("Bearer " + token, forHTTPHeaderField:"Authorization")
-        request.setValue(store.publicKey,forHTTPHeaderField:"X-Steno-Key")
-        if !invite.isEmpty { request.setValue(invite,forHTTPHeaderField:"X-Steno-Invite") }
-        let client = URLSession(configuration:.ephemeral,delegate:NoRedirect(),delegateQueue:nil)
-        self.client = client
-        let socket = client.webSocketTask(with: request)
-        self.socket = socket
-        socket.maximumMessageSize = 32768
-        socket.resume()
-        send(["action":"sync"])
-        heartbeat = Task {
-          while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 240_000_000_000)
-            guard self.generation == attempt, !Task.isCancelled else { return }
-            socket.sendPing { _ in }
-          }
-        }
-        while !Task.isCancelled {
-          let frame = try await socket.receive()
-          guard generation == attempt else { return }
-          switch frame {
-          case .string(let s): try accept(Data(s.utf8))
-          case .data(let data): try accept(data)
-          @unknown default: throw PilotError.invalid
-          }
-        }
+        vault = try PilotVault.open(config.api)
+        login = nil
+        openSocket(Session(endpoint:config.endpoint,token:token),invite:invite)
       } catch {
         guard generation == attempt else { return }
-        if !connecting { issue = "Disconnected. Sign in again to collect saved phrases." }
-        else if error is HistoryError { issue = "Unlock your login keychain, then try again." }
-        else if socket == nil { issue = "Google sign-in didn’t finish. Try again." }
-        else if invite.isEmpty { issue = "Check your connection and sign in with the account you used on this Mac." }
-        else { issue = "Couldn’t join. Check your connection or ask for a new invite." }
         stop()
+        issue = error is HistoryError ? "Unlock your login keychain, then try again." :
+          "Google sign-in didn’t finish. Try again."
+      }
+    }
+  }
+
+  private func openSocket(_ session:Session, invite:String = "", delay:Duration = .zero) {
+    self.session = session
+    let attempt = generation
+    receiveTask = Task { [weak self] in
+      if delay > .zero { try? await Task.sleep(for:delay) }
+      guard let self, self.generation == attempt, !Task.isCancelled else { return }
+      do {
+        try await runSocket(session,invite:invite,attempt:attempt)
+      } catch {
+        guard generation == attempt else { return }
+        if error is PilotError || error is DecodingError {
+          stop()
+          issue = "Couldn’t verify the workspace response. Reconnect to check access."
+        } else if roster != nil || reconnecting {
+          connectionLost()
+        } else {
+          stop()
+          issue = invite.isEmpty ? "Check your connection and sign in with the account you used on this Mac." :
+            "Couldn’t join. Check your connection or ask for a new invite."
+        }
+      }
+    }
+  }
+
+  // Stop accepting speech immediately. Only durable, explicitly queued work
+  // may resume, and only after we receive the latest committed revisions.
+  private func connectionLost() {
+    let now = ContinuousClock.now
+    var attempts = retryDates.filter { $0.duration(to:now) < .seconds(90) }
+    guard let session, let saved = vault, roster != nil || reconnecting,
+          attempts.count < 3, expiry.map({ Double($0) > Date().timeIntervalSince1970 + 3 }) ?? true else {
+      stop()
+      issue = "Workspace disconnected. Sign in to finish syncing. New speech stays private."
+      return
+    }
+    let wasSharing = broadcasting != nil || pendingHost != nil || (reconnecting && !issue.isEmpty)
+    let until = expiry
+    stop()
+    attempts.append(now)
+    retryDates = attempts
+    vault = saved
+    reconnecting = true
+    connecting = true
+    issue = wasSharing ? "Sharing stopped. New speech stays private." : ""
+    setExpiry(until)
+    #if STENO_UI_CHECK
+    let delay = Duration.milliseconds(300)
+    #else
+    let delay = Duration.seconds(1 << (attempts.count - 1))
+    #endif
+    openSocket(session,delay:delay)
+  }
+
+  private func setExpiry(_ until:UInt64?) {
+    guard expiry != until else { return }
+    sessionTimer?.cancel()
+    expiry = until
+    guard let until else { return }
+    let delay = max(0,Double(until) - Date().timeIntervalSince1970)
+    guard delay < 60 * 60 * 24 * 7 else { return }
+    sessionTimer = Task { [weak self] in
+      try? await Task.sleep(for:.seconds(delay))
+      guard let self, !Task.isCancelled else { return }
+      self.stop()
+      self.issue = "Workspace sign-in expired. Sign in to resume syncing. New speech stays private."
+    }
+  }
+
+  private func runSocket(_ session:Session, invite:String, attempt:UUID) async throws {
+    guard let key = vault?.publicKey else { throw PilotError.invalid }
+    var request = URLRequest(url:session.endpoint)
+    request.setValue("Bearer " + session.token, forHTTPHeaderField:"Authorization")
+    request.setValue(key,forHTTPHeaderField:"X-Steno-Key")
+    if !invite.isEmpty { request.setValue(invite,forHTTPHeaderField:"X-Steno-Invite") }
+    let client = URLSession(configuration:.ephemeral,delegate:NoRedirect(),delegateQueue:nil)
+    self.client = client
+    let socket = client.webSocketTask(with: request)
+    self.socket = socket
+    socket.maximumMessageSize = 32768
+    socket.resume()
+    expectRoster()
+    send(["action":"sync"])
+    heartbeat = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(nanoseconds: 240_000_000_000)
+        guard let self, self.generation == attempt, !Task.isCancelled else { return }
+        if self.roster?.rooms.isEmpty == false && self.entering == nil && !self.leaving {
+          // A quiet live room might have closed without its final push.
+          self.send(["action":"sync"])
+          self.expectRoster()
+          continue
+        }
+        self.pingTimeout = Task { [weak self] in
+          try? await Task.sleep(for:.seconds(15))
+          guard !Task.isCancelled, let self, self.generation == attempt else { return }
+          self.connectionLost()
+        }
+        socket.sendPing { [weak self] error in
+          Task { @MainActor in
+            guard let self, self.generation == attempt else { return }
+            self.pingTimeout?.cancel()
+            if error != nil { self.connectionLost() }
+          }
+        }
+      }
+    }
+    while !Task.isCancelled {
+      let frame = try await socket.receive()
+      guard generation == attempt else { return }
+      switch frame {
+      case .string(let s): try accept(Data(s.utf8))
+      case .data(let data): try accept(data)
+      @unknown default: throw PilotError.invalid
       }
     }
   }
@@ -547,21 +903,25 @@ import SwiftUI
     let attempt = generation
     queue = Task { [weak self] in
       await prior?.value
-      if let action = command["action"] as? String, action == "phrase" || action == "documents" {
-        try? await Task.sleep(nanoseconds:200_000_000)
+      guard let self, self.generation == attempt, let action = command["action"] as? String else { return }
+      if let deadline = self.pacing.deadline(for:action), deadline > .now {
+        try? await Task.sleep(until:deadline,clock:.continuous)
       }
-      guard let self, self.generation == attempt else { return }
-      if command["action"] as? String == "phrase" {
+      guard !Task.isCancelled, self.generation == attempt else { return }
+      if action == "documents", let ticket = command["request"] as? String, ticket != self.pull?.ticket { return }
+      if action == "phrase" {
         guard let op = self.sending, op.line.room == command["room"] as? String,
-              op.line.id == command["id"] as? String else { return }
+              op.line.id == command["id"] as? String,
+              (op.line.revision ?? 0) == command["base"] as? UInt64 else { return }
         if self.staleSource(op) {
           self.issue = "Skipped a phrase that changed or was removed before sharing."
           self.completeMutation()
           return
         }
       }
+      self.pacing.sent(action)
       do { try await socket.send(.string(String(decoding:data,as:UTF8.self))) }
-      catch { if self.generation == attempt { self.issue = "Connection lost."; self.stop() } }
+      catch { if self.generation == attempt { self.connectionLost() } }
     }
   }
   func invite() {
@@ -585,7 +945,7 @@ import SwiftUI
       pendingSenders.remove(member.id)
       issue = ""
       send(["action":"sync"])
-      if subscribed { send(["action":"documents"]) }
+      requestDocuments()
     } catch { issue = "This device could not be verified." }
   }
   private func accept(_ data: Data) throws {
@@ -616,39 +976,78 @@ import SwiftUI
       }
       if vault?.api == bootstrap?.api { bootstrap = nil }
       if !pendingSenders.isEmpty { pendingSenders.formIntersection(next.members.map(\.id)) }
+      let ended = roster?.rooms.filter { old in
+        old.recorder != nil && old.recorder != next.me &&
+          old.readers.contains(next.me) && !next.rooms.contains(where:{ $0.id == old.id })
+      } ?? []
       roster = next
-      if next.interrupted == nil { closingRecovery = nil }
+      if let closingRoom, next.joined?.id != closingRoom, next.interrupted != closingRoom {
+        self.closingRoom = nil
+        resetLeave()
+      }
+      if pendingHost == nil && closingRoom == nil && next.subscribed != false { rosterTimeout?.cancel() }
+      setExpiry(next.sessionUntil)
+      reconnecting = false
       connecting = false
       if next.documents == 1 && !subscribed {
         subscribed = true
         restoreLocalEdits()
-        send(["action":"documents"])
+        requestDocuments()
       }
+      if next.subscribed == true { reconcile() }
       confirmHost(next)
+      // Fan-out is best effort. The final room snapshot is authoritative
+      // even if a push was lost while the socket appeared healthy.
+      for room in ended { requestDocuments(room.id) }
     case "documents","phrase":
       guard subscribed else { throw PilotError.invalid }
+      let isPage = raw["type"] as? String == "documents"
+      if isPage {
+        guard let pull, pull.ticket == raw["request"] as? String else { return }
+        guard raw["phrases"] is [Any] else { throw PilotError.invalid }
+      }
       let items = raw["phrases"] as? [Any] ?? raw["phrase"].map { [$0] } ?? []
+      var phrases = [DocumentPhrase]()
       for item in items {
         guard JSONSerialization.isValidJSONObject(item),
-              let phrase = try? decoder.decode(DocumentPhrase.self,from:JSONSerialization.data(withJSONObject:item))
+              let phrase = try? decoder.decode(DocumentPhrase.self,from:JSONSerialization.data(withJSONObject:item)),
+              !isPage || pull?.room == nil || phrase.room == pull?.room
         else { issue = "A shared phrase was unreadable."; continue }
-        receiveDocument(phrase)
+        phrases.append(phrase)
       }
-      if let next = raw["next"] as? String, !next.isEmpty { send(["action":"documents","after":next]) }
-      else if raw["type"] as? String == "documents" && !reconciled {
-        reconciled = true
-        restoreDeliveries()
+      if let interval = raw["paceMs"] as? Int { pacing.observe(ms:interval,page:isPage) }
+      receiveDocuments(phrases)
+      if isPage { try finishPage(raw["next"] as? String) }
+    case "retry":
+      guard roster?.scopedSync == 1 else { return }
+      if let ticket = raw["request"] as? String, ticket == pull?.ticket {
+        pageTimeout.backOff()
+      } else if let op = sending, raw["room"] as? String == op.line.room,
+                raw["id"] as? String == op.line.id, raw["base"] as? UInt64 == (op.line.revision ?? 0) {
+        receiptTimeout.backOff()
       }
     case "conflict":
-      if let op = sending, raw["id"] as? String == op.line.id, raw["room"] as? String == op.line.room {
+      if let op = sending, raw["id"] as? String == op.line.id, raw["room"] as? String == op.line.room,
+         raw["base"] == nil || raw["base"] as? UInt64 == (op.line.revision ?? 0) {
         issue = "This phrase changed or expired. Check the latest version and try again."
         completeMutation()
-        send(["action":"documents"])
+        requestDocuments(op.line.room)
       }
+    case "accessEnded":
+      let removed = raw["reason"] as? String == "removed"
+      stop()
+      issue = removed ? "Your access to this workspace ended. New speech stays private." :
+        "This workspace session ended. Sign in to reconnect."
     case "invited":
       if let code = pendingInvite, let api = vault?.api, raw["digest"] as? String == fingerprint(code) {
         inviteFeedback?.cancel()
         pendingInvite = nil
+        #if STENO_UI_CHECK
+        if let fixtureInvite {
+          fixtureInvite(WorkspaceInvite(api:api,code:code).link)
+          return
+        }
+        #endif
         let board = NSPasteboard.general
         board.clearContents()
         guard board.setString(WorkspaceInvite(api:api,code:code).link,forType:.string) else {

@@ -304,7 +304,7 @@ struct PilotView: View {
       if let roster = pilot.roster {
         if create != nil && roster.documents != 1 { Text("This workspace needs an update before sharing new Stenos.").foregroundStyle(.secondary) }
         if let history {
-          SharedDocumentPage(pilot:pilot,roster:roster,history:history,searchTarget:searchTarget,goBack:goBack)
+          SharedDocumentPage(pilot:pilot,history:history,searchTarget:searchTarget,goBack:goBack).id(history)
         } else {
           directory(roster)
         }
@@ -346,6 +346,44 @@ struct PilotView: View {
   private var loginForm:some View { Text("Local rehearsal") }
 }
 #endif
+
+// Do not flash a status label for every successful live push.
+struct SharingStatus: View {
+  @ObservedObject var pilot:Pilot
+  @ViewState private var visible = false
+  var body:some View {
+    let label = pilot.deliveryStatus
+    HStack(spacing:6) {
+      if visible, let label {
+        ProgressView().controlSize(.mini)
+        Text(label).monospacedDigit()
+      }
+    }.foregroundStyle(.secondary).font(.callout).lineLimit(1)
+      .task(id:label != nil) {
+        visible = false
+        guard label != nil else { return }
+        try? await Task.sleep(for:.milliseconds(550))
+        if !Task.isCancelled { visible = true }
+      }
+  }
+}
+
+private struct VerifyDevice: ViewModifier {
+  @ObservedObject var pilot:Pilot
+  @Binding var verify:PilotMember?
+  func body(content:Content) -> some View {
+    content
+      .alert("Verify \(verify.flatMap { pilot.roster?.display($0) } ?? "device")",
+             isPresented:Binding(get:{verify != nil},set:{if !$0 {verify = nil}}),presenting:verify) { member in
+        if pilot.vault?.verified(member) != true {
+          Button("Codes match") { pilot.verify(member) }
+          Button("Cancel",role:.cancel) {}
+        } else { Button("Done",role:.cancel) {} }
+      } message: { member in
+        Text("Compare this code together on a separate call. Both people should confirm the same code.\n\n\(pilot.vault?.code(member) ?? "")")
+      }
+  }
+}
 
 struct WorkspaceSettings: View {
   let config:PilotConfig
@@ -390,7 +428,7 @@ struct WorkspaceSettings: View {
           Button("Disconnect") { pilot.stop(); close() }
             .disabled(roster.joined != nil || pilot.entering != nil || pilot.pendingCount > 0)
         } else if pilot.connecting {
-          Button("Cancel sign-in") { pilot.stop() }
+          Button(pilot.reconnecting ? "Cancel reconnect" : "Cancel sign-in") { pilot.stop() }
         }
       }
       if let roster = pilot.roster {
@@ -398,7 +436,12 @@ struct WorkspaceSettings: View {
         if roster.documents != 1 {
           Text("Update the relay to share transcripts.").foregroundStyle(.secondary)
         }
-        let others = roster.members.filter { $0.id != roster.me }
+        let others = roster.members.filter { $0.id != roster.me }.sorted { a,b in
+          if pilot.pendingSenders.contains(a.id) != pilot.pendingSenders.contains(b.id) {
+            return pilot.pendingSenders.contains(a.id)
+          }
+          return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
         let matches = others.filter { member in
           query.isEmpty || PeopleIndex.score(query,names:member.searchNames) != nil
         }
@@ -406,13 +449,20 @@ struct WorkspaceSettings: View {
           Text("Copy an invite to add your first reader.").foregroundStyle(.secondary)
         } else {
           if others.count > 5 { TextField("Find by name or @handle",text:$query) }
-          Text("Verify a device before sharing transcripts with it.").foregroundStyle(.secondary)
+          if others.contains(where:{ pilot.vault?.verified($0) != true }) {
+            Text("Verify a device before sharing with it.").foregroundStyle(.secondary)
+          }
           ScrollView {
             LazyVStack(spacing:14) {
               ForEach(matches) { member in
                 HStack(spacing:12) {
                   Avatar(name:member.name,size:32)
-                  Text(roster.display(member)).lineLimit(1)
+                  VStack(alignment:.leading,spacing:2) {
+                    Text(roster.display(member)).lineLimit(1)
+                    if pilot.pendingSenders.contains(member.id) {
+                      Text("Transcript waiting").font(.caption).foregroundStyle(.secondary)
+                    }
+                  }
                   Spacer()
                   verificationButton(member)
                 }
@@ -422,19 +472,15 @@ struct WorkspaceSettings: View {
           }
         }
         Spacer(minLength:0)
+      } else if pilot.reconnecting {
+        Spacer()
+        ProgressView("Reconnecting to " + name + "…").frame(maxWidth:.infinity)
+        Spacer()
       } else { loginForm }
       if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout).foregroundStyle(.secondary) }
     }.padding(28).frame(maxWidth:780,maxHeight:.infinity)
       .frame(maxWidth:.infinity).background(ReadingPaper(reading:true).ignoresSafeArea())
-      .alert("Verify \(verify.flatMap { pilot.roster?.display($0) } ?? "device")",
-             isPresented:Binding(get:{verify != nil},set:{if !$0 {verify = nil}}),presenting:verify) { member in
-        if pilot.vault?.verified(member) != true {
-          Button("Codes match") { pilot.verify(member) }
-          Button("Cancel",role:.cancel) {}
-        } else { Button("Done",role:.cancel) {} }
-      } message: { member in
-        Text("Compare this code together on a separate call. Both people should confirm the same code.\n\n\(pilot.vault?.code(member) ?? "")")
-      }
+      .modifier(VerifyDevice(pilot:pilot,verify:$verify))
   }
 
   @ViewBuilder private var loginForm:some View {
@@ -484,25 +530,31 @@ struct SharedSpeech {
   let rows: [Message]
 
   init(lines: [PilotLine], room: String, roster: PilotRoster) {
-    let source = lines.filter { $0.room == room && $0.readers.contains(roster.me) }
-      .sorted { ($0.date,$0.id) < ($1.date,$1.id) }
-    let start = source.first?.date ?? .distantPast
+    // PilotLine.id is derived from the envelope. Compute it once per
+    // phrase instead of hashing and formatting it at every sort comparison.
+    let source = lines.compactMap { line -> (line:PilotLine, id:String)? in
+      guard line.room == room && line.readers.contains(roster.me) else { return nil }
+      return (line,line.id)
+    }.sorted { ($0.line.date,$0.id) < ($1.line.date,$1.id) }
+    let start = source.first?.line.date ?? .distantPast
     var raw: [Message] = [], result: [Message] = []
     var recent: [(time:Date, words:[Substring], senders:Set<String>)] = []
-    for line in source {
+    for (line,identifier) in source {
       let wall = line.date.timeIntervalSince1970 * 1000
       let offset = line.date.timeIntervalSince(start) * 1000
-      guard let id = UInt64(line.id.prefix(16),radix:16), wall >= 0, wall < Double(Int64.max),
+      guard let id = UInt64(identifier.prefix(16),radix:16), wall >= 0, wall < Double(Int64.max),
             offset >= 0, offset < Double(Int64.max), line.readers.contains(line.sender) else { continue }
       let entry = Entry(id:id,ms:UInt64(offset),unixMS:UInt64(wall),pending:false,text:line.text,speech:true)
       let input = line.sender
       let message = Message(entry:entry,author:"",sourceID:line.revision == nil ? nil : "shared-phrase")
       raw.append(message)
+      // Only legacy rooms mix independent microphones.
+      if line.revision != nil { result.append(message); continue }
       // Keep internal punctuation (e.g. decimals, minus signs, contractions).
       let words = line.text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
         .trimmingCharacters(in:CharacterSet(charactersIn:".,!?…")).split(whereSeparator:\.isWhitespace)
       recent.removeAll { line.date.timeIntervalSince($0.time) > 2.5 }
-      if line.revision == nil, words.count >= 5, let match = recent.lastIndex(where: { $0.words == words }),
+      if words.count >= 5, let match = recent.lastIndex(where: { $0.words == words }),
          !recent[match].senders.contains(input) {
         recent[match].senders.insert(input)
       } else {
@@ -515,12 +567,6 @@ struct SharedSpeech {
     }
     originals = raw
     rows = result
-  }
-}
-
-private extension Pilot {
-  func speech(in room:String, roster:PilotRoster) -> SharedSpeech {
-    SharedSpeech(lines:Array(vault?.store.lines.values ?? [:].values),room:room,roster:roster)
   }
 }
 
@@ -538,52 +584,124 @@ private struct MicVersions: View {
 
 struct SharedDocumentPage: View {
   @ObservedObject var pilot:Pilot
-  let roster:PilotRoster
   let history:String
   let searchTarget:SharedSearchTarget?
   let goBack:()->Void
+  @ViewState private var verify:PilotMember?
+  @ViewState private var position = ScrollPosition()
+  @ViewState private var readingAt:CGFloat?
+  @ViewState private var following = true
+
   var body:some View {
-    VStack(alignment:.leading,spacing:18) {
-      let live = roster.rooms.contains(where: { $0.id == history })
+    Group {
+      if let roster = pilot.roster, !pilot.restoringReader {
+        document(roster)
+      } else {
+        VStack(alignment:.leading) {
+          Button("Back",systemImage:"chevron.left",action:goBack).buttonStyle(.plain)
+          HStack(spacing:10) {
+            ProgressView().controlSize(.small)
+            Text(pilot.reconnecting ? "Reconnecting…" : "Restoring transcript…").foregroundStyle(.secondary)
+          }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+      }
+    }.onChange(of:history,initial:true) { _, id in pilot.refreshShared(id) }
+  }
+
+  private func document(_ roster:PilotRoster) -> some View {
+    let active = roster.rooms.first { $0.id == history }
+    let live = active != nil
+    let held = pilot.contentHeld(history)
+    let record = held ? nil : pilot.vault?.store.lines.values.first { $0.room == history }
+    let recorder = active?.recorder ?? record?.sender
+    let participants = record?.readers ?? active?.readers ?? []
+    let waiting = pilot.needsVerification(history)
+    return VStack(alignment:.leading,spacing:18) {
       HStack {
         Button("Back",systemImage:"chevron.left",action:goBack).buttonStyle(.plain)
         Spacer()
+        SharingStatus(pilot:pilot)
         if live { Label("Live",systemImage:"circle.fill").foregroundStyle(StageInk.accent) }
-        TranscriptButtons(source:.workspace(pilot,history))
-        SharedLinkButton(pilot:pilot,roster:roster,room:history,live:live)
-      }
-      let record = pilot.vault?.store.lines.values.first { $0.room == history }
-      let ids = record?.readers ?? roster.rooms.first(where:{ $0.id == history })?.readers ?? []
-      let audience = ids.filter { $0 != roster.me }.map { roster.displayName($0) ?? "Former member" }.formatted(.list(type:.and))
-      VStack(alignment:.leading,spacing:5) {
-        if let title = record?.title, !title.isEmpty {
-          Text(title).font(.system(size:27,weight:.medium,design:.serif)).lineLimit(2)
+        if record != nil {
+          TranscriptButtons(source:.workspace(pilot,history))
+          SharedLinkButton(pilot:pilot,roster:roster,room:history,live:live)
         }
-        if !audience.isEmpty {
-          Label("Shared with " + audience,systemImage:"person.2").font(.callout)
-            .lineLimit(1).foregroundStyle(.secondary).help(audience)
+      }
+      let owner = recorder == roster.me
+      let audience = participants.filter { $0 != roster.me && (owner || $0 != recorder) }
+        .map { roster.displayName($0) ?? "Former member" }.formatted(.list(type:.and))
+      let from = recorder.flatMap(roster.displayName) ?? "Former member"
+      let byline = owner ? "Shared with " + audience :
+        "From " + from + (audience.isEmpty ? "" : " · Also shared with " + audience)
+      VStack(alignment:.leading,spacing:5) {
+        let title = record?.title ?? ""
+        Text(title.isEmpty ? (live ? "Live transcript" : "Shared transcript") : title)
+          .font(.system(size:27,weight:.medium,design:.serif)).lineLimit(2)
+        if recorder != nil && !held {
+          Label(byline,systemImage:"person.2").font(.callout)
+            .lineLimit(1).foregroundStyle(.secondary).help(byline)
         }
       }
       if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout).foregroundStyle(.secondary) }
-      GeometryReader { bounds in
-        let match = searchTarget?.room == history ? searchTarget : nil
-        ScrollViewReader { reader in
-          ScrollView {
-            PilotText(pilot:pilot,roster:roster,room:history,highlight:match?.phrase)
-              .frame(width:max(1,bounds.size.width - 18),alignment:.leading)
+      if let waiting {
+        HStack(spacing:14) {
+          Avatar(name:waiting.name,size:34)
+          VStack(alignment:.leading,spacing:3) {
+            Text(roster.display(waiting)).font(.headline).lineLimit(1)
+            Text(live ? "Verify their device to read along." : "Verify their device to open this Steno.").font(.callout).foregroundStyle(.secondary)
           }
-          .frame(width:bounds.size.width,height:bounds.size.height)
-          .defaultScrollAnchor(live ? .bottom : .top,for:.initialOffset)
-          .defaultScrollAnchor(live && match == nil ? .bottom : .top,for:.sizeChanges)
-          .onChange(of:match,initial:true) { _, target in
-            guard let target else { return }
-            let blocks = Moment.group(pilot.speech(in:history,roster:roster).rows)
-            let id = Moment.anchor(for:target.phrase,in:blocks)
-            DispatchQueue.main.async { reader.scrollTo(id,anchor:.center) }
-          }
+          Spacer()
+          Button("Compare codes") { verify = waiting }.buttonStyle(InkAction())
+        }.padding(16).background(.primary.opacity(0.04),in:RoundedRectangle(cornerRadius:14))
+        Spacer()
+      } else if held {
+        if pilot.syncing {
+          Label("Checking changes…",systemImage:"lock").foregroundStyle(.secondary)
+        } else {
+          Text("The latest changes couldn’t be verified.").foregroundStyle(.secondary)
+          Button("Try again") { pilot.refreshShared(history) }
         }
-      }.id(history)
-    }
+        Spacer()
+      } else {
+        GeometryReader { bounds in
+          let match = searchTarget?.room == history ? searchTarget : nil
+          ScrollViewReader { reader in
+            ScrollView {
+              PilotText(pilot:pilot,roster:roster,room:history,highlight:match?.phrase)
+                .frame(width:max(1,bounds.size.width - 18),alignment:.leading)
+            }
+            .frame(width:bounds.size.width,height:bounds.size.height)
+            .scrollPosition($position)
+            .defaultScrollAnchor(live && following ? .bottom : .top,for:.initialOffset)
+            .defaultScrollAnchor(live && following ? .bottom : .top,for:.sizeChanges)
+            .onScrollPhaseChange { _,phase,context in
+              if phase == .interacting { following = false }
+              guard phase == .idle else { return }
+              let geo = context.geometry
+              following = live && geo.contentSize.height - geo.visibleRect.maxY < 32
+              readingAt = following ? nil : max(0,geo.visibleRect.minY)
+            }
+            .overlay(alignment:.bottomTrailing) {
+              if live && !following {
+                FollowLive {
+                  following = true
+                  readingAt = nil
+                  position.scrollTo(edge:.bottom)
+                }
+              }
+            }
+            .onAppear { if let readingAt { position.scrollTo(y:readingAt) } }
+            .onChange(of:match,initial:true) { _, target in
+              guard let target else { return }
+              following = false
+              let blocks = Moment.group(pilot.speech(in:history,roster:roster).rows)
+              let id = Moment.anchor(for:target.phrase,in:blocks)
+              DispatchQueue.main.async { reader.scrollTo(id,anchor:.center) }
+            }
+          }
+        }.id(history)
+      }
+    }.modifier(VerifyDevice(pilot:pilot,verify:$verify))
   }
 }
 
@@ -619,7 +737,8 @@ private struct PilotText: View {
           .environment(\.readingSize,19)
           .padding(.trailing,14)
       } else {
-        Text(roster.rooms.contains(where:{ $0.id == room }) ? "Waiting for speech…" : "No remaining speech")
+        Text(pilot.syncing ? "Loading transcript…" :
+          roster.rooms.contains(where:{ $0.id == room }) ? "Waiting for speech…" : "No remaining speech")
           .foregroundStyle(.secondary).padding(.vertical,28)
       }
     }

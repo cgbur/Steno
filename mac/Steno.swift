@@ -139,7 +139,6 @@ struct SessionView: View {
   @StateObject private var speechSetup = SpeechSetup()
   @StateObject private var localTrack = MeetingTrack()
   @ViewState private var sources: [MeetingSource] = []
-  @ViewState private var initialTags = Set<String>()
   @ViewState private var startProblem = ""
   @ViewState private var libraryDocument:String?
   @ViewState private var libraryScope:LibraryScope = .all
@@ -214,7 +213,7 @@ struct SessionView: View {
     return roster.members.filter { $0.id != roster.me && pilot.vault?.verified($0) == true }
   }
   func newSteno(_ ids: Set<String> = []) {
-    guard !privateBusy, pilot.roster?.joined == nil, pilot.entering == nil, !demo else { return }
+    guard !privateBusy, pilot.permitsLocalStart, ids.isEmpty || pilot.canShare, !demo else { return }
     select(.solo)
     libraryScope = .all
     guard speechSetup.ready else { return }
@@ -267,7 +266,7 @@ struct SessionView: View {
 
   private func startDraft(micOnly:Bool = false) {
     guard panel == .newSteno, !privateBusy, !mic.denied, speechSetup.ready, book.ready,
-          pilot.roster?.joined == nil, pilot.entering == nil else { return }
+          pilot.permitsLocalStart, draft.tags.isEmpty || pilot.canShare else { return }
     if draft.audioIndex != nil { draft.acceptAudio(sources); return }
     if draft.query != nil { _ = draftKey(48); return }
     guard draft.tags.isSubset(of:Set(readers.map(\.id))) else { return }
@@ -284,9 +283,10 @@ struct SessionView: View {
     let selected = draft.source
     let remember = draft.explicitAudio && !micOnly
     let tags = draft.tags, title = draft.title
-    let identity = pilot.vault?.publicKey
+    let audience = pilot.audience(tags)
+    guard tags.isEmpty || audience != nil else { return }
+    draft.sharingProblem = ""
     let startPanel = $panel, pendingDraft = $draft
-    initialTags = tags
     liveTitle = title
     localTrack.pausedSource = selected
     localTrack.clearIssue()
@@ -299,6 +299,11 @@ struct SessionView: View {
       let first = book.active == nil
       // A dismissed draft must never start capturing after a late permission reply.
       guard !first || startPanel.wrappedValue == .newSteno else { mic?.stop(); return }
+      if first, let audience, pilot?.audience(tags) != audience {
+        mic?.stop()
+        pendingDraft.wrappedValue.sharingProblem = "Sharing changed. Check the readers before starting."
+        return
+      }
       book.begin(title:title)
       guard let id = book.active else { mic?.stop(); return }
       if first {
@@ -306,7 +311,7 @@ struct SessionView: View {
         startPanel.wrappedValue = nil
       }
       if first && remember { AudioPreference.save(selected,in:Self.audioDefaults) }
-      if first, !tags.isEmpty, let identity, pilot?.vault?.publicKey == identity {
+      if first, audience != nil {
         pilot?.beginHosted(tags,title:title,local:id)
       }
       if let localTrack, let selected = localTrack.pausedSource {
@@ -429,7 +434,7 @@ struct SessionView: View {
     }
   }
   private var canCompose: Bool {
-    speechSetup.ready && pilot.roster?.documents == 1 && pilot.roster?.joined == nil && pilot.entering == nil && !privateBusy
+    speechSetup.ready && pilot.canShare && !privateBusy
   }
 
   private func showShared(_ group:ReaderGroup? = nil, document:String? = nil) {
@@ -507,7 +512,7 @@ struct SessionView: View {
   @Binding var panel: Panel?
   @AppStorage("appearance") var appearance = Appearance.auto
   private var primaryAction: Action? {
-    if workspace || (book.active == nil && (pilot.entering != nil || pilot.roster?.joined != nil)) { return nil }
+    if workspace || (book.active == nil && !pilot.permitsLocalStart) { return nil }
     if demo {
       guard room == .library || practicing else { return nil }
       guard let current else { return .invite }
@@ -887,7 +892,7 @@ struct SessionView: View {
   func handleCaptureKey(_ event: NSEvent) -> Bool {
     if event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command],
        event.charactersIgnoringModifiers?.lowercased() == "n", panel == nil, correction == nil,
-       !privateBusy, !demo, pilot.roster?.joined == nil {
+       !privateBusy, !demo, pilot.permitsLocalStart {
       if !event.isARepeat { newSteno() }
       return true
     }
@@ -906,7 +911,7 @@ struct SessionView: View {
   }
 
   private var canStartInHeader: Bool {
-    speechSetup.ready && !demo && book.ready && !privateBusy && pilot.roster?.joined == nil
+    speechSetup.ready && !demo && book.ready && !privateBusy && pilot.permitsLocalStart
   }
 
   func header(wide:Bool) -> some View {
@@ -1143,12 +1148,12 @@ struct SessionView: View {
               ForEach(LibraryScope.allCases,id:\.self) { value in Text(value.rawValue).tag(value) }
             }.labelsHidden().pickerStyle(.segmented).frame(width:232)
             Spacer()
-            if pilot.pendingCount > 0 || pilot.entering != nil {
-              Label("Syncing",systemImage:"arrow.triangle.2.circlepath").foregroundStyle(.secondary)
-            } else if !pilot.pendingSenders.isEmpty {
+            if !pilot.pendingSenders.isEmpty {
               Button("Verify devices…") { showShared() }.disabled(privateBusy)
-            }
+            } else { SharingStatus(pilot:pilot) }
           }.padding(.bottom,14)
+        } else if pilot.reconnecting {
+          SharingStatus(pilot:pilot).padding(.bottom,14)
         }
         if !pilot.issue.isEmpty {
           Label(pilot.issue,systemImage:"exclamationmark.triangle").font(.callout)
@@ -1190,9 +1195,7 @@ struct SessionView: View {
   }
 
   private var searchableSharedLines:[PilotLine] {
-    guard let lines = pilot.vault?.store.lines.values else { return [] }
-    if privateBusy, let id = libraryDocument { return lines.filter { $0.room == id } }
-    return Array(lines)
+    pilot.searchableLines(in:privateBusy ? libraryDocument : nil)
   }
 
   private var visibleSharedDocument: String? {
@@ -1218,7 +1221,7 @@ struct SessionView: View {
           }
         Group {
           if panel == .newSteno {
-            QuickStart(draft:$draft,mic:mic,roster:pilot.roster,readers:readers,apps:sources,
+            QuickStart(draft:$draft,mic:mic,roster:pilot.roster,readers:readers,shareWait:pilot.shareWait,apps:sources,
                        inputPicker:inputPicker,cancel:cancelDraft,
                        toggleAudio:toggleDraftAudio,start:{ startDraft() })
           } else if panel == .directory {
@@ -1445,14 +1448,15 @@ struct SessionView: View {
         .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification),
                NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
         .receive(on: DispatchQueue.main)) { _ in mic.refreshInputs(); pilot.mic.refreshInputs() }
-      .onChange(of:pilot.roster?.version) { access.updateConnection(pilot.roster) }
-      .onChange(of:pilot.roster?.me) { _,id in
-        access.updateConnection(pilot.roster)
-        if id == nil {
-          libraryScope = .all
-        }
+      .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
+        pilot.becameActive(viewing:visibleSharedDocument)
       }
-      .onChange(of:libraryDocument.map { id in pilot.sharedLibrary.contains { $0.id == id } }) { _, visible in
+      .onChange(of:pilot.roster?.version) { access.updateConnection(pilot.roster) }
+      .onChange(of:pilot.roster?.me) { access.updateConnection(pilot.roster) }
+      .onChange(of:pilot.roster == nil && !pilot.reconnecting) { _, disconnected in
+        if disconnected { libraryScope = .all }
+      }
+      .onChange(of:libraryDocument.map { pilot.keepReaderOpen($0) }) { _, visible in
         if visible == false { libraryDocument = nil }
       }
       .onChange(of:libraryDocument) { _, id in
@@ -1516,10 +1520,10 @@ struct SessionView: View {
             selectLibrary(.solo)
           }.id(sharedPage)
         }
-      } else if let libraryDocument, let roster = pilot.roster {
-        SharedDocumentPage(pilot:pilot,roster:roster,history:libraryDocument,searchTarget:sharedSearchTarget) {
+      } else if let libraryDocument {
+        SharedDocumentPage(pilot:pilot,history:libraryDocument,searchTarget:sharedSearchTarget) {
           self.libraryDocument = nil
-        }.padding(26).frame(maxWidth:900,maxHeight:.infinity).frame(maxWidth:.infinity)
+        }.id(libraryDocument).padding(26).frame(maxWidth:900,maxHeight:.infinity).frame(maxWidth:.infinity)
           .background(ReadingPaper(reading:true))
       } else if let overview, book.ready, let item = book.items.first(where:{ $0.id == overview }) {
         SavedOverview(item:item,book:book,pilot:pilot,back:{ self.overview = nil },mode:$savedMode,railZoom:$railZoom,
@@ -1548,7 +1552,7 @@ extension SessionView {
     let status = !mic.problem.isEmpty ? "Check Audio" : mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Paused"
     let title = book.items.first(where:{ $0.id == id })?.text ?? ""
     let state = localTrack.status ?? status
-    let editor = StenoHeadline(pilot:pilot,book:book,id:id,initial:initialTags,draft:$liveTitle)
+    let editor = StenoHeadline(pilot:pilot,book:book,id:id,draft:$liveTitle)
     return LiveStage(title:title,headline:AnyView(editor.disabled(ending).id(id)),status:ending ? "Finishing…" : state,
       people:[],rows:rows,
       speaking:speaking ? "" : nil,zoom:CGFloat(zoom),expanded:expanded,toggle:{

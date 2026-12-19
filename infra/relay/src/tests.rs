@@ -83,9 +83,9 @@ fn workspace_probe_requires_a_consistent_saved_roster_and_discloses_no_data() {
     let report = |item: &HashMap<String, A>| check_workspace(decode_workspace(item).map(Some), 45);
     assert_eq!(
         report(&row),
-        json!({"healthy":true,"documents":1,"retentionDays":45})
+        json!({"healthy":true,"documents":1,"scopedSync":1,"retentionDays":45})
     );
-    let unhealthy = json!({"healthy":false,"documents":1,"retentionDays":45});
+    let unhealthy = json!({"healthy":false,"documents":1,"scopedSync":1,"retentionDays":45});
     assert_eq!(check_workspace(Ok(None), 45), unhealthy);
     assert_eq!(check_workspace(Err("read"), 45), unhealthy);
     row.insert("revision".into(), A::N("10".into()));
@@ -299,7 +299,8 @@ pub(super) fn document() -> (Workspace, Document, Change) {
     let b = digest("B");
     w.disconnect("a");
     w.connect("again", &user("A"), "", 10).unwrap();
-    w.apply(&a, &Action::Documents { after: None }, 10).unwrap();
+    w.apply(&a, &Action::Documents(DocumentPage::default()), 10)
+        .unwrap();
     let room = digest("doc");
     let op =
         serde_json::from_value(json!({"action":"record","room":room,"readers":[a,b]})).unwrap();
@@ -325,8 +326,9 @@ fn opt_in_room_isolation_and_independent_recordings() {
     assert_eq!(w.view(&a)["retentionDays"], 30);
     assert_eq!(w.view(&a)["rooms"][0]["recorder"], a);
     assert_eq!(w.view(&b)["rooms"], json!([]));
-    w.apply(&b, &Action::Documents { after: None }, 12).unwrap();
-    w.apply(&other, &Action::Documents { after: None }, 12)
+    w.apply(&b, &Action::Documents(DocumentPage::default()), 12)
+        .unwrap();
+    w.apply(&other, &Action::Documents(DocumentPage::default()), 12)
         .unwrap();
     assert_eq!(w.view(&other)["rooms"], json!([]));
     assert_eq!(w.view(&b)["rooms"][0]["room"], d.room);
@@ -370,7 +372,8 @@ fn recorder_departure_ends_recording_while_readers_can_still_revise() {
     let (mut w, d, c) = document();
     let (a, b) = (digest("A"), digest("B"));
     let first = d.advance(&w, &a, &c, None, 11).unwrap();
-    w.apply(&b, &Action::Documents { after: None }, 12).unwrap();
+    w.apply(&b, &Action::Documents(DocumentPage::default()), 12)
+        .unwrap();
     w.apply(
         &b,
         &Action::Join {
@@ -496,7 +499,8 @@ fn document_expiry_ends_presence_independently_of_auth_and_mail() {
     let mut auth = user("A");
     auth.until = d.expires + 300;
     w.connect("refreshed", &auth, "", 14).unwrap();
-    w.apply(&a, &Action::Documents { after: None }, 15).unwrap();
+    w.apply(&a, &Action::Documents(DocumentPage::default()), 15)
+        .unwrap();
     w.retention_days = Some(1);
     w.prune(d.expires - 1);
     assert_eq!(w.view(&a)["rooms"][0]["room"], d.room);
@@ -507,6 +511,7 @@ fn document_expiry_ends_presence_independently_of_auth_and_mail() {
     assert_eq!(MAIL_LIFETIME, 7 * 86400);
     assert!(w.disconnect("refreshed"));
     assert!(!w.subscribed(&a));
+    assert_eq!(w.view(&a)["subscribed"], false);
 }
 
 #[test]
@@ -568,9 +573,10 @@ fn only_valid_envelopes_and_unexpired_rows() {
         assert!(w
             .apply(
                 &a,
-                &Action::Documents {
-                    after: Some(invalid.into())
-                },
+                &Action::Documents(DocumentPage {
+                    after: Some(invalid.into()),
+                    ..Default::default()
+                }),
                 20
             )
             .is_err());
@@ -603,7 +609,8 @@ fn only_the_interrupted_recorder_can_drain_without_live_presence() {
     assert!(w.disconnect("again"));
     assert!(d.advance(&w, &a, &c, None, 14).is_err());
     w.connect("new", &user("A"), "", 15).unwrap();
-    w.apply(&a, &Action::Documents { after: None }, 16).unwrap();
+    w.apply(&a, &Action::Documents(DocumentPage::default()), 16)
+        .unwrap();
     assert_eq!(w.view(&a)["interrupted"], d.room);
     assert_eq!(w.view(&b)["interrupted"], Value::Null);
     assert_eq!(w.view(&a)["rooms"], json!([]));
@@ -626,4 +633,115 @@ fn only_the_interrupted_recorder_can_drain_without_live_presence() {
     .unwrap();
     assert!(d.advance(&w, &a, &c, None, 20).is_err());
     assert_eq!(w.view(&a)["interrupted"], Value::Null);
+}
+
+#[test]
+fn retry_hints_are_correlated_and_exclude_the_sealed_payload() {
+    let (_, d, c) = document();
+    let id = c.id.clone();
+    let room = d.room.clone();
+    let request = digest("request");
+    assert_eq!(
+        Action::Phrase(c).retry_hint().unwrap(),
+        json!({"type":"retry","room":room,"id":id,"base":0})
+    );
+    let page = DocumentPage {
+        request: Some(request.clone()),
+        ..Default::default()
+    };
+    assert_eq!(
+        Action::Documents(page).retry_hint(),
+        Some(json!({"type":"retry","request":request}))
+    );
+    assert!(Action::Documents(DocumentPage::default())
+        .retry_hint()
+        .is_none());
+    assert!(Action::Record {
+        room,
+        readers: Vec::new()
+    }
+    .retry_hint()
+    .is_none());
+    assert!(Action::Invite { digest: request }.retry_hint().is_none());
+}
+
+#[test]
+fn scoped_pages_are_bound_to_one_room_and_request() {
+    let (mut w, d, c) = document();
+    let a = digest("A");
+    let request = digest("request");
+    assert_eq!(w.view(&a)["scopedSync"], 1);
+    assert_eq!(w.view(&a)["subscribed"], true);
+    let page = DocumentPage {
+        room: Some(d.room.clone()),
+        after: Some(c.cursor()),
+        request: Some(request.clone()),
+    };
+    assert!(page.valid());
+    assert_eq!(page.frame(&[], None)["request"], request);
+    assert_eq!(
+        DocumentPage::default().frame(&[], None),
+        json!({"type":"documents","phrases":[],"next":null})
+    );
+    for invalid in [
+        DocumentPage {
+            room: Some(digest("other")),
+            ..page.clone()
+        },
+        DocumentPage {
+            request: Some(String::new()),
+            ..page.clone()
+        },
+        DocumentPage {
+            room: Some("abc".into()),
+            ..page.clone()
+        },
+    ] {
+        assert!(w.apply(&a, &Action::Documents(invalid), 20).is_err());
+    }
+    assert!(parse(r#"{"action":"documents","room":"example","partition":"bogus"}"#).is_err());
+}
+
+#[test]
+fn a_retry_acknowledges_only_the_identical_committed_projection() {
+    let (w, d, mut c) = document();
+    let a = digest("A");
+    let head = d.advance(&w, &a, &c, None, 22).unwrap();
+    let row = &d.projections(&a, &c, &head)[&a];
+    assert!(c.replay(&a, row));
+    assert!(!c.replay(&digest("B"), row));
+    c.deleted = true;
+    assert!(!c.replay(&a, row));
+    c.deleted = false;
+    c.boxes.insert(a.clone(), "other".into());
+    assert!(!c.replay(&a, row));
+}
+
+#[test]
+fn variable_size_pages_obey_frame_limit_and_resume_after_the_last_sent_item() {
+    let (w, d, c) = document();
+    let a = digest("A");
+    let h = d.advance(&w, &a, &c, None, 22).unwrap();
+    let mut row = d.projections(&a, &c, &h)[&a].clone();
+    row.sealed = "x".repeat(4096);
+    row.readers = (0..8).map(|i| digest(&i.to_string())).collect();
+    let query = DocumentPage {
+        request: Some(digest("id")),
+        ..Default::default()
+    };
+    let rows: Vec<_> = (0..query.limit())
+        .map(|i| Phrase {
+            order: i as u64 + 10,
+            ..row.clone()
+        })
+        .collect();
+    let end = rows.last().unwrap().cursor();
+    for next in [None, Some(end.as_str())] {
+        let page = query.frame(&rows, next);
+        let sent = page["phrases"].as_array().unwrap().len();
+        assert!((1..rows.len()).contains(&sent));
+        assert!(page.to_string().len() < 32 * 1024);
+        assert_eq!(page["next"], rows[sent - 1].cursor());
+    }
+    assert_eq!(DocumentPage::default().limit(), 5);
 }

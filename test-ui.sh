@@ -29,5 +29,5 @@ done
   -I target/transcribe.cpp/include target/asr/src/libtranscribe.a target/asr/ggml/src/*.a \
   -lc++ -framework Accelerate -swift-version 5 -parse-as-library \
   -module-cache-path target/modules -import-objc-header mac/Bridge.h \
-  "${sources[@]}" tests/PilotCheck.swift tests/DocumentCheck.swift tests/ReadingFixture.swift tests/OutlineStudy.swift tests/QuietTide.swift tests/QuietScore.swift target/ui/Steno.swift target/debug/libsteno_mac.a -o target/ui/check
+  "${sources[@]}" tests/PilotCheck.swift tests/WireCheck.swift tests/DocumentCheck.swift tests/ReadingFixture.swift tests/OutlineStudy.swift tests/QuietTide.swift tests/QuietScore.swift target/ui/Steno.swift target/debug/libsteno_mac.a -o target/ui/check
 target/ui/check "$@"

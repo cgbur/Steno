@@ -262,8 +262,11 @@ struct Sidebar: View {
               if let roster = pilot.roster, let me = roster.member(roster.me) {
                 Avatar(name:me.name,size:26)
                 Text(workspaceName).lineLimit(1)
+              } else if pilot.connecting {
+                Image(systemName:"arrow.triangle.2.circlepath").frame(width:26)
+                Text(workspaceName).lineLimit(1).foregroundStyle(.secondary)
               } else {
-                Label("Connect workspace",systemImage:"person.2")
+                Label("Connect workspace",systemImage:"person.2").lineLimit(1)
               }
               Spacer(minLength:0)
               Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)

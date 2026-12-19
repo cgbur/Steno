@@ -65,6 +65,18 @@ enum SessionCheck {
       try! PilotCheck().rehearse()
       exit(0)
     }
+    if CommandLine.arguments.contains("--sync-bench") {
+      try! DocumentCheck.measureSync()
+      exit(0)
+    }
+    if CommandLine.arguments.contains("--wire-check") {
+      Task { @MainActor in
+        do { try await WireCheck().run(); exit(0) }
+        catch { print("Wire check failed: \(error)"); exit(1) }
+      }
+      NSApplication.shared.run()
+      exit(1)
+    }
     if CommandLine.arguments.contains("--delivery-check") {
       try! PilotCheck().oneRecorder()
       exit(0)
@@ -1012,7 +1024,41 @@ extension SessionView {
       precondition((try? snapshot.payload()) == nil)
       await SessionCheck.render("workspace-signin",compact:true)
       workspace = false
+      // Capture the workspace as it appears in the shipping pilot.
+      BuildFeatures.examples = false
       let incomingDocs = try! ReadingFixture(pilot,folder:folder)
+      select(.solo)
+      let pendingReader = pilot.needsVerification(incomingDocs.room.id)!
+      openFromLibrary(incomingDocs.room.id)
+      await SessionCheck.render("shared-verify",short:true)
+      precondition(pilot.vault!.store.lines.isEmpty && pilot.pendingSenders == [pendingReader.id])
+      precondition(outputSource == nil && !pilot.mic.active && !mic.active)
+      precondition((try? SharedSnapshot(pilot,room:incomingDocs.room.id,live:true).payload()) == nil)
+      await SessionCheck.render("shared-verify-dark",dark:true,compact:true)
+      goBack()
+      var lockedRoster = try! JSONSerialization.jsonObject(with:JSONEncoder().encode(incomingDocs.open)) as! [String:Any]
+      lockedRoster["version"] = 2
+      lockedRoster["rooms"] = []
+      lockedRoster["type"] = "workspace"
+      try! pilot.receiveFixture(JSONSerialization.data(withJSONObject:lockedRoster))
+      libraryScope = .shared
+      await SessionCheck.render("shared-locked-library",compact:true)
+      precondition(pilot.incoming.count == 1 && pilot.incoming[0].locked && !pilot.incoming[0].live)
+      precondition(searchableSharedLines.isEmpty && pilot.incoming[0].title == "Shared transcript")
+      openFromLibrary(incomingDocs.room.id)
+      await SessionCheck.render("shared-locked",dark:true,compact:true)
+      precondition(outputSource == nil && pilot.needsVerification(incomingDocs.room.id) != nil)
+      goBack()
+      pilot.interruptFixture()
+      try! incomingDocs.connect()
+      libraryScope = .all
+      showShared()
+      await SessionCheck.render("workspace-waiting",short:true)
+      pilot.verify(pendingReader)
+      precondition(pilot.pendingSenders.isEmpty && pilot.vault?.store.lines.count == 4)
+      precondition(pilot.needsVerification(incomingDocs.room.id) == nil && !pilot.syncing)
+      goBack()
+      print("Unverified reader held content and exports until verification, then loaded all four phrases")
       precondition(pilot.incoming.count == 2 && pilot.incoming.allSatisfy(\.live))
       precondition(pilot.incoming.first { $0.id == incomingDocs.room.id }?.title == "The riverside trail")
       precondition(pilot.incoming.contains { $0.date == nil })
@@ -1029,6 +1075,14 @@ extension SessionView {
       openFromLibrary(incomingDocs.room.id)
       await SessionCheck.render("unified-reader",compact:true)
       precondition(visibleSharedDocument == incomingDocs.room.id && mic.active && book.active == mine && !pilot.mic.active)
+      let beforeReconnect = try! SharedSnapshot(pilot,room:incomingDocs.room.id,live:true)
+      pilot.interruptFixture()
+      await SessionCheck.render("reader-reconnecting",compact:true)
+      precondition(visibleSharedDocument == incomingDocs.room.id && outputSource == nil && searchableSharedLines.isEmpty)
+      precondition((try? beforeReconnect.payload()) == nil && mic.active && book.active == mine)
+      try! incomingDocs.connect()
+      await SessionCheck.render("reader-resumed",compact:true)
+      precondition(visibleSharedDocument == incomingDocs.room.id && !pilot.mic.active && !pilot.reconnecting)
       let currentShared = try! await outputSource!.text(timestamps:false)
       precondition(currentShared.contains("wayfinding") && book.active == mine && mic.active)
       SessionCheck.searchQuery = "wayfinding"
@@ -1098,6 +1152,7 @@ extension SessionView {
       precondition(pilot.incoming.isEmpty)
       select(.solo)
       print("Passive reader saw two live Stenos, searched text locally and revoked the agent link on revision")
+      BuildFeatures.examples = true
       let staging = folder.appendingPathComponent("mentions")
       try! FileManager.default.createDirectory(at:staging,withIntermediateDirectories:true)
       try! PilotCheck.stage(pilot,folder:staging)
@@ -1118,6 +1173,16 @@ extension SessionView {
       let computer = MicInput(id:"internal",name:"Built-in microphone")
       let disconnected = InputList(devices:[computer],defaultID:computer.id)
       let countBeforeFailure = book.items.count
+      mic.testStart = .waiting
+      startDraft()
+      precondition(mic.active && panel == .newSteno)
+      pilot.interruptFixture()
+      mic.simulateInput()
+      precondition(!mic.active && book.active == nil && !draft.sharingProblem.isEmpty)
+      precondition(draft.tags == ["1","2"] && draft.title == "Station reading")
+      try! pilot.receiveFixture(JSONSerialization.data(withJSONObject:idle))
+      precondition(pilot.canShare && !pilot.reconnecting)
+      print("Workspace loss during mic permission kept the draft and started neither capture nor publication")
       mic.simulateDevices(disconnected,selection:"headset")
       mic.testStart = .missing
       startDraft()
@@ -1181,8 +1246,31 @@ extension SessionView {
       precondition(book.children[recordingID]?.first?.removed == true)
       let cleaned = try! HistoryDB.records(recordingID)
       precondition(cleaned.count == 1 && cleaned[0].removed && cleaned[0].text.isEmpty)
+      for (index, phrase) in ["We’ll meet again tomorrow.", "I’ll bring the map."].enumerated() {
+        let next = instant + UInt64(index + 1) * 1000
+        mic.update(.speech,next)
+        mic.commit(phrase,next)
+      }
+      stopTranscript()
+      precondition(pilot.permitsLocalStart && !pilot.canShare && pilot.pendingCount == 2)
+      newSteno()
+      draft.text = "Second meeting"
+      draft.add(hosted.reader)
+      startDraft()
+      precondition(panel == .newSteno && book.active == nil && !mic.active && pilot.shareWait != nil)
+      await SessionCheck.render("new-finishing-share",short:true)
+      draft.tags.removeAll()
+      startDraft()
+      let privateID = book.active!
+      precondition(mic.active && privateID != recordingID && pilot.pendingCount == 2)
+      _ = try! hosted.submitFromRecorder()
+      _ = try! hosted.submitFromRecorder()
+      try! hosted.acknowledgeLeave()
+      precondition(mic.active && pilot.canShare && pilot.shareWait == nil && pilot.broadcasting == nil)
+      print("Private Steno remained available while the previous share drained, second tagged start held")
       stopTranscript()
       pilot.stop()
+      book.remove(privateID)
       book.remove(recordingID)
       newSteno()
       draft.text = "The riverside trail"

@@ -205,7 +205,9 @@ struct WorkspaceInvite: Equatable {
 }
 
 enum BuildFeatures {
-  #if STENO_UI_CHECK || STENO_EXAMPLES
+  #if STENO_UI_CHECK
+  static var examples = true
+  #elseif STENO_EXAMPLES
   static let examples = true
   #else
   static let examples = false

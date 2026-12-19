@@ -3,11 +3,22 @@ import CryptoKit
 import Network
 
 enum PilotError: Error { case invalid, cancelled, expired, unverified }
+private let lowerHex = Array("0123456789abcdef".utf8)
+private func hexString(_ bytes:UnsafeRawBufferPointer) -> String {
+  var result = [UInt8]()
+  result.reserveCapacity(bytes.count * 2)
+  for byte in bytes {
+    result.append(lowerHex[Int(byte >> 4)])
+    result.append(lowerHex[Int(byte & 15)])
+  }
+  return String(decoding:result,as:UTF8.self)
+}
+
 func fingerprint(_ value: String) -> String {
-  SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+  SHA256.hash(data: Data(value.utf8)).withUnsafeBytes { hexString($0) }
 }
 func freshCode() -> String {
-  SymmetricKey(size: .bits256).withUnsafeBytes { bytes in bytes.map { String(format: "%02x", $0) }.joined() }
+  SymmetricKey(size:.bits256).withUnsafeBytes { hexString($0) }
 }
 
 // Enabled only for a specifically configured pilot. No sign-in in a local build.

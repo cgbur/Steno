@@ -82,8 +82,7 @@ struct SavedOverview: View {
         }
         if pilot.roster?.documents == 1 {
           StageButton(label:"Share",icon:"person.badge.plus",iconOnly:true) { sharing = true }
-            .disabled(loaded != book.revision || rows.isEmpty || pilot.entering != nil ||
-                      pilot.roster?.joined != nil || book.active != nil)
+            .disabled(loaded != book.revision || rows.isEmpty || !pilot.canShare || book.active != nil)
             .popover(isPresented:$sharing) {
               ShareRecording(pilot:pilot,item:item,history:records,submitted:$submitted)
             }
@@ -91,10 +90,10 @@ struct SavedOverview: View {
       }.padding(.horizontal,22).padding(.top,22)
       if submitted {
         if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout) }
+        else if pilot.reconnecting { SharingStatus(pilot:pilot) }
         else if pilot.roster == nil { Text("Reconnect to check delivery.").font(.callout) }
-        else if pilot.entering != nil || pilot.broadcasting == item.id || pilot.leaving || !pilot.awaiting.isEmpty {
-          ProgressView("Sharing transcript…").controlSize(.small)
-        } else { Text("Sharing finished").font(.callout).foregroundStyle(.secondary) }
+        else if !pilot.canShare { SharingStatus(pilot:pilot) }
+        else { Label("Shared",systemImage:"checkmark").font(.callout).foregroundStyle(.secondary) }
       }
       if failed {
         Text("Couldn’t read this transcript.").frame(maxHeight:.infinity)
@@ -264,7 +263,7 @@ private struct ShareRecording: View {
           dismiss()
         }.buttonStyle(InkAction())
           .disabled(draft.tags.isEmpty || draft.text != "@" || !draft.tags.isSubset(of:Set(readers.map(\.id))) ||
-                    pilot.entering != nil || pilot.roster?.joined != nil || pilot.recovering)
+                    !pilot.canShare)
       }
     }.padding(20).frame(width:330)
   }
