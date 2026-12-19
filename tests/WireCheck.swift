@@ -627,6 +627,11 @@ import CryptoKit
       host.vault?.verified(host.roster!.member(extra)!) == false else {
       throw Failure("New enrollment inherited grants from an earlier one")
     }
+    let changed = host.roster!.member(extra)!
+    guard host.verificationBlock(changed) != nil && !host.verify(changed) &&
+          host.audience([extra]) == nil && host.vault?.verified(target) == true else {
+      throw Failure("A different Mac inherited a device verification")
+    }
     host.removeMember(removal)
     guard host.removing == nil && host.issue.contains("workspace changed") &&
           host.reviewRemoval(target) == nil && visitor.fixtureReady else {

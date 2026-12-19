@@ -1108,6 +1108,20 @@ extension SessionView {
                    !mic.active && book.active == nil && pilot.broadcasting == nil)
       precondition(pilot.pendingSenders.isEmpty && pilot.vault?.store.lines.count == 4)
       precondition(pilot.needsVerification(incomingDocs.room.id) == nil && !pilot.syncing)
+      var changedMembers = managed["members"] as! [[String:Any]]
+      let changedIndex = changedMembers.firstIndex { $0["id"] as? String == pendingReader.id }!
+      changedMembers[changedIndex]["key"] = Data(repeating:71,count:32).base64EncodedString()
+      managed["members"] = changedMembers
+      managed["rooms"] = []
+      try! pilot.receiveFixture(JSONSerialization.data(withJSONObject:managed))
+      let replacement = pilot.roster!.member(pendingReader.id)!
+      precondition(pilot.verificationBlock(replacement) != nil && !pilot.verify(replacement))
+      precondition(!pilot.verify(pendingReader) && pilot.issue.contains("entry changed"))
+      precondition(pilot.audience([pendingReader.id]) == nil && pilot.vault!.verified(pendingReader))
+      pilot.issue = ""
+      await SessionCheck.render("workspace-changed-device",short:true)
+      try! incomingDocs.connect()
+      precondition(pilot.verificationBlock(pendingReader) == nil && pilot.isTrustedReader(pendingReader))
       goBack()
       print("Unverified reader held content and exports until verification, then loaded all four phrases")
       precondition(pilot.incoming.count == 2 && pilot.incoming.allSatisfy(\.live))

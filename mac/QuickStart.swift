@@ -88,7 +88,9 @@ struct ReaderOption:View {
       Text(pilot.roster?.display(member) ?? member.name).lineLimit(1)
       Spacer(minLength:0)
       if !pilot.isTrustedReader(member) {
-        Label("Compare codes",systemImage:"shield").font(.callout).foregroundStyle(StageInk.accent)
+        let changed = pilot.verificationBlock(member) != nil
+        Label(changed ? "Device changed" : "Compare codes",systemImage:changed ? "lock" : "shield")
+          .font(.callout).foregroundStyle(StageInk.accent)
           .fixedSize()
       }
       if selected { Image(systemName:"arrow.right.to.line").font(.callout).foregroundStyle(.secondary) }

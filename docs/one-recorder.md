@@ -20,7 +20,7 @@ In **My transcripts**, **All** combines personal recordings and incoming shares.
 
 ### Removing a member
 
-On a relay that supports member removal checks, the workspace owner can use the person-minus button in **Workspace**. Review the name and confirm **Remove member**. This ends any live shares that include that person. Local recording continues. It also closes that person's workspace session and prevents future access under that membership. Copies they already saved can survive. A new invitation starts a new membership without old shared transcripts on the relay.
+On a relay that supports member removal checks, the workspace owner can use the person-minus button in **Workspace**. Review the name and confirm **Remove member**. This ends any live shares that include that person. Local recording continues. It also closes that person's workspace session and prevents future access under that membership. Copies they already saved can survive. A new invitation starts a new membership without old shared transcripts on the relay. Invitations cannot replace a previously verified key. If that member returns on another Mac, **Device changed** explains why this Pilot blocks sharing with the replacement.
 
 Use **Stop sharing** on the recording itself to end only that publication. Disconnecting a reader's own app leaves their membership intact.
 

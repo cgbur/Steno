@@ -1044,10 +1044,21 @@ import SwiftUI
   func isTrustedReader(_ member:PilotMember) -> Bool {
     roster?.member(member.id)?.key == member.key && member.id != roster?.me && vault?.verified(member) == true
   }
+  // Recheck the exact identity displayed by an open alert. A fresh
+  // enrollment cannot silently take over an earlier device's verification.
+  func verificationBlock(_ member:PilotMember) -> String? {
+    guard let current = roster?.member(member.id), current.id != roster?.me, let vault,
+          current.key == member.key, current.name == member.name, current.alias == member.alias else {
+      return "This workspace entry changed. Choose the person again."
+    }
+    if let prior = vault.store.pins[member.id], prior != member.key {
+      return "This person has a different device. Steno Pilot can only share with the Mac you verified first."
+    }
+    return nil
+  }
   @discardableResult func verify(_ member: PilotMember) -> Bool {
+    if let reason = verificationBlock(member) { issue = reason; return false }
     do {
-      guard let current = roster?.member(member.id), current.id != roster?.me, current.key == member.key,
-            current.name == member.name, vault != nil else { throw PilotError.invalid }
       if vault?.verified(member) != true { try vault?.trust(member) }
       pendingSenders.remove(member.id)
       issue = ""

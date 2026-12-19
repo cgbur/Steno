@@ -378,16 +378,20 @@ struct VerifyDevice: ViewModifier {
   var confirmed:((PilotMember)->Void)? = nil
   func body(content:Content) -> some View {
     content
-      .alert("Verify \(verify.flatMap { pilot.roster?.display($0) } ?? "device")",
+      .alert(verify.flatMap(pilot.verificationBlock) == nil
+             ? "Verify \(verify.flatMap { pilot.roster?.display($0) } ?? "device")" : "Sharing unavailable",
              isPresented:Binding(get:{verify != nil},set:{if !$0 {verify = nil}}),presenting:verify) { member in
-        if pilot.vault?.verified(member) != true {
+        if pilot.verificationBlock(member) == nil && pilot.vault?.verified(member) != true {
           Button(confirmed == nil ? "Codes match" : "Codes match · Add") {
             if pilot.verify(member) { confirmed?(member) }
           }
           Button("Cancel",role:.cancel) {}
         } else { Button("Done",role:.cancel) {} }
       } message: { member in
-        Text("Compare this code together on a separate call. Both people should confirm the same code.\n\n\(pilot.vault?.code(member) ?? "")")
+        if let reason = pilot.verificationBlock(member) { Text(reason) }
+        else {
+          Text("Compare this code together on a separate call. Both people should confirm the same code.\n\n\(pilot.vault?.code(member) ?? "")")
+        }
       }
   }
 }
@@ -520,11 +524,14 @@ struct WorkspaceSettings: View {
 
   private func memberRow(_ member:PilotMember,roster:PilotRoster) -> some View {
     let trusted = pilot.vault?.verified(member) == true
+    let blocked = pilot.verificationBlock(member)
     return HStack(spacing:12) {
       Avatar(name:member.name,size:36)
       VStack(alignment:.leading,spacing:3) {
         Text(roster.display(member)).fontWeight(.medium).lineLimit(1).help(roster.display(member))
-        if pilot.pendingSenders.contains(member.id) {
+        if blocked != nil {
+          Text("Sharing unavailable").font(.caption).foregroundStyle(.secondary)
+        } else if pilot.pendingSenders.contains(member.id) {
           Text("Transcript waiting").font(.caption).foregroundStyle(StageInk.accent)
         } else if !trusted {
           Text("Verify before sharing").font(.caption).foregroundStyle(.secondary)
@@ -535,10 +542,11 @@ struct WorkspaceSettings: View {
         ProgressView("Removing…").controlSize(.small)
       } else {
         Button { verify = member } label: {
-          Label(trusted ? "Show code" : "Compare codes",systemImage:trusted ? "checkmark.shield" : "shield")
+          Label(blocked != nil ? "Device changed" : trusted ? "Show code" : "Compare codes",
+                systemImage:blocked != nil ? "lock" : trusted ? "checkmark.shield" : "shield")
             .font(.callout.weight(.medium)).foregroundStyle(trusted ? Color.secondary : StageInk.accent)
             .fixedSize().padding(.vertical,8).padding(.horizontal,6).contentShape(Rectangle())
-        }.buttonStyle(TranscriptRowStyle()).help("Compare device codes with " + member.name)
+        }.buttonStyle(TranscriptRowStyle()).help(blocked ?? ("Compare device codes with " + member.name))
         if pilot.canManageMembers {
           StageButton(label:"Remove " + roster.display(member) + " from this workspace…",
                       icon:"person.badge.minus",iconOnly:true) { removal = pilot.reviewRemoval(member) }
@@ -725,7 +733,10 @@ struct SharedDocumentPage: View {
         }
       }
       WorkspaceNotice(pilot:pilot)
-      if let waiting {
+      if let waiting, let reason = pilot.verificationBlock(waiting) {
+        Label(reason,systemImage:"lock").foregroundStyle(.secondary)
+        Spacer()
+      } else if let waiting {
         HStack(spacing:14) {
           Avatar(name:waiting.name,size:34)
           VStack(alignment:.leading,spacing:3) {
