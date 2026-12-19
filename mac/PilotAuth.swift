@@ -66,6 +66,10 @@ private func form(_ fields: [String:String]) -> String {
   private var pending: CheckedContinuation<String,Error>?
   private var listener: NWListener?
   private var redirect = ""
+  #if STENO_UI_CHECK
+  var fixtureBrowser: ((URL) -> Bool)?
+  var fixtureTokenURL: URL?
+  #endif
   private func finish(_ result: Result<String,Error>) {
     listener?.cancel()
     listener = nil
@@ -75,14 +79,21 @@ private func form(_ fields: [String:String]) -> String {
   }
   func cancel() { finish(.failure(PilotError.cancelled)) }
 
-  nonisolated static func code(_ line: String, state: String) -> String? {
-    let tokens = line.split(separator: " ")
+  // Only a valid callback for this attempt may end it. A browser denial
+  // is a complete response, so the user can immediately try again.
+  nonisolated static func callback(_ line:String, state:String) -> Result<String,Error>? {
+    let tokens = line.split(separator:" ")
     guard tokens.count == 3, tokens[0] == "GET", tokens[1].hasPrefix("/?"),
-          let query = URLComponents(string: String(tokens[1]))?.queryItems,
+          let query = URLComponents(string:String(tokens[1]))?.queryItems,
           query.filter({ $0.name == "state" }).count == 1,
-          query.first(where: { $0.name == "state" })?.value == state,
-          query.filter({ $0.name == "code" }).count == 1 else { return nil }
-    return query.first(where: { $0.name == "code" })?.value
+          query.first(where:{ $0.name == "state" })?.value == state else { return nil }
+    let codes = query.filter { $0.name == "code" }
+    let errors = query.filter { $0.name == "error" }
+    if codes.isEmpty, errors.count == 1, let error = errors.first?.value, !error.isEmpty {
+      return .failure(error == "access_denied" ? PilotError.cancelled : PilotError.invalid)
+    }
+    guard errors.isEmpty, codes.count == 1, let code = codes.first?.value, !code.isEmpty else { return nil }
+    return .success(code)
   }
   private func read(_ socket: NWConnection, _ data: Data = Data()) {
     socket.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] bytes, _, done, error in
@@ -95,10 +106,15 @@ private func form(_ fields: [String:String]) -> String {
           return
         }
         let line = String(decoding: packet[..<end.lowerBound], as: UTF8.self)
-        guard let code = Self.code(line, state: self.state), !code.isEmpty else { socket.cancel(); return }
-        let response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to Steno to finish signing in."
+        guard let result = Self.callback(line,state:self.state) else { socket.cancel(); return }
+        let message:String
+        switch result {
+        case .success: message = "Return to Steno to finish signing in."
+        case .failure: message = "You’re still signed out. Return to Steno."
+        }
+        let response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + message
         socket.send(content: Data(response.utf8), completion: .contentProcessed { _ in socket.cancel() })
-        self.finish(.success(code))
+        self.finish(result)
       }
     }
   }
@@ -114,7 +130,7 @@ private func form(_ fields: [String:String]) -> String {
           guard let self, self.pending != nil else { return }
           switch status {
           case .ready:
-            guard let port = self.listener?.port else { self.cancel(); return }
+            guard let port = self.listener?.port else { self.finish(.failure(PilotError.invalid)); return }
             self.redirect = "http://127.0.0.1:\(port.rawValue)/"
             let hash = Data(SHA256.hash(data: Data(self.verifier.utf8))).base64EncodedString()
               .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "+", with: "-")
@@ -122,9 +138,16 @@ private func form(_ fields: [String:String]) -> String {
             let query = form(["client_id": config.installed.client_id, "redirect_uri": self.redirect,
                               "response_type":"code", "scope":"openid profile", "state":self.state,
                               "code_challenge":hash, "code_challenge_method":"S256", "access_type":"online"])
-            guard let url = URL(string: "https://accounts.google.com/o/oauth2/v2/auth?" + query),
-                  NSWorkspace.shared.open(url) else { self.cancel(); return }
-          case .failed: self.cancel()
+            guard let url = URL(string: "https://accounts.google.com/o/oauth2/v2/auth?" + query) else {
+              self.finish(.failure(PilotError.invalid)); return
+            }
+            #if STENO_UI_CHECK
+            let opened = self.fixtureBrowser?(url) == true
+            #else
+            let opened = NSWorkspace.shared.open(url)
+            #endif
+            if !opened { self.finish(.failure(PilotError.invalid)) }
+          case .failed: self.finish(.failure(PilotError.invalid))
           default: break
           }
         }
@@ -137,9 +160,16 @@ private func form(_ fields: [String:String]) -> String {
         }
       }
       server.start(queue: .main)
-      DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in self?.cancel() }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in self?.finish(.failure(PilotError.expired)) }
     }
-    var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+    #if STENO_UI_CHECK
+    guard let tokenURL = fixtureTokenURL, tokenURL.host == "127.0.0.1", tokenURL.scheme == "http" else {
+      throw PilotError.invalid
+    }
+    #else
+    let tokenURL = URL(string:"https://oauth2.googleapis.com/token")!
+    #endif
+    var request = URLRequest(url:tokenURL,timeoutInterval:30)
     request.httpMethod = "POST"
     request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
     request.httpBody = Data(form(["client_id":config.installed.client_id, "client_secret":config.installed.client_secret,
@@ -149,7 +179,7 @@ private func form(_ fields: [String:String]) -> String {
     let (data,response) = try await client.data(for: request)
     guard (response as? HTTPURLResponse)?.statusCode == 200,
       let fields = try JSONSerialization.jsonObject(with: data) as? [String:Any],
-      let token = fields["id_token"] as? String else { throw PilotError.invalid }
+      let token = fields["id_token"] as? String, !token.isEmpty else { throw PilotError.invalid }
     return token
   }
 }

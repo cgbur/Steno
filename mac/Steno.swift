@@ -1163,6 +1163,7 @@ struct SessionView: View {
         NotesView(book: book,selection:$selection,importing:imports.running,canSelect:!privateBusy,openSaved:{ savedMode = $1; overview = $0.id }, people: { item in tagging = item; panel = .people }, share: reviewLink,
                   wide: wide, edit: edit, removePhrase:confirmRemoval,
                   scope:selection.enabled ? .mine : libraryScope,
+                  restoringShared:pilot.restoringReader,
                   incoming:libraryScope == .mine ? [] : libraryScope == .shared ? pilot.sharedLibrary : pilot.incoming,
                   openIncoming:openFromLibrary,
                   activeStatus:ending || mic.finishing ? "Finishing" : localTrack.status ?? (!mic.problem.isEmpty ? "Check Audio" : mic.active ? "Live" : "Paused"),

@@ -22,13 +22,13 @@ In **My transcripts**, **All** combines personal recordings and incoming shares.
 
 The Mac saves pending deliveries in its encrypted workspace store before sending. An unpublished phrase references the original recording and its text digest. The Mac skips it if it changed or was removed. A correction stores the proposed replacement and its base revision.
 
-For a brief outage Steno attempts to reconnect up to three times in 90 seconds while the sign-in is valid. An open reader stays on that transcript and pauses access until the workspace responds. If sign-in expires, reconnect manually on the same Mac. Reconciliation reads committed changes before retrying eligible deliveries. It cannot reopen the microphone or restart publication. The local recorder can keep working. Anything captured after the app detects a disconnection stays private. If the relay never accepted the initial share, the audience changed, or the document expired, check the local recording and choose whether to share a fresh copy.
+For a brief outage Steno attempts to reconnect up to three times in 90 seconds while the sign-in is valid. An open reader stays on that transcript. Shared previews, search, copy and agent access resume after checking offline changes. Private recordings on this Mac remain available. If sign-in expires, reconnect manually on the same Mac. Reconciliation reads committed changes before retrying eligible deliveries. It cannot reopen the microphone or restart publication. The local recorder can keep working. Anything captured after the app detects a disconnection stays private. If the relay never accepted the initial share, the audience changed, or the document expired, check the local recording and choose whether to share a fresh copy.
 
 ## Reading a share
 
 Look in **My transcripts → All** or **Shared**. Opening an incoming Steno never activates your microphone. An unverified device appears on a locked transcript even if the meeting ended before you opened the app. Choose **Compare codes**. Check the code with the other person over a trusted channel. If it differs, cancel. After verification Steno loads the latest available revisions. Only the recorder has Stop.
 
-Scroll up in a live transcript to read an earlier section. The down arrow returns to the latest words. Reopening a transcript checks for missed changes. A correction from another unverified device pauses access to that transcript until the device is verified and the updated text has arrived.
+Scroll up in a live transcript to read an earlier section. The down arrow returns to the latest words. Reopening a transcript checks for missed changes. When you return to Steno, the updated relay can also signal an entire recording that started and ended while notifications were missing. A correction from another unverified device pauses access to that transcript until the device is verified and the updated text has arrived.
 
 ## Corrections and redactions
 

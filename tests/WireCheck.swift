@@ -12,6 +12,7 @@ import CryptoKit
   private let endpoint = URL(string:ProcessInfo.processInfo.environment["TEST_SOCKET"]!)!
   private let control = URL(string:ProcessInfo.processInfo.environment["TEST_CONTROL"]!)!
   private let names = ["Author","Reader","Visitor"]
+  private var tokens:[String] = []
   private let devices = (0..<3).map { _ in Pilot() }
   private let keys = (0..<3).map { _ in SymmetricKey(size:.bits256) }
 
@@ -28,9 +29,36 @@ import CryptoKit
     }
   }
 
+  // Drive the native sign-in callback and exchange with a loopback browser
+  // substitute. No desktop browser is launched in any UI test configuration.
+  private func signIn(_ name:String) async throws -> String {
+    precondition(control.host == "127.0.0.1" && control.scheme == "http")
+    let login = DesktopLogin()
+    let browser = URLSession(configuration:.ephemeral)
+    defer { browser.invalidateAndCancel() }
+    login.fixtureTokenURL = control.appendingPathComponent("token")
+    let route = control.appendingPathComponent("authorize").appendingPathComponent(name)
+    login.fixtureBrowser = { [weak login] presented in
+      guard let google = URLComponents(url:presented,resolvingAgainstBaseURL:false),
+            google.scheme == "https", google.host == "accounts.google.com", google.path == "/o/oauth2/v2/auth",
+            var local = URLComponents(url:route,resolvingAgainstBaseURL:false) else { return false }
+      local.percentEncodedQuery = google.percentEncodedQuery
+      guard let url = local.url else { return false }
+      Task { @MainActor [weak login] in
+        do {
+          let (_,result) = try await browser.data(for:URLRequest(url:url,timeoutInterval:5))
+          if (result as? HTTPURLResponse)?.statusCode != 200 { login?.cancel() }
+        } catch { login?.cancel() }
+      }
+      return true
+    }
+    return try await login.signIn(PilotConfig(api:"simulation",
+      installed:.init(client_id:"simulation-client",client_secret:"fixture")))
+  }
+
   private func connect(_ index:Int, code:String = "") async throws {
     let store = try PilotVault(api:"simulation",file:root.appendingPathComponent(names[index]),key:keys[index])
-    devices[index].connectFixture(endpoint,store,names[index],code)
+    devices[index].connectFixture(endpoint,store,tokens[index],code)
     try await wait("sign in \(index)",seconds:15) { devices[index].fixtureReady }
   }
 
@@ -106,6 +134,44 @@ import CryptoKit
     print("Wire: first offline share discoverable, pending editor holds only affected previews, search and exports")
   }
 
+  // Miss every reader callback for a complete recording while the TCP
+  // connection stays up. The next presence check must discover the document.
+  private func missingRoom(host:Pilot,reader:Pilot,text:(UInt64)->String) async throws {
+    let peer = reader.roster!.me
+    try await wait("idle reader") { host.canShare && !reader.syncing && reader.roster?.rooms.isEmpty == true }
+    try await fault("Reader","rooms","drop")
+    try await fault("Reader","phrase","drop")
+    try await fault("Reader","workspace","drop")
+    host.beginHosted([peer],title:"Short meeting",local:8)
+    try await wait("short recording") { host.broadcasting == 8 }
+    let short = host.roster!.joined!.id
+    host.publishLocal(8,text:text(88),onset:st_ms(),recordID:88)
+    host.endBroadcast(8)
+    try await wait("missed entire recording") { host.canSwitch && host.pendingCount == 0 }
+    guard !reader.incoming.contains(where:{ $0.id == short }) else { throw Failure("Incomplete drop fixture") }
+    reader.becameActive(viewing:nil)
+    try await wait("inbox after return") { reader.roster?.version == host.roster?.version && !reader.syncing }
+    guard reader.incoming.contains(where:{ $0.id == short && !$0.live }),
+          reader.searchableLines(in:short).map(\.text) == [text(88)] else {
+      throw Failure("A complete Steno was missing after returning to a connected workspace")
+    }
+    // A phrase can also arrive before any Live badge. Restore the room
+    // from the roster rather than treating a new utterance as saved history.
+    try await fault("Reader","rooms","drop")
+    host.beginHosted([peer],title:"Already speaking",local:9)
+    try await wait("live with no Start callback") { host.broadcasting == 9 }
+    let live = host.roster!.joined!.id
+    host.publishLocal(9,text:text(89),onset:st_ms(),recordID:89)
+    try await wait("repair live indicator",seconds:4) {
+      reader.incoming.contains { $0.id == live && $0.live && $0.title == "Already speaking" }
+    }
+    host.endBroadcast(9)
+    try await wait("repaired recording complete") {
+      host.canSwitch && !reader.syncing && reader.incoming.contains { $0.id == live && !$0.live }
+    }
+    print("Wire: missed meeting recovered on return, first phrase restored missing Live badge")
+  }
+
   func run() async throws {
     try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
     defer {
@@ -122,7 +188,19 @@ import CryptoKit
     host.deliverySource = { id in text(id) }
     var local = [UInt64:String]()
     host.didReviseLocal = { id,value in local[id] = value; return true }
+    let start = ContinuousClock.now
+    do {
+      _ = try await signIn("Cancel")
+      throw Failure("Browser denial left a signed-in session")
+    } catch PilotError.cancelled {
+      guard start.duration(to:.now) < .seconds(3) else { throw Failure("Browser cancellation was slow") }
+    }
+    for name in names { tokens.append(try await signIn(name)) }
     try await connect(0,code:fingerprint("fixture"))
+    if ProcessInfo.processInfo.environment["STENO_WIRE_LEGACY"] != "1" {
+      guard host.roster?.me == fingerprint("simulation:fixture-0") else { throw Failure("Account mismatch") }
+    }
+    print("Wire: sign-in cancellation, native callback and three local identity exchanges")
     try await invite(1)
     try await invite(2)
     try await wait("all members") { devices.allSatisfy { $0.roster?.members.count == 3 } }
@@ -151,7 +229,24 @@ import CryptoKit
     reader.stop()
     host.redact(host.vault!.store.lines[first.id]!)
     try await wait("offline redaction") { host.pendingCount == 0 && local[10] == nil }
-    try await connect(1)
+    if host.roster?.scopedSync == 1 {
+      // A dropped first page widens the gap between sign-in and reconciliation.
+      // The local copy still contains text a peer has already removed.
+      try await fault("Reader","documents","drop")
+      let store = try PilotVault(api:"simulation",file:root.appendingPathComponent(names[1]),key:keys[1])
+      reader.connectFixture(endpoint,store,tokens[1],"")
+      try await wait("initial inbox read") { reader.roster?.subscribed == true && reader.syncing }
+      guard reader.vault?.store.lines[first.id] != nil, reader.restoringReader,
+            reader.incoming.isEmpty, reader.sharedLibrary.isEmpty, reader.searchableLines().isEmpty,
+            TranscriptSource.workspace(reader,room) == nil else {
+        throw Failure("The library exposed a stale shared transcript before applying offline changes")
+      }
+      try await wait("replayed inbox read") { reader.fixtureReady && !reader.syncing }
+      guard reader.incoming.contains(where:{ $0.id == room }) else { throw Failure("Room stayed hidden") }
+      print("Wire: offline changes applied before restoring the shared library")
+    } else {
+      try await connect(1)
+    }
     guard reader.vault!.isRedacted(room:room,id:first.id), reader.vault!.store.lines.count == 12 else {
       throw Failure("Reconnection missed a tombstone")
     }
@@ -240,6 +335,7 @@ import CryptoKit
     try await wait("lost Stop acknowledgment",seconds:5) { host.fixtureReady && host.roster?.joined == nil && host.canSwitch }
     print("Wire: missed Start and Stop replies recovered without a second recording")
 
+    try await missingRoom(host:host,reader:reader,text:text)
     host.beginHosted([peer],title:"Interrupted",local:5)
     try await wait("fifth live") { host.broadcasting == 5 && reader.incoming.contains { $0.live } }
     let interrupted = host.roster!.joined!.id
@@ -392,14 +488,14 @@ import CryptoKit
 
     let replacementKey = SymmetricKey(size:.bits256)
     let clean = try PilotVault(api:"simulation",file:root.appendingPathComponent("replacement"),key:replacementKey)
-    visitor.connectFixture(endpoint,clean,names[2],issued[2]!)
+    visitor.connectFixture(endpoint,clean,tokens[2],issued[2]!)
     try await wait("one-use invite remains spent") { !visitor.connecting }
     guard visitor.roster == nil && !visitor.issue.isEmpty else { throw Failure("Reused an old invite") }
     var fresh:String?
     host.fixtureInvite = { fresh = WorkspaceInvite($0)?.code }
     host.invite()
     try await wait("repeat invitation") { fresh != nil }
-    visitor.connectFixture(endpoint,clean,names[2],fresh!)
+    visitor.connectFixture(endpoint,clean,tokens[2],fresh!)
     try await wait("new enrollment") { visitor.fixtureReady && host.roster?.members.count == 3 }
     guard visitor.roster?.me == extra && visitor.vault!.store.lines.isEmpty &&
       visitor.vault!.store.tombstones?.isEmpty != false &&
@@ -412,22 +508,26 @@ import CryptoKit
     try FileManager.default.copyItem(at:root.appendingPathComponent("replacement"),to:copy)
     let replacement = Pilot()
     defer { replacement.stop() }
-    replacement.connectFixture(endpoint,try PilotVault(api:"simulation",file:copy,key:replacementKey),names[2],"")
+    replacement.connectFixture(endpoint,try PilotVault(api:"simulation",file:copy,key:replacementKey),tokens[2],"")
     try await wait("replaced session") { replacement.fixtureReady && visitor.roster == nil && !visitor.connecting }
     guard visitor.issue.contains("session ended") else { throw Failure("Replaced session did not stop") }
+    // A callback may be lost even if a socket still answers pings. Returning
+    // to Steno must notice the old session was superseded, without retrying.
+    try await fault("Visitor","accessEnded","drop")
+    visitor.connectFixture(endpoint,clean,tokens[2],"")
+    try await wait("current session restored") { visitor.fixtureReady }
+    guard replacement.fixtureReady else { throw Failure("Session replacement drop was not simulated") }
+    replacement.becameActive(viewing:nil)
+    try await wait("stale socket rejected") { replacement.roster == nil && !replacement.connecting }
+    guard !replacement.reconnecting, visitor.fixtureReady else { throw Failure("Session replacement loop") }
     try await fault("Visitor","workspace","close")
-    replacement.send(["action":"sync"])
-    try await wait("disconnect before retry") { replacement.reconnecting }
-    replacement.stop()
+    visitor.send(["action":"sync"])
+    try await wait("disconnect before retry") { visitor.reconnecting }
+    visitor.stop()
     try await Task.sleep(for:.milliseconds(650))
-    guard replacement.roster == nil && !replacement.connecting && !replacement.reconnecting else {
+    guard visitor.roster == nil && !visitor.connecting && !visitor.reconnecting else {
       throw Failure("Explicit disconnect was undone by a pending retry")
     }
     print("Wire: session replacement and explicit disconnect cancel future retries")
-
-
-
-
-
   }
 }

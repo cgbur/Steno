@@ -155,9 +155,13 @@ impl Server {
             return Err("algorithm");
         }
         let kid = meta.kid.ok_or("kid")?;
+        #[cfg(not(test))]
+        let certificates = "https://www.googleapis.com/oauth2/v3/certs";
+        #[cfg(test)]
+        let certificates = wire_check::certificates();
         let keys = self
             .http
-            .get("https://www.googleapis.com/oauth2/v3/certs")
+            .get(certificates)
             .send()
             .await
             .map_err(|_| "keys")?

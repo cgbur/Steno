@@ -161,7 +161,8 @@ struct PilotView: View {
             let mine = roster.joined?.id == room.id
             let group = ReaderGroup(room.readers,excluding:roster.me)
             if let recorder = room.recorder {
-              let title = pilot.vault?.store.lines.values.first(where:{ $0.room == room.id })?.title ?? ""
+              let title = pilot.contentHeld(room.id) ? "" :
+                pilot.vault?.store.lines.values.first(where:{ $0.room == room.id })?.title ?? ""
               Button { history = room.id } label: {
                 HStack(spacing:14) {
                   Image(systemName:"waveform").foregroundStyle(StageInk.accent).frame(width:32)
@@ -269,7 +270,7 @@ struct PilotView: View {
 
   @ViewBuilder private func historyList(_ roster:PilotRoster) -> some View {
     let active = Set(roster.rooms.map(\.id))
-    let lines = Array(pilot.vault?.store.lines.values ?? [:].values)
+    let lines = pilot.searchableLines()
     let groups = Dictionary(grouping:lines.filter { line in
       !active.contains(line.room) && (selection == nil || selection == ReaderGroup(line.readers,excluding:roster.me))
     },by:\.room)
@@ -305,6 +306,9 @@ struct PilotView: View {
         if create != nil && roster.documents != 1 { Text("This workspace needs an update before sharing new Stenos.").foregroundStyle(.secondary) }
         if let history {
           SharedDocumentPage(pilot:pilot,history:history,searchTarget:searchTarget,goBack:goBack).id(history)
+        } else if pilot.restoringReader {
+          ProgressView("Restoring shared transcripts…").controlSize(.small)
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
         } else {
           directory(roster)
         }

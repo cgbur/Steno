@@ -177,6 +177,11 @@ impl Workspace {
         }
         let expires = now.checked_add(days * 86400).ok_or("retention")?;
         self.members.get_mut(id).ok_or("roster")?.interrupted = None;
+        // Committed atomically with the room, in the existing roster write.
+        for peer in set.iter().filter(|reader| reader.as_str() != id) {
+            let member = self.members.get_mut(peer).ok_or("roster")?;
+            member.received = member.received.saturating_add(1);
+        }
         self.rooms.insert(
             room.into(),
             Room {

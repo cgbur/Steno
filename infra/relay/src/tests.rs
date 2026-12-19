@@ -319,6 +319,40 @@ pub(super) fn document() -> (Workspace, Document, Change) {
 }
 
 #[test]
+fn missed_recording_hint_is_private_and_survives_reconnect() {
+    let (mut w, _, _) = document();
+    let (a, b, c) = (digest("A"), digest("B"), digest("C"));
+    assert_eq!(w.view(&a)["received"], 0);
+    assert_eq!(w.view(&b)["received"], 1);
+    assert_eq!(w.view(&c)["received"], 0);
+    for m in w.view(&c)["members"].as_array().unwrap() {
+        assert!(m.get("received").is_none());
+    }
+    w.connect("again", &user("B"), "", 12).unwrap();
+    assert_eq!(w.view(&b)["received"], 1);
+    // Existing deployments lack the optional counter.
+    let mut old = serde_json::to_value(w).unwrap();
+    old["members"][&b]
+        .as_object_mut()
+        .unwrap()
+        .remove("received");
+    let mut restored: Workspace = serde_json::from_value(old).unwrap();
+    assert_eq!(restored.view(&b)["received"], 0);
+    restored
+        .apply(
+            &c,
+            &Action::Record {
+                room: digest("second"),
+                readers: vec![c.clone(), b.clone()],
+            },
+            13,
+        )
+        .unwrap();
+    assert_eq!(restored.view(&b)["received"], 1);
+    assert_eq!(restored.view(&a)["received"], 0);
+}
+
+#[test]
 fn opt_in_room_isolation_and_independent_recordings() {
     let (mut w, d, c) = document();
     let (a, b, other) = (digest("A"), digest("B"), digest("C"));

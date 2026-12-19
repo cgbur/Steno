@@ -28,8 +28,18 @@ struct PilotRoster: Codable {
   var recovery:Int? = nil
   var scopedSync:Int? = nil
   var subscribed:Bool? = nil
+  var received:UInt64? = nil
   var sessionUntil:UInt64? = nil
   var interrupted: String? = nil
+  // Only count newly visible recordings. A gap means at least one entire
+  // share started and ended without appearing in this client's live list.
+  func missedRecording(since old:PilotRoster?) -> Bool {
+    guard let old, old.me == me, let before = old.received, let received, received > before else { return false }
+    let new = rooms.filter { room in
+      room.recorder != nil && room.recorder != me && !old.rooms.contains { $0.id == room.id }
+    }
+    return received - before > UInt64(new.count)
+  }
   func display(_ m:PilotMember) -> String {
     if let alias = m.alias { return m.name + " " + alias }
     if members.contains(where:{ $0.id != m.id && Fuzzy.fold($0.name) == Fuzzy.fold(m.name) }) {
@@ -296,8 +306,13 @@ extension PilotVault {
     let reopened = try PilotVault(api:"sample",file:second,key:bKey)
     precondition(reopened.store.lines.count == 1 && reopened.store.lines[line.id]?.text == line.text)
     precondition((try? PilotVault(api:"sample",file:second,key:aKey)) == nil)
-    precondition(DesktopLogin.code("GET /?state=x&code=ok HTTP/1.1",state:"x") == "ok")
-    precondition(DesktopLogin.code("GET /?state=y&code=ok HTTP/1.1",state:"x") == nil)
+    let approved = DesktopLogin.callback("GET /?state=x&code=ok HTTP/1.1",state:"x")
+    precondition((try? approved?.get()) == "ok")
+    for query in ["state=y&code=ok","state=y&error=access_denied","state=x&code=",
+                  "state=x&state=x&code=ok","state=x&code=a&code=b","state=x&code=a&error=access_denied",
+                  "state=x&error=access_denied&error=other"] {
+      precondition(DesktopLogin.callback("GET /?\(query) HTTP/1.1",state:"x") == nil)
+    }
     print("Pilot verified two isolated stores, code comparison, altered room, duplicate delivery and sign-in state")
   }
 }

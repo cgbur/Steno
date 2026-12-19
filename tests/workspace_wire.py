@@ -21,6 +21,8 @@ from moto.server import create_backend_app
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
+from workspace_identity import TestIdentity
+
 
 HOST = "127.0.0.1"
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +69,7 @@ def relay_binary():
 class Gateway:
     def __init__(self):
         self.path = "/" + secrets.token_hex(24)
+        self.identity = TestIdentity(self.path)
         self.seq = 0
         self.pending = {}
         self.names = {}
@@ -85,25 +88,36 @@ class Gateway:
         async for line in self.relay.stdout:
             if line.startswith(b"WIRE "):
                 _, seq, result = line.decode().strip().split(" ", 2)
-                self.pending.pop(int(seq)).set_result(result)
+                reply = self.pending.pop(int(seq), None)
+                if reply and not reply.done():
+                    reply.set_result(result)
 
     async def call(self, socket, **args):
         self.seq += 1
         data = json.dumps(dict(socket=socket, seq=self.seq, **args))
         future = self.loop.create_future()
-        self.pending[self.seq] = future
-        self.relay.stdin.write((data + "\n").encode())
-        await self.relay.stdin.drain()
-        return await asyncio.wait_for(future, 10)
+        seq = self.seq
+        self.pending[seq] = future
+        try:
+            self.relay.stdin.write((data + "\n").encode())
+            await self.relay.stdin.drain()
+            return await asyncio.wait_for(future, 10)
+        finally:
+            self.pending.pop(seq, None)
 
     async def admit(self, connection, request):
         from http import HTTPStatus
         headers = request.headers
-        name = headers.get("Authorization", "").removeprefix("Bearer ")
-        if request.path == self.path and name in ("Author", "Reader", "Visitor"):
+        name = self.identity.tokens.get(headers.get("Authorization", "").removeprefix("Bearer "))
+        if request.path == self.path and name:
             sid = str(connection.id)
-            status = await self.call(sid, name=name, key=headers.get("X-Steno-Key"),
-                                     invite=headers.get("X-Steno-Invite", ""))
+            if os.environ.get("STENO_WIRE_LEGACY") == "1":
+                status = await self.call(sid, name=name, key=headers.get("X-Steno-Key"),
+                                         invite=headers.get("X-Steno-Invite", ""))
+            else:
+                fields = {key.lower(): headers[key] for key in
+                          ("Authorization", "X-Steno-Key", "X-Steno-Invite") if key in headers}
+                status = await self.call(sid, headers=fields)
             if status == "ok":
                 self.names[sid] = name
                 return None
@@ -201,7 +215,11 @@ class Gateway:
     def application(self, env, respond):
         size = int(env.get("CONTENT_LENGTH") or 0)
         body = env["wsgi.input"].read(size)
-        call = self.callback(unquote(env["PATH_INFO"]), body)
+        path = unquote(env["PATH_INFO"])
+        reply = self.identity.handle(env["REQUEST_METHOD"], path, env["QUERY_STRING"], body, respond)
+        if reply is not None:
+            return reply
+        call = self.callback(path, body)
         result = asyncio.run_coroutine_threadsafe(call, self.loop).result(5)
         respond(result, [("Content-Length", "0")])
         return [b""]
@@ -248,6 +266,12 @@ class Gateway:
                             await swift.wait()
                 if code or self.failure:
                     raise SystemExit(self.failure or f"Client assertions failed ({code})")
+                if self.identity.denials != 1 or self.identity.exchanges < 3 or self.identity.codes:
+                    raise SystemExit("Missing expected browser callback or token exchange")
+                if os.environ.get("STENO_WIRE_LEGACY") != "1" and self.identity.lookups < 3:
+                    raise SystemExit("Missing relay identity checks")
+                print(f"Identity checks passed. {self.identity.exchanges} test logins, "
+                      f"{self.identity.lookups} relay key fetches.")
                 if self.faults:
                     raise SystemExit(f"Unconsumed faults: {self.faults}")
                 rows = []

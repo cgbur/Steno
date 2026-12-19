@@ -122,6 +122,7 @@ struct NotesView: View {
   var activeOnly = false
   var removePhrase: ((Message,UInt64) -> Void)? = nil
   var scope:LibraryScope = .all
+  var restoringShared = false
   var incoming:[IncomingSteno] = []
   var openIncoming:(String)->Void = { _ in }
   var activeStatus = "Live"
@@ -439,7 +440,10 @@ struct NotesView: View {
         if activeOnly && following { DispatchQueue.main.async { if following { reader.scrollTo("last", anchor: .bottom) } } }
       }
       .overlay {
-        if !activeOnly && scope == .shared && incoming.isEmpty {
+        if !activeOnly && restoringShared && scope != .mine &&
+            (scope == .shared || (book.active == nil && book.items.isEmpty && !importing)) {
+          ProgressView().controlSize(.small).accessibilityLabel("Restoring shared transcripts")
+        } else if !activeOnly && scope == .shared && incoming.isEmpty {
           Label("No shared transcripts yet",systemImage:"person.2").foregroundStyle(.secondary)
         } else if !activeOnly && !importing && book.active == nil && book.items.isEmpty && incoming.isEmpty {
           EmptyLibrary()

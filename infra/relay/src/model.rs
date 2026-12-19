@@ -43,6 +43,10 @@ struct Member {
     until: u64,
     #[serde(default)]
     documents: bool,
+    // Count only documents this membership was invited to. No list of old
+    // documents or reader identities is retained for notification recovery.
+    #[serde(default)]
+    received: u64,
     // Stable across reconnects, rotated on removal and readmission.
     #[serde(default)]
     incarnation: String,
@@ -194,6 +198,7 @@ impl Workspace {
                 until: a.until,
                 documents: false,
                 incarnation,
+                received: self.members.get(&a.id).map_or(0, |m| m.received),
                 interrupted: self.members.get(&a.id).and_then(|m| m.interrupted.clone()),
             },
         );
@@ -300,6 +305,7 @@ impl Workspace {
             "type":"workspace","documents":DOCUMENTS_VERSION,"scopedSync":SCOPED_SYNC_VERSION,
             "recovery":1,"interrupted":me.and_then(|m|m.interrupted.as_ref()).map(|(room,_)| room),
             "sessionUntil":me.map(|m|m.until),"subscribed":self.subscribed(id),
+            "received":me.map(|m|m.received),
             "retentionDays":self.retention_days.unwrap_or(DEFAULT_DAYS),
             "version":self.version,"me":id,"owner":self.owner()==Some(id),
             "members":members,"rooms":rooms

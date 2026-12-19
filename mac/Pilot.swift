@@ -6,6 +6,7 @@ import SwiftUI
   private var incomingCache:[IncomingSteno]?
   private var sharedCache:[IncomingSteno]?
   var sharedLibrary:[IncomingSteno] {
+    guard !restoringReader else { return [] }
     if let sharedCache { return sharedCache }
     guard let roster, let vault else { return [] }
     let rows = IncomingSteno.list(roster,vault.store.lines.values,includeOwned:true,held:waitingByRoom)
@@ -13,6 +14,7 @@ import SwiftUI
     return rows
   }
   var incoming:[IncomingSteno] {
+    guard !restoringReader else { return [] }
     if let incomingCache { return incomingCache }
     guard let roster, let vault else { return [] }
     let rows = IncomingSteno.list(roster,vault.store.lines.values,held:waitingByRoom)
@@ -76,12 +78,11 @@ import SwiftUI
   // Only request a room the connected user can already see.
   func refreshShared(_ room:String) {
     guard subscribed, reconciled,
-          let roster, roster.rooms.contains(where:{ $0.id == room && $0.recorder != nil }) ||
+          let roster, waitingByRoom[room] != nil ||
+          roster.rooms.contains(where:{ $0.id == room && $0.recorder != nil }) ||
           vault?.store.lines.values.contains(where:{ $0.room == room && $0.revision != nil }) == true,
           pull == nil || (pull?.room != nil && pull?.room != room) else { return }
-    if socket != nil && roster.rooms.contains(where:{ $0.id == room }) {
-      send(["action":"sync"])
-    }
+    if roster.rooms.contains(where:{ $0.id == room }) { refreshPresence() }
     requestDocuments(room)
   }
 
@@ -220,8 +221,15 @@ import SwiftUI
     let now = ContinuousClock.now
     guard lastActiveRefresh.map({ $0.duration(to:now) >= .seconds(30) }) ?? true else { return }
     lastActiveRefresh = now
+    refreshPresence()
     if let room { refreshShared(room) }
-    else if !leaving, entering == nil { send(["action":"sync"]) }
+  }
+
+  private func refreshPresence() {
+    guard socket != nil, !connecting, !leaving, entering == nil,
+          rosterTimeout?.isCancelled != false else { return }
+    expectRoster()
+    send(["action":"sync"])
   }
 
   private var pendingHistory: [(PilotLine,UInt64?)] = []
@@ -622,13 +630,13 @@ import SwiftUI
   }
   var fixtureReady:Bool { reconciled && !connecting && roster != nil }
   var fixtureInvite:((String)->Void)?
-  func connectFixture(_ url:URL, _ store:PilotVault, _ name:String, _ code:String) {
+  func connectFixture(_ url:URL, _ store:PilotVault, _ token:String, _ code:String) {
     precondition(url.scheme == "ws" && url.host == "127.0.0.1")
     stop()
     issue = ""
     connecting = true
     vault = store
-    openSocket(Session(endpoint:url,token:name), invite:code)
+    openSocket(Session(endpoint:url,token:token), invite:code)
   }
   func receiveFixture(_ frame: Data) throws {try accept(frame)}
   #endif
@@ -772,8 +780,12 @@ import SwiftUI
       } catch {
         guard generation == attempt else { return }
         stop()
-        issue = error is HistoryError ? "Unlock your login keychain, then try again." :
-          "Google sign-in didn’t finish. Try again."
+        switch error {
+        case is HistoryError: issue = "Unlock your login keychain, then try again."
+        case PilotError.cancelled: issue = "Sign-in canceled."
+        case PilotError.expired: issue = "Sign-in timed out. Try again."
+        default: issue = "Google sign-in didn’t finish. Try again."
+        }
       }
     }
   }
@@ -866,8 +878,7 @@ import SwiftUI
         guard let self, self.generation == attempt, !Task.isCancelled else { return }
         if self.roster?.rooms.isEmpty == false && self.entering == nil && !self.leaving {
           // A quiet live room might have closed without its final push.
-          self.send(["action":"sync"])
-          self.expectRoster()
+          self.refreshPresence()
           continue
         }
         self.pingTimeout = Task { [weak self] in
@@ -976,6 +987,7 @@ import SwiftUI
       }
       if vault?.api == bootstrap?.api { bootstrap = nil }
       if !pendingSenders.isEmpty { pendingSenders.formIntersection(next.members.map(\.id)) }
+      let missed = subscribed && next.missedRecording(since:roster)
       let ended = roster?.rooms.filter { old in
         old.recorder != nil && old.recorder != next.me &&
           old.readers.contains(next.me) && !next.rooms.contains(where:{ $0.id == old.id })
@@ -998,7 +1010,8 @@ import SwiftUI
       confirmHost(next)
       // Fan-out is best effort. The final room snapshot is authoritative
       // even if a push was lost while the socket appeared healthy.
-      for room in ended { requestDocuments(room.id) }
+      if missed { requestDocuments() }
+      else { for room in ended { requestDocuments(room.id) } }
     case "documents","phrase":
       guard subscribed else { throw PilotError.invalid }
       let isPage = raw["type"] as? String == "documents"
@@ -1016,6 +1029,14 @@ import SwiftUI
         phrases.append(phrase)
       }
       if let interval = raw["paceMs"] as? Int { pacing.observe(ms:interval,page:isPage) }
+      if !isPage, let phrase = phrases.first, phrase.revision == 1,
+         let roster, phrase.recorder != roster.me,
+         !roster.rooms.contains(where:{ $0.id == phrase.room }),
+         waitingByRoom[phrase.room] == nil, vault?.store.lines[phrase.id] == nil {
+        // The first push can arrive ahead of (or instead of) Start.
+        // Check presence before presenting it as a completed recording.
+        refreshPresence()
+      }
       receiveDocuments(phrases)
       if isPage { try finishPage(raw["next"] as? String) }
     case "retry":

@@ -1,6 +1,6 @@
 //! Loopback test driver. This module isn't compiled into Lambda.
-//! The parent process supplies simulated identities for $connect only. Other
-//! routes use the real API Gateway event decoder, SDKs and store operations.
+//! The parent process supplies an ephemeral test issuer and SDK endpoints.
+//! All routes pass through the production event decoder and handler.
 use super::*;
 use aws_sdk_dynamodb::config::{Credentials, Region};
 use std::io::{self, BufRead, Write};
@@ -12,6 +12,10 @@ fn endpoint(variable: &str) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
+pub(super) fn certificates() -> String {
+    format!("{}/oauth2/v3/certs", endpoint("TEST_GATEWAY_PORT"))
+}
+
 fn credentials() -> Credentials {
     Credentials::new("test", "test", None, None, "loopback")
 }
@@ -21,25 +25,15 @@ fn credentials() -> Credentials {
 struct Request {
     seq: u64,
     socket: String,
-    name: Option<String>,
-    key: Option<String>,
-    invite: Option<String>,
+    headers: Option<HashMap<String, String>>,
     body: Option<String>,
 }
 
 impl Request {
     async fn process(self, server: &Server) -> Result<()> {
-        if let Some(name) = self.name {
-            let admission = Admission {
-                id: digest(&name),
-                name,
-                until: now() + 3600,
-                key: self.key.ok_or("missing device key")?,
-                code: self.invite.unwrap_or_default(),
-            };
-            return server.dispatch(&self.socket, Some(admission), None).await;
-        }
-        let route = if self.body.is_some() {
+        let route = if self.headers.is_some() {
+            "$connect"
+        } else if self.body.is_some() {
             "$default"
         } else {
             "$disconnect"
@@ -47,7 +41,7 @@ impl Request {
         let invocation: Invocation = serde_json::from_value(json!({
             "requestContext":{"apiId":server.api,"stage":"pilot",
                               "routeKey":route,"connectionId":self.socket},
-            "body":self.body, "isBase64Encoded":false
+            "headers":self.headers, "body":self.body, "isBase64Encoded":false
         }))
         .unwrap();
         let Invocation::Gateway(e) = invocation else {
@@ -55,6 +49,7 @@ impl Request {
         };
         match server.respond(&e).await {
             200 | 400 => Ok(()), // A rejected command already got its callback.
+            403 => Err("admission"),
             _ => Err("unexpected route failure"),
         }
     }
@@ -84,7 +79,7 @@ async fn loopback() {
         gateway,
         table: "test-steno".into(),
         api: "simulation".into(),
-        client: String::new(),
+        client: "simulation-client".into(),
         bootstrap: digest(&digest("fixture")),
         retention_days: DEFAULT_DAYS,
         http: reqwest::Client::new(),
