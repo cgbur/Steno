@@ -2,7 +2,9 @@
 
 Steno is a private transcript library for macOS. Transcribe a conversation, find the words you need and give your agent a link to that thread. Speech recognition and search run on your Mac. Keep using your usual calling app for audio.
 
-**Local preview · Apple silicon, macOS 15+**
+**Source review · Apple silicon, macOS 15+**
+
+Read [Workspace authentication](docs/workspace-auth.md) for the sign-in path, the limits of the pilot and a proposed interface for workplace deployments. This source edition omits private publishing and automatic updates. It contains no workspace credentials or prebuilt app.
 
 Personal transcription, encrypted history, search, editing and copying work locally. Start with a microphone and optionally include the output of one playing app. Only capture controls show the active inputs. Transcript text and agent results have no speaker or input labels. See [One meeting, one Steno](docs/one-recorder.md) for the design and remaining limits. Developer builds include scripted examples. Packaged builds hide them and ignore demo flags. Shared delivery requires a configured workspace or the [local encrypted mailbox](docs/mailbox.md) exercise. Use **Copy thread link** to ask your agent about a conversation while it’s happening or revisit a saved decision later. The [read-only MCP helper](docs/agent.md) requires explicit approval for one thread at a time.
 

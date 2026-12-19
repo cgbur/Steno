@@ -4,8 +4,6 @@
 .env.*
 /models/
 /data/
-*.wav
-*.m4a
 *.sqlite*
 *.gguf
 *.safetensors
@@ -14,3 +12,27 @@
 client_secret*.json
 Pilot.json
 *.code
+
+# Developer signing and workspace material
+*.p8
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+*.key
+*.pem
+*.dmg
+*.dSYM/
+.aws/
+
+# Local capture and import samples
+*.wav
+*.m4a
+*.aif
+*.aiff
+*.caf
+*.mp3
+*.mp4
+*.mov
+*.flac
+*.webm
