@@ -569,7 +569,7 @@ struct WorkspaceSettings: View {
           if bounds.size.height >= 440 { StenoWordmark(initial:true).accessibilityHidden(true) }
           Text(name).font(.system(size:32,weight:.medium,design:.serif)).lineLimit(1)
           if pilot.connecting {
-            ProgressView("Continue in your browser").controlSize(.small)
+            ProgressView(pilot.signInStatus).controlSize(.small)
           } else {
             if ownerCode != nil {
               Label("Owner invitation ready",systemImage:"checkmark.shield").foregroundStyle(.secondary)

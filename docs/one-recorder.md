@@ -36,7 +36,7 @@ Look in **My transcripts → All** or **Shared**. Opening an incoming Steno neve
 
 When an editor leaves the workspace, the Mac can check their earlier changes with a device key you verified previously. If the key was never verified, the affected transcript stays locked to prevent older text from surfacing. A later verifiable redaction can resolve the missing change. If a local save fails, check free space on the Mac and choose **Try again** in that transcript. Search, copy and agent access to that document remain unavailable until it is current.
 
-Scroll up in a live transcript to read an earlier section. The down arrow returns to the latest words. Reopening a transcript checks for missed changes. When you return to Steno, the updated relay can also signal an entire recording that started and ended while notifications were missing. A correction from another unverified device pauses access to that transcript until the device is verified and the updated text has arrived.
+Scroll up in a live transcript to read an earlier section. The down arrow returns to the latest words. Reopening a transcript or returning to its window checks for missed changes. Rapid app switches trigger one follow-up check of the last visible transcript. A check already in progress can finish first. When you return to Steno, the updated relay can also signal an entire recording that started and ended while notifications were missing. A correction from another unverified device pauses access to that transcript until the device is verified and the updated text has arrived.
 
 ## Corrections and redactions
 

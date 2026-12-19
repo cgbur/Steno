@@ -70,11 +70,23 @@ The recipient drags Steno into Applications, launches it, enters a fresh invitat
 
 ## Two-device check
 
-Launch the pilot from a trusted local path with STENO_PILOT_FILE set to a private JSON file containing the API identifier under api and the desktop OAuth client fields client_id and client_secret under installed. For Desktop launches, use a private file at `~/Library/Application Support/Steno Pilot/Pilot.json` with owner-only access. A bundled Pilot.json takes priority, followed by STENO_PILOT_FILE and then the local file. Do not send a personal token, refresh token or owner code with a build. The default disk image contains no workspace configuration.
+Use the same Pilot build on both Macs with two approved Google accounts. The default build has no bundled workspace. Sign in on the previously enrolled Mac if you already belong. A new invite is only for a new membership.
 
-1. On the owner Mac, quit Steno and run `open --stdin "$PWD/target/pilot-owner.code" target/Steno.app --args --setup-workspace`. Confirm **Owner invitation ready**, then sign in. Keep this file private. Future sign-ins on that Mac use the same Google account and device key without a code. Any member can select **Copy invite** and share the single-use link privately. It expires after 24 hours. The recipient opens the link in a configured pilot app or pastes it directly on the join screen, then chooses **Join with Google**. A legacy raw code also works in the selected workspace. Each new link replaces only that member’s previous link. Removing the issuer invalidates their unused link. The first successful redemption binds the account and device. No per-user deploy is needed.
-2. Sign in with the two devices and verify each other’s codes through a trusted channel. Start a private Steno with ⌘N and Return. Use a synthetic sentence. Tag the reader in the title, confirm **Share full transcript**, then check that the earlier sentence arrives. The other Mac can open the live item without joining audio.
-3. Disconnect the reader, add a second phrase and stop. Reconnect and check for exactly two phrases. Correct one and redact the other. Confirm the original recorder sees both changes and the old text disappears from search. Verify a third uninvited account cannot open the document. Check that disconnecting ends a shared MCP grant.
+### First setup only
+
+On a new deployment, the first owner uses the private code created by the installer. Quit Steno and run `open --stdin "$PWD/target/pilot-owner.code" target/Steno.app --args --setup-workspace` on the owner's trusted development Mac. Confirm **Owner invitation ready**, then sign in. Keep this file private.
+
+A bundled `Pilot.json` takes priority. For an unbundled development build, use `STENO_PILOT_FILE` or the owner-only file at `~/Library/Application Support/Steno Pilot/Pilot.json`. Use the API identifier under `api` and the desktop OAuth fields `client_id` and `client_secret` under `installed`. Never distribute a personal token, refresh token or owner code.
+
+### Existing pilot
+
+1. **Connect.** An existing member chooses **Workspace → Sign in with Google** on their enrolled Mac. For a new member, choose **Copy invite** and send the link privately. The recipient opens it in Pilot or pastes it on the join screen and chooses **Join with Google**. Each invitation works once within 24 hours. A new link replaces the issuer's previous link. Removing the issuer invalidates their unused link. The first successful redemption binds the account and device.
+2. **Check who can read.** Compare device codes through a trusted channel on both Macs. Stop if they differ. Each person should see the other in the directory. The app should never start a microphone on sign-in.
+3. **Start privately.** Use ⌘N and Return on the recorder. Speak a short test phrase, for example “The sample is amber.” Wait until it appears. It should be absent on the reader. Type @ in the title, select the reader and confirm **Share full transcript**. The reader should see a live item under **My transcripts** and the earlier phrase when they open it. Only the recorder should have Stop.
+4. **Catch up.** Disconnect the reader. Speak a different test phrase on the recorder, wait for it to appear and stop. Sign the reader back in. Check that both phrases appear once, in order, with no Live badge.
+5. **Revise.** Correct one phrase and redact the other from the shared copy. Switch apps on the other Mac and return. Once synced, check both copies, ⌘K and a fresh text export. The removed phrase and superseded wording should be absent. Disconnect and check that access through a previously granted shared MCP link ends. A third uninvited account should have no access.
+
+Use synthetic content. If a check fails, report the build, which Mac, which step and whether it recovered after reopening. Keep invite links, codes, tokens and transcript text out of diagnostics.
 
 ## Workspace list and identity
 

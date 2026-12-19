@@ -1025,6 +1025,16 @@ extension SessionView {
       // Capture the workspace as it appears in the shipping pilot.
       BuildFeatures.examples = false
       await SessionCheck.render("workspace-signin",compact:true)
+      // Cancel synchronously before the login task can start a listener.
+      pilot.connect(PilotConfig.current!,invite:"")
+      precondition(pilot.connecting && pilot.signInStatus == "Continue in your browser")
+      pilot.stop()
+      await Task.yield()
+      precondition(!pilot.connecting && pilot.issue.isEmpty && pilot.roster == nil)
+      pilot.connecting = true
+      precondition(pilot.signInStatus == "Connecting to workspace…")
+      await SessionCheck.render("workspace-connecting",short:true)
+      pilot.stop()
       pilot.issue = "Couldn’t join. Check your connection or ask for a new invite."
       await SessionCheck.render("workspace-declined",dark:true,short:true)
       workspace = false

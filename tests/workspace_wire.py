@@ -242,6 +242,8 @@ class Gateway:
                             release.set()
         if kind == "workspace" and frame.get("rooms") and (name, "rooms") in self.faults:
             kind = "rooms"
+        if kind == "documents" and frame.get("next") is None and (name, "finalPage") in self.faults:
+            kind = "finalPage"
         op = self.faults.pop((name, kind), None)
         if op == "drop":
             return "200 OK"

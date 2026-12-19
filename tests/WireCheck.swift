@@ -52,8 +52,16 @@ import CryptoKit
       }
       return true
     }
-    return try await login.signIn(PilotConfig(api:"simulation",
-      installed:.init(client_id:"simulation-client",client_secret:"fixture")))
+    var finished = 0
+    do {
+      let token = try await login.signIn(PilotConfig(api:"simulation",
+        installed:.init(client_id:"simulation-client",client_secret:"fixture"))) { finished += 1 }
+      guard finished == 1 else { throw Failure("Browser handoff missing or repeated") }
+      return token
+    } catch PilotError.cancelled {
+      guard finished == 0 else { throw Failure("A denied login advanced to workspace connection") }
+      throw PilotError.cancelled
+    }
   }
 
   private func connect(_ index:Int, code:String = "") async throws {
@@ -239,6 +247,34 @@ import CryptoKit
     print("Wire: departed editor held stale copy, later authorized redaction resolved it")
   }
 
+  // Finish a long read after a newer redaction to its already-read first
+  // page. Returning to that view must not be swallowed by the older read.
+  private func changedDuringRead(host:Pilot, reader:Pilot, room:String) async throws {
+    guard let first = host.searchableLines(in:room).min(by: {
+      ($0.order ?? 0,$0.id) < ($1.order ?? 0,$1.id)
+    }) else { throw Failure("Missing first page of recording") }
+    try await fault("Reader","phrase","drop")
+    host.correct(first,text:"Fixture replacement on the first page")
+    try await wait("first revision committed") { host.pendingCount == 0 && host.vault?.store.lines[first.id]?.revision == 2 }
+    try await fault("Reader","finalPage","drop")
+    reader.refreshShared(room)
+    try await wait("read first page") { reader.vault?.store.lines[first.id]?.revision == 2 && reader.syncing }
+    try await fault("Reader","phrase","drop")
+    host.redact(host.vault!.store.lines[first.id]!)
+    try await wait("concurrent redaction") {
+      host.pendingCount == 0 && host.vault?.isRedacted(room:room,id:first.id) == true
+    }
+    guard reader.syncing && reader.vault?.store.lines[first.id] != nil else {
+      throw Failure("Did not interrupt a paginated refresh")
+    }
+    reader.becameActive(viewing:room)
+    try await wait("redaction of an already-read page",seconds:6) {
+      !reader.syncing && reader.vault?.isRedacted(room:room,id:first.id) == true &&
+        !reader.searchableLines(in:room).contains { $0.id == first.id }
+    }
+    print("Wire: an in-flight read did not mask a newer redaction on the first page")
+  }
+
   // Miss every reader callback for a complete recording while the TCP
   // connection stays up. The next presence check must discover the document.
   private func missingRoom(host:Pilot,reader:Pilot,text:(UInt64)->String) async throws {
@@ -260,6 +296,24 @@ import CryptoKit
           reader.searchableLines(in:short).map(\.text) == [text(88)] else {
       throw Failure("A complete Steno was missing after returning to a connected workspace")
     }
+    // Switch away and back again while a change to the open transcript
+    // is lost. Repeated foreground events should still recover the last one.
+    guard let line = host.vault?.store.lines.values.first(where:{ $0.room == short }) else {
+      throw Failure("Missing short recording on the recorder")
+    }
+    try await fault("Reader","phrase","drop")
+    host.redact(line)
+    try await wait("redaction while reading another app") {
+      host.pendingCount == 0 && host.vault?.isRedacted(room:short,id:line.id) == true
+    }
+    guard reader.searchableLines(in:short).first?.id == line.id else { throw Failure("Incomplete redaction drop") }
+    for _ in 0..<5 { reader.becameActive(viewing:nil) }
+    reader.becameActive(viewing:short)
+    try await wait("missed redaction on rapid app return",seconds:5) {
+      reader.vault?.isRedacted(room:short,id:line.id) == true && !reader.syncing
+    }
+    guard reader.searchableLines(in:short).isEmpty else { throw Failure("Still searchable after a rapid return") }
+    print("Wire: repeated foreground events recovered an offline redaction in the last visible transcript")
     // A phrase can also arrive before any Live badge. Restore the room
     // from the roster rather than treating a new utterance as saved history.
     try await fault("Reader","rooms","drop")
@@ -391,6 +445,7 @@ import CryptoKit
     }
 
     try await wait("reconciliation finished") { !reader.syncing }
+    try await changedDuringRead(host:host,reader:reader,room:room)
     try await fault("Author","phrase","drop")
     try await fault("Reader","phrase","repeat")
     host.beginHosted([peer],title:"Delayed receipts",local:3)

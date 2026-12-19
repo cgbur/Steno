@@ -80,8 +80,9 @@ import SwiftUI
     guard subscribed, reconciled,
           let roster, waitingByRoom[room] != nil ||
           roster.rooms.contains(where:{ $0.id == room && $0.recorder != nil }) ||
-          vault?.store.lines.values.contains(where:{ $0.room == room && $0.revision != nil }) == true,
-          pull == nil || (pull?.room != nil && pull?.room != room) else { return }
+          vault?.store.lines.values.contains(where:{ $0.room == room && $0.revision != nil }) == true else { return }
+    // The current pass can already be past a phrase that changed while
+    // we were away. requestDocuments coalesces repeats into one follow-up.
     if roster.rooms.contains(where:{ $0.id == room }) { refreshPresence() }
     requestDocuments(room)
   }
@@ -218,14 +219,28 @@ import SwiftUI
         ($0.id == recorder || waitingByRoom[room]?.devices.contains($0.id) == true)
     }
   }
-  private var lastActiveRefresh:ContinuousClock.Instant?
-  // Live pushes are primary. Re-check presence on returning to Steno in case
-  // sleep or a dropped notification left the Live badge stale.
+  private var nextActiveRefresh: ContinuousClock.Instant?
+  private var pendingActiveRefresh: Task<Void,Never>?
+
+  // A burst of app switches should refresh the last transcript the user
+  // comes back to. Keep a fixed deadline so another activation can't defer
+  // a lost redaction indefinitely. Never carry this task across a sign-out.
   func becameActive(viewing room:String?) {
     guard socket != nil, roster != nil, !connecting else { return }
-    let now = ContinuousClock.now
-    guard lastActiveRefresh.map({ $0.duration(to:now) >= .seconds(30) }) ?? true else { return }
-    lastActiveRefresh = now
+    pendingActiveRefresh?.cancel()
+    if let deadline = nextActiveRefresh, deadline > .now {
+      let attempt = generation
+      pendingActiveRefresh = Task { [weak self] in
+        try? await Task.sleep(until:deadline,clock:.continuous)
+        guard !Task.isCancelled, let self, generation == attempt else { return }
+        refreshActive(room)
+      }
+    } else { refreshActive(room) }
+  }
+
+  private func refreshActive(_ room:String?) {
+    pendingActiveRefresh = nil
+    nextActiveRefresh = ContinuousClock.now.advanced(by:.seconds(2))
     refreshPresence()
     if let room { refreshShared(room) }
   }
@@ -607,7 +622,8 @@ import SwiftUI
     }
   }
 
-  private var login: DesktopLogin?
+  @Published private var login: DesktopLogin?
+  var signInStatus:String { login == nil ? "Connecting to workspace…" : "Continue in your browser" }
   // Hold this only for the lifetime of an authenticated connection. Never
   // persist a token, replay a one-use invite, or open a browser on retry.
   private struct Session { let endpoint:URL; let token:String }
@@ -834,7 +850,9 @@ import SwiftUI
     inviteCopied = false
     pendingSenders.removeAll()
     waitingByRoom = [:]
-    lastActiveRefresh = nil
+    pendingActiveRefresh?.cancel()
+    pendingActiveRefresh = nil
+    nextActiveRefresh = nil
     reviewInvite = nil
     if interrupted || !awaiting.isEmpty { issue = "Sharing interrupted. Reconnect to check delivery. New speech stays private." }
     awaiting.removeAll()
@@ -855,12 +873,15 @@ import SwiftUI
     let auth = DesktopLogin()
     login = auth
     receiveTask = Task { [weak self] in
-      guard let self else { return }
+      guard let self, generation == attempt, !Task.isCancelled else { return }
       do {
-        let token = try await auth.signIn(config)
+        let token = try await auth.signIn(config) {
+          // The browser now tells the user to return to Steno. The token
+          // exchange and relay connection can still take a few seconds.
+          if self.generation == attempt { self.login = nil }
+        }
         guard generation == attempt else { return }
         vault = try PilotVault.open(config.api)
-        login = nil
         openSocket(Session(endpoint:config.endpoint,token:token),invite:invite)
       } catch {
         guard generation == attempt else { return }

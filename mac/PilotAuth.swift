@@ -118,7 +118,7 @@ private func form(_ fields: [String:String]) -> String {
       }
     }
   }
-  func signIn(_ config: PilotConfig) async throws -> String {
+  func signIn(_ config: PilotConfig, browserFinished: () -> Void) async throws -> String {
     let params = NWParameters.tcp
     params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     let server = try NWListener(using: params)
@@ -162,6 +162,8 @@ private func form(_ fields: [String:String]) -> String {
       server.start(queue: .main)
       DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in self?.finish(.failure(PilotError.expired)) }
     }
+    try Task.checkCancellation()
+    browserFinished()
     #if STENO_UI_CHECK
     guard let tokenURL = fixtureTokenURL, tokenURL.host == "127.0.0.1", tokenURL.scheme == "http" else {
       throw PilotError.invalid
