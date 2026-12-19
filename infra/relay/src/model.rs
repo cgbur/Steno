@@ -81,6 +81,7 @@ pub enum Action {
     },
     Revoke {
         id: String,
+        version: Option<u64>,
     },
     Start {
         room: String,
@@ -305,7 +306,7 @@ impl Workspace {
             "type":"workspace","documents":DOCUMENTS_VERSION,"scopedSync":SCOPED_SYNC_VERSION,
             "recovery":1,"interrupted":me.and_then(|m|m.interrupted.as_ref()).map(|(room,_)| room),
             "sessionUntil":me.map(|m|m.until),"subscribed":self.subscribed(id),
-            "received":me.map(|m|m.received),
+            "received":me.map(|m|m.received),"guardedRemoval":self.owner()==Some(id),
             "retentionDays":self.retention_days.unwrap_or(DEFAULT_DAYS),
             "version":self.version,"me":id,"owner":self.owner()==Some(id),
             "members":members,"rooms":rooms
@@ -342,7 +343,13 @@ impl Workspace {
                 self.invites
                     .insert(id.into(), (digest.clone(), now + INVITE_LIFETIME));
             }
-            Action::Revoke { id: other } if id == self.owner && id != other => {
+            Action::Revoke { id: other, version } if id == self.owner && id != other => {
+                // Confirmations apply to the exact roster the owner saw.
+                // Never repeat the removal across a new membership or a
+                // concurrent change. Return the current roster for review.
+                if version.is_some_and(|v| v != self.version) {
+                    return Ok(Effect::Sync(None));
+                }
                 self.members.remove(other).ok_or("unknown")?;
                 self.invites.remove(other);
                 // Close affected rooms. A replacement needs a fresh roster and fresh keys.

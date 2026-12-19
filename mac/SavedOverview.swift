@@ -207,18 +207,19 @@ private struct ShareRecording: View {
   @FocusState private var focused:Bool
 
   private func add(_ member:PilotMember) {
-    draft.add(member)
+    draft.choose(member,in:pilot)
+    guard draft.verifying == nil else { return }
     draft.text = "@"
     focused = true
   }
 
   var body: some View {
-    let readers = (pilot.roster?.members ?? []).filter { $0.id != pilot.roster?.me && pilot.vault?.verified($0) == true }
-    let options = draft.matches(readers)
+    let readers = pilot.verifiedReaders
+    let options = draft.matches(pilot.readerOptions)
     VStack(alignment:.leading,spacing:14) {
       Text("Share transcript").font(.headline)
-      if readers.isEmpty {
-        Text("Verify a reader in Workspace settings first.").foregroundStyle(.secondary)
+      if pilot.readerOptions.isEmpty {
+        Text(pilot.roster == nil ? "Reconnect to share this Steno." : "Invite a reader in Workspace first.").foregroundStyle(.secondary)
       } else {
         TextField("@name",text:$draft.text).textFieldStyle(.roundedBorder).focused($focused)
           .onAppear { focused = true }
@@ -249,12 +250,13 @@ private struct ShareRecording: View {
         }
         ForEach(Array(options.enumerated()),id:\.element.id) { index,member in
           Button { add(member) } label: {
-            Text(pilot.roster?.display(member) ?? member.name).lineLimit(1)
-              .padding(6).frame(maxWidth:.infinity,alignment:.leading)
-              .background(draft.selected == index ? Color.primary.opacity(0.06) : Color.clear,in:RoundedRectangle(cornerRadius:7))
+            ReaderOption(pilot:pilot,member:member,selected:index == draft.selected)
           }.buttonStyle(TranscriptRowStyle())
         }
-        if options.isEmpty && draft.text != "@" { Text("No matching verified readers").foregroundStyle(.secondary) }
+        if !draft.tags.isSubset(of:Set(readers.map(\.id))) {
+          Button("Remove unavailable people") { draft.tags.formIntersection(readers.map(\.id)) }
+        }
+        if options.isEmpty && draft.text != "@" { Text("No matching people").foregroundStyle(.secondary) }
         Text("Everyone selected can read, edit and redact the full transcript.")
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         Button("Share full transcript") {
@@ -265,6 +267,11 @@ private struct ShareRecording: View {
           .disabled(draft.tags.isEmpty || draft.text != "@" || !draft.tags.isSubset(of:Set(readers.map(\.id))) ||
                     !pilot.canShare)
       }
-    }.padding(20).frame(width:330)
+    }.padding(20).frame(width:360)
+      .modifier(VerifyDevice(pilot:pilot,verify:$draft.verifying,confirmed:{ member in
+        draft.add(member)
+        draft.text = "@"
+        focused = true
+      }))
   }
 }

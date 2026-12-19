@@ -139,7 +139,15 @@ fn stale_socket_and_revocation() {
     assert!(!w.disconnect("a"));
     assert!(w.actor("a", 5).is_err());
     assert_eq!(w.actor("fresh", 6), Ok(a.clone()));
-    w.apply(&a, &Action::Revoke { id: digest("B") }, 7).unwrap();
+    w.apply(
+        &a,
+        &Action::Revoke {
+            id: digest("B"),
+            version: None,
+        },
+        7,
+    )
+    .unwrap();
     assert!(w.actor("b", 7).is_err());
     assert!(w.apply(&a, &send("B"), 7).is_err());
     assert_eq!(w.view(&a)["rooms"], json!([]));
@@ -207,7 +215,10 @@ fn owner_revocation_invalidates_only_the_removed_members_invite() {
     let (a, b, c) = (digest("A"), digest("B"), digest("C"));
     w.apply(&b, &invite(&user("D")), 4).unwrap();
     w.apply(&c, &invite(&user("E")), 5).unwrap();
-    let revoke = Action::Revoke { id: b.clone() };
+    let revoke = Action::Revoke {
+        id: b.clone(),
+        version: None,
+    };
     assert!(w.apply(&c, &revoke, 6).is_err());
     w.apply(&a, &revoke, 7).unwrap();
     assert!(w.apply(&b, &invite(&user("F")), 8).is_err());
@@ -316,6 +327,46 @@ pub(super) fn document() -> (Workspace, Document, Change) {
         boxes: [(a, BASE64.encode(&[1; 48])), (b, BASE64.encode(&[2; 64]))].into(),
     };
     (w, doc, change)
+}
+
+#[test]
+fn member_removal_is_owner_only_and_guarded_by_the_displayed_roster() {
+    let mut w = setup();
+    let (a, b, c) = (digest("A"), digest("B"), digest("C"));
+    assert_eq!(w.view(&a)["guardedRemoval"], true);
+    assert_eq!(w.view(&b)["guardedRemoval"], false);
+    let approval = |id: &str, v: u64| Action::Revoke {
+        id: id.to_owned(),
+        version: Some(v),
+    };
+    let task = approval(&b, w.version);
+    assert!(w.apply(&c, &task, 4).is_err());
+    assert!(w.apply(&a, &approval(&a, w.version), 4).is_err());
+    let old = w.version;
+    w.version += 1;
+    assert!(matches!(w.apply(&a, &task, 4), Ok(Effect::Sync(None))));
+    assert_eq!(w.actor("b", 5).unwrap(), b);
+    assert!(matches!(
+        w.apply(&a, &approval(&b, w.version), 6),
+        Ok(Effect::Notify)
+    ));
+    assert!(w.actor("b", 6).is_err());
+    // A fresh enrollment of the same account is a new decision.
+    w.apply(
+        &a,
+        &Action::Invite {
+            digest: digest(&user("B").code),
+        },
+        7,
+    )
+    .unwrap();
+    w.connect("new", &user("B"), "", 8).unwrap();
+    w.version += 2;
+    assert!(matches!(
+        w.apply(&a, &approval(&b, old + 1), 9),
+        Ok(Effect::Sync(None))
+    ));
+    assert_eq!(w.actor("new", 9).unwrap(), b);
 }
 
 #[test]
@@ -511,7 +562,15 @@ fn readmission_does_not_restore_access() {
     let original = w.inbox(&b).unwrap();
     w.connect("replacement", &user("B"), "", 14).unwrap();
     assert_eq!(original, w.inbox(&b).unwrap());
-    w.apply(&a, &Action::Revoke { id: b.clone() }, 15).unwrap();
+    w.apply(
+        &a,
+        &Action::Revoke {
+            id: b.clone(),
+            version: None,
+        },
+        15,
+    )
+    .unwrap();
     assert!(!d.authorized(&w, &b));
     w.apply(&a, &invite(&user("B")), 16).unwrap();
     w.connect("other", &user("B"), "", 17).unwrap();
@@ -654,7 +713,14 @@ fn only_the_interrupted_recorder_can_drain_without_live_presence() {
     assert!(d.advance(&w, &a, &c, None, d.expires).is_err());
     let mut revoked = w.clone();
     revoked
-        .apply(&a, &Action::Revoke { id: b.clone() }, 19)
+        .apply(
+            &a,
+            &Action::Revoke {
+                id: b.clone(),
+                version: None,
+            },
+            19,
+        )
         .unwrap();
     assert!(d.advance(&revoked, &a, &c, None, 19).is_err());
     w.apply(

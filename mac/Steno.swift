@@ -208,10 +208,7 @@ struct SessionView: View {
   @ViewState private var liveTitle = ""
   @ViewState private var draft = StenoDraft()
   @ViewState private var pausing = false
-  private var readers: [PilotMember] {
-    guard let roster = pilot.roster, roster.documents == 1 else { return [] }
-    return roster.members.filter { $0.id != roster.me && pilot.vault?.verified($0) == true }
-  }
+  private var readers: [PilotMember] { pilot.verifiedReaders }
   func newSteno(_ ids: Set<String> = []) {
     guard !privateBusy, pilot.permitsLocalStart, ids.isEmpty || pilot.canShare, !demo else { return }
     select(.solo)
@@ -257,9 +254,9 @@ struct SessionView: View {
       return true
     }
     guard draft.query != nil, [36,76,48,125,126].contains(code) else { return false }
-    let options = draft.matches(readers)
-    guard !options.isEmpty else { return true }
-    if code == 48 || submit { draft.add(options[min(draft.selected,options.count-1)]) }
+    let options = draft.matches(pilot.readerOptions)
+    guard !options.isEmpty, draft.verifying == nil else { return true }
+    if code == 48 || submit { draft.choose(options[min(draft.selected,options.count-1)],in:pilot) }
     else { draft.selected = (draft.selected + (code == 125 ? 1 : -1) + options.count) % options.count }
     return true
   }
@@ -437,8 +434,21 @@ struct SessionView: View {
     speechSetup.ready && pilot.canShare && !privateBusy
   }
 
+  // A local recording owns its audio devices. Looking up a member or
+  // signing back into the selected workspace must not take them over.
+  private var canOpenWorkspace:Bool {
+    workspaces.selected != nil && (!privateBusy ||
+      (book.active != nil && !demo && !ending && !mic.finishing && !imports.running))
+  }
+  private var returnToCapture:Bool { book.active != nil && !demo && !browsingPrivate }
+  private func closeWorkspace() {
+    if book.active != nil && !demo { workspace = false }
+    else { selectLibrary(.solo) }
+  }
+
   private func showShared(_ group:ReaderGroup? = nil, document:String? = nil) {
-    guard !privateBusy, let profile = workspaces.selected else { return }
+    guard canOpenWorkspace, let profile = workspaces.selected,
+          !privateBusy || (group == nil && document == nil) else { return }
     if let document {
       selectLibrary(.solo)
       openFromLibrary(document)
@@ -465,7 +475,8 @@ struct SessionView: View {
       invitationProblem = "This invitation belongs to another workspace. Check the link with the sender."
       return
     }
-    guard !privateBusy, !pickingWorkspace, !cleaning, !pilot.connecting, simulations.isEmpty else {
+    guard !privateBusy || (canOpenWorkspace && profile.id == workspaces.selected?.id),
+          !pickingWorkspace, !cleaning, !pilot.connecting, simulations.isEmpty else {
       invitationProblem = "Finish your current activity, then reopen the invitation."
       return
     }
@@ -541,7 +552,10 @@ struct SessionView: View {
   private var actions: [Action] {
     let shared: [Action] = workspace && canCompose && simulations.isEmpty ? [.newShared] : []
     let exports: [Action] = outputSource == nil ? [] : [.copyTranscript,.saveText]
-    if workspace { return shared + exports + [.solo,.switcher,.find,.settings] + Appearance.allCases.map(Action.theme) }
+    if workspace {
+      let capture:[Action] = book.active != nil && !ending ? [.stopMic] : []
+      return capture + shared + exports + [.solo,.switcher,.find,.settings] + Appearance.allCases.map(Action.theme)
+    }
     var available: [Action] = [.settings, .find]
     available.append(.switcher)
     available += shared + exports
@@ -1149,15 +1163,15 @@ struct SessionView: View {
             }.labelsHidden().pickerStyle(.segmented).frame(width:232)
             Spacer()
             if !pilot.pendingSenders.isEmpty {
-              Button("Verify devices…") { showShared() }.disabled(privateBusy)
+              Button("Verify devices…") { showShared() }.disabled(!canOpenWorkspace)
             } else { SharingStatus(pilot:pilot) }
           }.padding(.bottom,14)
         } else if pilot.reconnecting {
           SharingStatus(pilot:pilot).padding(.bottom,14)
         }
         if !pilot.issue.isEmpty {
-          Label(pilot.issue,systemImage:"exclamationmark.triangle").font(.callout)
-            .foregroundStyle(.secondary).padding(.horizontal,24).padding(.bottom,8)
+          WorkspaceNotice(pilot:pilot,open:canOpenWorkspace ? { showShared() } : nil)
+            .padding(.bottom,10)
         }
         if selection.enabled { SelectionBar(book:book,selection:$selection) }
         NotesView(book: book,selection:$selection,importing:imports.running,canSelect:!privateBusy,openSaved:{ savedMode = $1; overview = $0.id }, people: { item in tagging = item; panel = .people }, share: reviewLink,
@@ -1222,7 +1236,7 @@ struct SessionView: View {
           }
         Group {
           if panel == .newSteno {
-            QuickStart(draft:$draft,mic:mic,roster:pilot.roster,readers:readers,shareWait:pilot.shareWait,apps:sources,
+            QuickStart(draft:$draft,mic:mic,pilot:pilot,apps:sources,
                        inputPicker:inputPicker,cancel:cancelDraft,
                        toggleAudio:toggleDraftAudio,start:{ startDraft() })
           } else if panel == .directory {
@@ -1242,7 +1256,7 @@ struct SessionView: View {
               self.panel = nil
               cleaning = true
             } : nil,workspaceName:pilot.roster == nil ? nil : workspaces.selected?.name,
-              manageWorkspace:workspaces.selected != nil && !privateBusy && !demo ? {
+              manageWorkspace:canOpenWorkspace && !demo ? {
                 self.panel = nil
                 showShared()
               } : nil) { self.panel = nil }
@@ -1305,7 +1319,7 @@ struct SessionView: View {
     if overview != nil, savedMode.dismissSearch() { return }
     if overview != nil, case .trim(let start) = savedMode { savedMode = .reading(start); return }
     if overview != nil { overview = nil; return }
-    if workspace { selectLibrary(.solo); return }
+    if workspace { closeWorkspace(); return }
     if libraryDocument != nil { libraryDocument = nil; return }
     if demo {
       highlight = nil
@@ -1509,7 +1523,7 @@ struct SessionView: View {
       Sidebar(room: room, mic: mic, pilot:pilot, workspace:workspace,
               workspaceName:workspaces.selected?.name,
               switchWorkspace:BuildFeatures.examples ? { pickingWorkspace = true } : nil,
-              openWorkspace: { showShared() },
+              openWorkspace: { showShared() },canOpenWorkspace:canOpenWorkspace,
               directory: DemoAudience.Reader.allCases, joined: simulations.sorted { $0.title < $1.title },
               personal: book.items.filter { $0.kind == "session" && $0.id != book.active }, reveal: reveal, hasTranscript: book.active != nil,
               stop: stopTranscript, storageFailed: !book.problem.isEmpty, select: selectLibrary, browse: browse, person: person, panel: $panel)
@@ -1517,9 +1531,8 @@ struct SessionView: View {
       if workspace, let profile = workspaces.selected {
         VStack(spacing:0) {
           if !speechSetup.ready { SpeechSetupView(setup:speechSetup).padding(.top,24) }
-          WorkspaceSettings(config:profile.config,pilot:pilot,name:profile.name) {
-            selectLibrary(.solo)
-          }.id(sharedPage)
+          WorkspaceSettings(config:profile.config,pilot:pilot,name:profile.name,
+                            returnToCapture:returnToCapture,close:closeWorkspace).id(sharedPage)
         }
       } else if let libraryDocument {
         SharedDocumentPage(pilot:pilot,history:libraryDocument,searchTarget:sharedSearchTarget) {
@@ -1553,7 +1566,8 @@ extension SessionView {
     let status = !mic.problem.isEmpty ? "Check Audio" : mic.finishing ? "Finishing…" : mic.active ? "Transcribing" : "Paused"
     let title = book.items.first(where:{ $0.id == id })?.text ?? ""
     let state = localTrack.status ?? status
-    let editor = StenoHeadline(pilot:pilot,book:book,id:id,draft:$liveTitle)
+    let editor = StenoHeadline(pilot:pilot,book:book,id:id,draft:$liveTitle,
+                               openWorkspace:canOpenWorkspace ? { showShared() } : nil)
     return LiveStage(title:title,headline:AnyView(editor.disabled(ending).id(id)),status:ending ? "Finishing…" : state,
       people:[],rows:rows,
       speaking:speaking ? "" : nil,zoom:CGFloat(zoom),expanded:expanded,toggle:{

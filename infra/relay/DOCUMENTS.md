@@ -12,6 +12,12 @@ On each new socket, issue `{"action":"documents"}` once after seeing the capabil
 {"type":"documents","phrases":[],"next":null}
 ```
 
+### Workspace membership
+
+Only the owner receives a true `guardedRemoval` field on a compatible workspace frame. Show removal for other members only. Capture their ID, current device key, account and the workspace version when the owner opens confirmation. Recheck these before sending `{"action":"revoke","id":"M","version":42}`. The relay checks ownership and the expected version in the same conditional update. A stale confirmation cannot remove a new enrollment of the same identity. The legacy unversioned command is still accepted from the owner.
+
+If the response is lost, use `sync` to read the membership. Ask for fresh confirmation before making a new change. Do not replay revocation. The old membership loses its room grants even if it later redeems a new invite.
+
 ### Scoped sync
 
 On a relay advertising `"scopedSync":1`, send a fresh random 64-character lowercase hex `request` ID on each page. Supply `room` for a single transcript, for example after Stop or when reopening a saved copy. Omit it to reconcile the whole inbox after reconnecting. The table partition always comes from the authenticated membership. The room only narrows that partition. Example IDs below are abbreviated.
@@ -61,7 +67,7 @@ Reconcile all pages before retrying. Ignore committed inserts and stale changes.
 * For inserts, edits and redactions seal a separate payload for every reader, including the writer. Bind the room, phrase, order, next revision, recorder, editor, deletion flag, sorted audience and recipient in authenticated client data. Each standard Base64 envelope holds at least 28 decoded bytes and at most 4096 encoded characters. The entire request is limited to 24576 bytes.
 * Redaction requires an existing revision, `"deleted":true` and fresh sealed deletion markers for the entire original audience. No cleartext, prior text, title or source is included in the marker. The server replaces every recipient copy with its corresponding authenticated tombstone. Empty envelopes, missing recipients and null markers are invalid. Clients must authenticate the marker and its context before removing text. No future revision is allowed. Clients must remove old local text and invalidate access on receipt. Redaction cannot recall independent exports, disconnected copies or information already supplied to an agent.
 
-A successful write echoes the committed phrase to the writer and pushes a separate frame to each subscribed reader. A receipt confirms persistence. A recipient may still be offline. Each recipient sees just their own `sealed` value. A redaction always carries a sealed value and `"deleted":true`. For other changes `deleted` is omitted or false.
+A successful write echoes the committed phrase to the writer and pushes a separate frame to each authorized, subscribed reader. Those callbacks run concurrently within the Lambda invocation. Any reader may receive their copy before the writer gets a receipt. A receipt confirms persistence. A recipient may still be offline. Each recipient sees just their own `sealed` value. A redaction always carries a sealed value and `"deleted":true`. For other changes `deleted` is omitted or false.
 
 ```json
 {"type":"phrase","phrase":{"room":"R","id":"P","order":1776112000000,"revision":1,"recorder":"A","editor":"A","readers":["A","B"],"sealed":"...","expires":1778704000}}
@@ -75,6 +81,10 @@ A stale, expired, unauthorized or incompatible phrase mutation receives `{"type"
 The relay can include `paceMs` on a page or the writer's receipt. Use it to space consecutive requests of that type from the previous send time. The hint is bounded to 200–4,000 ms and uses the database response's capacity counters. An idle connection can send immediately.
 
 A transaction cancelled by contention or throttling can be retried after checking the roster and current revision again. Persistent temporary failures can produce `{"type":"retry","request":"Q"}` or `{"type":"retry","room":"R","id":"P","base":1}`. The Mac retries the matching page or the *identical sealed mutation* once. A lost receipt for a committed mutation is answered from that writer's stored projection if it still matches. Never reseal a new correction on a later base automatically. Reconcile on a new socket if the second receipt fails.
+
+A gateway error without an application frame type does not acknowledge a command. Keep the receipt or page deadline. For an unambiguous 429, back off the single pending request. Never turn this into a second edit, recording or invite.
+
+For a previously verified contributor, a Mac can still authenticate an existing projection with its pinned key after the person leaves. This does not authorize publishing new text. When a new revision needs verification or a save fails, withhold that document from previews, search, export and agent snapshots. A successful save clears only the holds covered by that revision or a newer one.
 
 A missing response to Start or Stop calls for a roster refresh. Never resend a new recording or invite automatically. Invalid requests may return `{"type":"rejected"}`. A displaced, revoked or expired socket may receive `accessEnded`. Clear its session and stop retries. Callback delivery is best effort. The relay checks the active socket on every operation regardless of callback success.
 

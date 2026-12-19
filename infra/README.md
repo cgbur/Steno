@@ -11,7 +11,7 @@ One WebSocket API serves one invite-only workspace of up to eight Macs. The pilo
 
 ## Compatibility
 
-The app and Lambda are separate upgrades. A relay reporting `documents:1` can deliver versioned shares. The new Mac client falls back to full-inbox reads with an older versioned relay. Update the relay for scoped sync, bounded retry and prompt removal notifications. Both clients need the updated app to see the new verification and recovery flow.
+The app and Lambda are separate upgrades. A relay reporting `documents:1` can deliver versioned shares. The new Mac client falls back to full-inbox reads with an older versioned relay. Update the relay for scoped sync, bounded retry, owner removal with a version check and prompt removal notifications. Both clients need the updated app to see the new verification and recovery flow.
 
 ## Prepare
 
@@ -56,7 +56,7 @@ On an Apple silicon Mac, use these repository-root commands. They use disposable
 | `STENO_WIRE_BENCH=1 ./tests/test-workspace.sh --reuse` | Same test with a 60-phrase offline backlog, large rows, timing and frame-size checks |
 | `target/ui/check --sync-bench` | Client-only timing for merging encrypted pages and constructing a long shared transcript |
 
-The WebSocket test builds a fresh native test binary by default. Pass `--reuse` only after building the current sources with `./test-ui.sh` or the workspace script. The wrapper obtains websockets, Moto, boto3, PyJWT and cryptography via a temporary Nix shell if necessary. A disposable local identity provider drives the Mac loopback callback, cancellation, PKCE exchange and relay token validation. Only the test binaries use these endpoints. The production handler processes connections, document requests and callbacks. It tests lost receipts, throttling, late verification, duplicate and out-of-order frames, concurrent edits, revocation and recovery after a connection drop. The driver checks payload markers in sent commands and persisted rows.
+The WebSocket test builds a fresh native test binary by default. Pass `--reuse` only after building the current sources with `./test-ui.sh` or the workspace script. The wrapper obtains websockets, Moto, boto3, PyJWT and cryptography via a temporary Nix shell if necessary. A disposable local identity provider drives the Mac loopback callback, cancellation, PKCE exchange and relay token validation. Only the test binaries use these endpoints. The production handler processes connections, document requests and callbacks. It tests lost receipts, late verification, duplicate and out-of-order frames, concurrent edits, owner confirmation on removal, reuse of a spent invite, gateway throttling and recovery after a connection drop. It also expires the recorder’s login during a share, reconnects a reader who missed an editor’s departure and simulates an unavailable local store during a redaction. The driver holds one gateway callback open until the other clients’ requests arrive, for both the live roster and a phrase. It checks payload markers in sent commands and persisted rows.
 
 Use the two-device check for Google sign-in, deployed gateway limits and actual AWS permissions. The local emulator cannot certify those parts.
 
@@ -90,4 +90,4 @@ The ownership record, single active socket per user, bounded fan-out, 25 read/wr
 
 Delete the steno-pilot-routes stack and wait for deletion. Delete the steno-pilot Lambda function. Finally delete the steno-pilot foundation and wait for deletion. This permanently deletes pending mail, invitations and roster data. Local device copies survive. Revoke the Google OAuth client separately if retiring the workspace.
 
-Before broader use, address token renewal, stale presence after prolonged outages, verified device replacement, owner revocation UI, large-library performance and audited key management. The local MCP helper can read an approved, temporary single-thread snapshot. It cannot browse pilot storage.
+Before broader use, address token renewal, stale presence after prolonged outages, verified device replacement, large-library performance and audited key management. The local MCP helper can read an approved, temporary single-thread snapshot. It cannot browse pilot storage.

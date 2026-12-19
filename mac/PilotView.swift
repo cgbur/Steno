@@ -372,15 +372,18 @@ struct SharingStatus: View {
   }
 }
 
-private struct VerifyDevice: ViewModifier {
+struct VerifyDevice: ViewModifier {
   @ObservedObject var pilot:Pilot
   @Binding var verify:PilotMember?
+  var confirmed:((PilotMember)->Void)? = nil
   func body(content:Content) -> some View {
     content
       .alert("Verify \(verify.flatMap { pilot.roster?.display($0) } ?? "device")",
              isPresented:Binding(get:{verify != nil},set:{if !$0 {verify = nil}}),presenting:verify) { member in
         if pilot.vault?.verified(member) != true {
-          Button("Codes match") { pilot.verify(member) }
+          Button(confirmed == nil ? "Codes match" : "Codes match · Add") {
+            if pilot.verify(member) { confirmed?(member) }
+          }
           Button("Cancel",role:.cancel) {}
         } else { Button("Done",role:.cancel) {} }
       } message: { member in
@@ -389,141 +392,216 @@ private struct VerifyDevice: ViewModifier {
   }
 }
 
+struct WorkspaceNotice: View {
+  @ObservedObject var pilot:Pilot
+  var open:(()->Void)? = nil
+  var body:some View {
+    if !pilot.issue.isEmpty {
+      HStack(spacing:10) {
+        Image(systemName:"info.circle").foregroundStyle(StageInk.accent)
+        Text(pilot.issue).font(.callout).fixedSize(horizontal:false,vertical:true)
+          .frame(maxWidth:.infinity,alignment:.leading)
+        if let open, pilot.roster == nil && !pilot.connecting {
+          Button("Workspace",action:open).buttonStyle(.plain)
+            .foregroundStyle(StageInk.accent).fontWeight(.medium)
+            .help("Open workspace settings")
+        }
+        StageButton(label:"Dismiss",icon:"xmark",iconOnly:true) { pilot.issue = "" }
+      }.foregroundStyle(.secondary).padding(.leading,12).padding(.trailing,3).padding(.vertical,3)
+        .background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:12))
+    }
+  }
+}
+
 struct WorkspaceSettings: View {
   let config:PilotConfig
   @ObservedObject var pilot:Pilot
   let name:String
+  let returnToCapture:Bool
   let close:()->Void
   @ViewState private var verify:PilotMember?
+  @ViewState private var removal:Pilot.Removal?
   @ViewState private var query = ""
   @ViewState private var invite = ""
   @ViewState private var joining = false
+  @FocusState private var editingInvite:Bool
   private var ownerCode: String? { pilot.ownerCode(for:config.api) }
   private var inviteCode: String? {
     let value = invite.trimmingCharacters(in:.whitespacesAndNewlines)
     if let parsed = WorkspaceInvite(value), parsed.api == config.api { return parsed.code }
     return value.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil ? value : nil
   }
-  private func verificationButton(_ member:PilotMember) -> some View {
-    let trusted = pilot.vault?.verified(member) == true
-    return Button { verify = member } label: {
-      Label(trusted ? "Show code" : "Verify",systemImage:trusted ? "checkmark.shield" : "shield")
-        .font(.callout.weight(.medium)).foregroundStyle(trusted ? Color.secondary : StageInk.accent)
-    }.buttonStyle(.plain).help("Compare device codes with " + member.name)
-  }
-
   private var inviteButton:some View {
     Button { pilot.invite() } label: {
       Label(pilot.inviting ? "Creating invite…" : pilot.inviteCopied ? "Copied · 24 hours" : "Copy invite",
             systemImage:pilot.inviteCopied ? "checkmark" : "link")
-    }.disabled(pilot.inviting || pilot.inviteCopied)
+    }.buttonStyle(InkAction())
+      .disabled(pilot.inviting || pilot.inviteCopied || pilot.removing != nil)
       .help("Copy a single-use invite. It expires in 24 hours and replaces your previous invite.")
   }
 
-
   var body:some View {
-    VStack(alignment:.leading,spacing:18) {
+    VStack(alignment:.leading,spacing:20) {
       HStack {
-        Button(action:close) { Label("My transcripts",systemImage:"chevron.left") }
-          .buttonStyle(.plain).help("Back (Esc)")
+        let back = returnToCapture ? "Live transcript" : "My transcripts"
+        StageButton(label:back,icon:"chevron.left",perform:close).help(back + " (Esc)")
         Spacer()
         if let roster = pilot.roster {
-          inviteButton
-          Button("Disconnect") { pilot.stop(); close() }
-            .disabled(roster.joined != nil || pilot.entering != nil || pilot.pendingCount > 0)
+          StageButton(label:"Disconnect",icon:"rectangle.portrait.and.arrow.right") { pilot.stop(); close() }
+            .disabled(!pilot.canSwitch || roster.joined != nil || pilot.pendingCount > 0)
         } else if pilot.connecting {
-          Button(pilot.reconnecting ? "Cancel reconnect" : "Cancel sign-in") { pilot.stop() }
+          StageButton(label:pilot.reconnecting ? "Cancel reconnect" : "Cancel sign-in",icon:"xmark") { pilot.stop() }
         }
-      }
+      }.padding(.horizontal,-12)
       if let roster = pilot.roster {
-        Text(name).font(.system(size:30,weight:.medium,design:.serif))
-        if roster.documents != 1 {
-          Text("Update the relay to share transcripts.").foregroundStyle(.secondary)
-        }
-        let others = roster.members.filter { $0.id != roster.me }.sorted { a,b in
-          if pilot.pendingSenders.contains(a.id) != pilot.pendingSenders.contains(b.id) {
-            return pilot.pendingSenders.contains(a.id)
-          }
-          return a.name.localizedStandardCompare(b.name) == .orderedAscending
-        }
-        let matches = others.filter { member in
-          query.isEmpty || PeopleIndex.score(query,names:member.searchNames) != nil
-        }
-        if others.isEmpty {
-          Text("Copy an invite to add your first reader.").foregroundStyle(.secondary)
-        } else {
-          if others.count > 5 { TextField("Find by name or @handle",text:$query) }
-          if others.contains(where:{ pilot.vault?.verified($0) != true }) {
-            Text("Verify a device before sharing with it.").foregroundStyle(.secondary)
-          }
-          ScrollView {
-            LazyVStack(spacing:14) {
-              ForEach(matches) { member in
-                HStack(spacing:12) {
-                  Avatar(name:member.name,size:32)
-                  VStack(alignment:.leading,spacing:2) {
-                    Text(roster.display(member)).lineLimit(1)
-                    if pilot.pendingSenders.contains(member.id) {
-                      Text("Transcript waiting").font(.caption).foregroundStyle(.secondary)
-                    }
-                  }
-                  Spacer()
-                  verificationButton(member)
-                }
-              }
-              if matches.isEmpty { Text("No matches").foregroundStyle(.secondary) }
-            }
-          }
-        }
-        Spacer(minLength:0)
+        directory(roster)
+        WorkspaceNotice(pilot:pilot)
       } else if pilot.reconnecting {
         Spacer()
         ProgressView("Reconnecting to " + name + "…").frame(maxWidth:.infinity)
         Spacer()
       } else { loginForm }
-      if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout).foregroundStyle(.secondary) }
     }.padding(28).frame(maxWidth:780,maxHeight:.infinity)
       .frame(maxWidth:.infinity).background(ReadingPaper(reading:true).ignoresSafeArea())
       .modifier(VerifyDevice(pilot:pilot,verify:$verify))
+      .alert("Remove \(removal?.name ?? "member") from \(name)?",
+             isPresented:Binding(get:{ removal != nil },set:{ if !$0 { removal = nil } }),presenting:removal) { item in
+        Button("Remove member",role:.destructive) { pilot.removeMember(item) }
+        Button("Cancel",role:.cancel) {}
+      } message: { _ in
+        Text("This ends sharing for every live Steno that includes them. Recording continues locally. They keep copies they already received and need a new invite to rejoin.")
+      }
   }
 
-  @ViewBuilder private var loginForm:some View {
-        Spacer()
-        VStack(spacing:20) {
-          StenoWordmark(initial:true).accessibilityHidden(true)
-          Text(name).font(.system(size:36,weight:.medium,design:.serif)).lineLimit(1)
-            .onAppear {
-              if let link = pilot.reviewInvite, link.api == config.api, ownerCode == nil {
-                invite = link.link
-                joining = true
-                pilot.reviewInvite = nil
-              } else {
-                joining = ownerCode == nil && (!invite.isEmpty || !PilotVault.exists(config.api))
+  @ViewBuilder private func directory(_ roster:PilotRoster) -> some View {
+    let peers = roster.members.filter { $0.id != roster.me }.sorted { a,b in
+      if pilot.pendingSenders.contains(a.id) != pilot.pendingSenders.contains(b.id) {
+        return pilot.pendingSenders.contains(a.id)
+      }
+      return a.name.localizedStandardCompare(b.name) == .orderedAscending
+    }
+    let matches = peers.filter { member in
+      peers.count <= 5 || query.isEmpty || PeopleIndex.score(query,names:member.searchNames) != nil
+    }
+    HStack(spacing:12) {
+      VStack(alignment:.leading,spacing:6) {
+        Text(name).font(.system(size:30,weight:.medium,design:.serif)).lineLimit(1)
+        if let me = roster.member(roster.me) {
+          Text(roster.display(me) + (roster.owner ? " · Owner" : ""))
+            .foregroundStyle(.secondary).lineLimit(1).help("Signed in as " + roster.display(me))
+        }
+      }
+      Spacer()
+      inviteButton
+    }
+    if roster.documents != 1 {
+      Text("Update the relay to share transcripts.").foregroundStyle(.secondary)
+    }
+    if peers.isEmpty {
+      Text("Invite someone to share a Steno.").foregroundStyle(.secondary)
+      Spacer()
+    } else {
+      if peers.count > 5 {
+        TextField("Find by name or @handle",text:$query).textFieldStyle(.roundedBorder)
+      }
+      ScrollView {
+        LazyVStack(spacing:0) {
+          ForEach(matches) { member in
+            memberRow(member,roster:roster)
+            if member.id != matches.last?.id { Divider().padding(.leading,48) }
+          }
+          if matches.isEmpty { Text("No matching members").foregroundStyle(.secondary).padding() }
+        }.padding(.horizontal,14).padding(.vertical,2)
+          .background(.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:16))
+          .padding(.trailing,10)
+      }
+    }
+  }
+
+  private func memberRow(_ member:PilotMember,roster:PilotRoster) -> some View {
+    let trusted = pilot.vault?.verified(member) == true
+    return HStack(spacing:12) {
+      Avatar(name:member.name,size:36)
+      VStack(alignment:.leading,spacing:3) {
+        Text(roster.display(member)).fontWeight(.medium).lineLimit(1).help(roster.display(member))
+        if pilot.pendingSenders.contains(member.id) {
+          Text("Transcript waiting").font(.caption).foregroundStyle(StageInk.accent)
+        } else if !trusted {
+          Text("Verify before sharing").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      Spacer(minLength:0)
+      if pilot.removing?.id == member.id {
+        ProgressView("Removing…").controlSize(.small)
+      } else {
+        Button { verify = member } label: {
+          Label(trusted ? "Show code" : "Compare codes",systemImage:trusted ? "checkmark.shield" : "shield")
+            .font(.callout.weight(.medium)).foregroundStyle(trusted ? Color.secondary : StageInk.accent)
+            .fixedSize().padding(.vertical,8).padding(.horizontal,6).contentShape(Rectangle())
+        }.buttonStyle(TranscriptRowStyle()).help("Compare device codes with " + member.name)
+        if pilot.canManageMembers {
+          StageButton(label:"Remove " + roster.display(member) + " from this workspace…",
+                      icon:"person.badge.minus",iconOnly:true) { removal = pilot.reviewRemoval(member) }
+            .foregroundStyle(.secondary).disabled(pilot.reviewRemoval(member) == nil)
+        }
+      }
+    }.padding(.vertical,12)
+  }
+
+  private func signIn() {
+    guard !pilot.connecting, !joining || inviteCode != nil else { return }
+    editingInvite = false
+    pilot.connect(config,invite:ownerCode ?? (joining ? (inviteCode ?? "") : ""))
+  }
+
+  private var loginForm:some View {
+    GeometryReader { bounds in
+      ScrollView {
+        VStack(spacing:bounds.size.height < 470 ? 12 : 18) {
+          if bounds.size.height >= 440 { StenoWordmark(initial:true).accessibilityHidden(true) }
+          Text(name).font(.system(size:32,weight:.medium,design:.serif)).lineLimit(1)
+          if pilot.connecting {
+            ProgressView("Continue in your browser").controlSize(.small)
+          } else {
+            if ownerCode != nil {
+              Label("Owner invitation ready",systemImage:"checkmark.shield").foregroundStyle(.secondary)
+            } else if joining {
+              VStack(spacing:8) {
+                HStack(spacing:8) {
+                  Image(systemName:"link").foregroundStyle(.secondary)
+                  SecureField("Paste your invite link",text:$invite)
+                    .textFieldStyle(.plain).focused($editingInvite).onSubmit(signIn)
+                  if inviteCode != nil { Image(systemName:"checkmark.circle.fill").foregroundStyle(StageInk.accent) }
+                }.padding(12).background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
+                if !invite.isEmpty && inviteCode == nil {
+                  Text("Check that the link is for this workspace.").foregroundStyle(StageInk.accent)
+                } else {
+                  Text("Invite links work once and expire in 24 hours.").foregroundStyle(.secondary)
+                }
               }
             }
-          if ownerCode != nil {
-            Label("Owner invitation ready",systemImage:"checkmark.shield").foregroundStyle(.secondary)
-          } else if joining {
-            SecureField("Paste your invite link",text:$invite)
-              .textFieldStyle(.plain).padding(12).frame(width:300)
-              .background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
-            Text("Any member can invite you. Links expire in 24 hours.").foregroundStyle(.secondary)
+            Button(joining ? "Join with Google" : "Sign in with Google",action:signIn)
+              .disabled(joining && inviteCode == nil).buttonStyle(InkAction())
+            if ownerCode == nil {
+              Button(joining ? "Already a member? Sign in" : "First time? Join with an invite") {
+                joining.toggle(); invite = ""; pilot.issue = ""; editingInvite = joining
+              }.buttonStyle(.plain).fontWeight(.medium)
+            }
           }
-          if joining && !invite.isEmpty && inviteCode == nil {
-            Text("Check the link and workspace name.").foregroundStyle(.secondary)
-          }
-          Button(pilot.connecting ? "Connecting…" : joining ? "Join with Google" : "Sign in with Google") {
-            pilot.connect(config,invite:ownerCode ?? (joining ? (inviteCode ?? "") : ""))
-          }.disabled(pilot.connecting || (joining && inviteCode == nil))
-            .buttonStyle(InkAction()).controlSize(.large)
-          if ownerCode == nil && !pilot.connecting {
-            Button(joining ? "Already a member? Sign in" : "First time? Join with an invite") {
-              joining.toggle(); invite = ""; pilot.issue = ""
-            }.buttonStyle(.plain).fontWeight(.medium)
-          }
-          Text(config.endpoint.host ?? "").font(.caption).foregroundStyle(.secondary)
-        }.frame(maxWidth:.infinity)
-        Spacer()
+          WorkspaceNotice(pilot:pilot)
+          Text(config.endpoint.host ?? "").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        }.frame(maxWidth:355).frame(maxWidth:.infinity,minHeight:bounds.size.height)
+      }
+    }.onAppear {
+      if let link = pilot.reviewInvite, link.api == config.api, ownerCode == nil {
+        invite = link.link
+        joining = true
+        pilot.reviewInvite = nil
+      } else {
+        joining = ownerCode == nil && (!invite.isEmpty || !PilotVault.exists(config.api))
+      }
+      editingInvite = joining && invite.isEmpty
+    }
   }
 }
 
@@ -646,7 +724,7 @@ struct SharedDocumentPage: View {
             .lineLimit(1).foregroundStyle(.secondary).help(byline)
         }
       }
-      if !pilot.issue.isEmpty { Text(pilot.issue).font(.callout).foregroundStyle(.secondary) }
+      WorkspaceNotice(pilot:pilot)
       if let waiting {
         HStack(spacing:14) {
           Avatar(name:waiting.name,size:34)
@@ -661,8 +739,12 @@ struct SharedDocumentPage: View {
       } else if held {
         if pilot.syncing {
           Label("Checking changes…",systemImage:"lock").foregroundStyle(.secondary)
+        } else if pilot.missingContributor(history) {
+          Label("A contributor left before you could verify their changes.",systemImage:"lock")
+            .foregroundStyle(.secondary)
         } else {
-          Text("The latest changes couldn’t be verified.").foregroundStyle(.secondary)
+          Text(pilot.needsStorageRetry(history) ? "Changes haven’t been saved on this Mac." :
+                 "The latest changes couldn’t be verified.").foregroundStyle(.secondary)
           Button("Try again") { pilot.refreshShared(history) }
         }
         Spacer()

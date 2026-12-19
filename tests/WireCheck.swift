@@ -86,7 +86,7 @@ import CryptoKit
 
   // The reader hasn't compared codes or even been online during this Steno.
   // Later the same reader edits it before a third person verifies that device.
-  private func firstReadAfterStop(host:Pilot, reader:Pilot, visitor:Pilot, text:(UInt64)->String) async throws {
+  private func firstReadAfterStop(host:Pilot, reader:Pilot, visitor:Pilot, text:(UInt64)->String) async throws -> String {
     let recorder = host.roster!.me, peer = reader.roster!.me, extra = visitor.roster!.me
     host.verify(host.roster!.member(extra)!)
     visitor.stop()
@@ -112,6 +112,9 @@ import CryptoKit
       !visitor.syncing && visitor.incoming.first { $0.id == room }?.title == "Trail review"
     }
     let first = visitor.vault!.store.lines.values.first { $0.room == room }!
+    // An offline Mac that has this phrase but never compared the editor's code.
+    try FileManager.default.copyItem(at:root.appendingPathComponent(names[1]),
+      to:root.appendingPathComponent("before-edit"))
     let previous = try SharedSnapshot(reader,room:room,live:false)
     _ = try previous.payload()
     visitor.correct(first,text:"Fixture replacement")
@@ -132,6 +135,108 @@ import CryptoKit
         reader.pendingSenders.isEmpty && reader.incoming.contains { $0.id == room && $0.title == "Trail review" }
     }
     print("Wire: first offline share discoverable, pending editor holds only affected previews, search and exports")
+    return room
+  }
+
+  private func expiredLogin(_ host:Pilot, _ reader:Pilot, _ peer:String, _ text:(UInt64)->String) async throws {
+    host.stop()
+    let saved = try PilotVault(api:"simulation",file:root.appendingPathComponent(names[0]),key:keys[0])
+    host.connectFixture(endpoint,saved,try await signIn("Expiring"),"")
+    try await wait("short-lived sign-in") { host.fixtureReady && host.canShare }
+    host.beginHosted([peer],title:"Short meeting",local:84)
+    try await wait("short meeting live") { host.broadcasting == 84 && reader.incoming.contains { $0.live } }
+    let room = host.roster!.joined!.id
+    host.publishLocal(84,text:text(84),onset:st_ms(),recordID:84)
+    try await wait("delivered before expiry") {
+      host.pendingCount == 0 && reader.searchableLines(in:room).map(\.text) == [text(84)]
+    }
+    try await wait("expired token closes sharing",seconds:10) {
+      host.roster == nil && !host.connecting && !reader.incoming.contains { $0.live }
+    }
+    guard host.issue.contains("expired"), !host.reconnecting, host.permitsLocalStart, host.broadcasting == nil else {
+      throw Failure("Expired workspace did not return the recorder to private capture")
+    }
+    host.publishLocal(84,text:text(85),onset:st_ms(),recordID:85)
+    tokens[0] = try await signIn("Author")
+    try await connect(0)
+    try await wait("expired meeting reconciled") {
+      host.canSwitch && host.canShare && host.roster?.interrupted == nil && !reader.syncing
+    }
+    host.publishLocal(84,text:text(86),onset:st_ms(),recordID:86)
+    guard host.pendingCount == 0, host.broadcasting == nil, !devices.contains(where:{ $0.mic.active }),
+          host.searchableLines(in:room).map(\.text) == [text(84)],
+          reader.searchableLines(in:room).map(\.text) == [text(84)] else {
+      throw Failure("Fresh sign-in restarted sharing or exposed later private speech")
+    }
+    print("Wire: recorder sign-in expired mid-transcript, fresh login retained only the earlier phrase")
+  }
+
+  // Simulate the reader's encrypted store becoming unwritable without
+  // touching any permissions or storage outside this test's own directory.
+  private func unavailableStore(_ host:Pilot, _ reader:Pilot, _ peer:String, _ text:(UInt64)->String) async throws {
+    reader.stop()
+    let fm = FileManager.default
+    let folder = root.appendingPathComponent("reader-store")
+    let aside = root.appendingPathComponent("unmounted-reader-store")
+    let file = folder.appendingPathComponent("copy")
+    try fm.createDirectory(at:folder,withIntermediateDirectories:false)
+    try fm.copyItem(at:root.appendingPathComponent("before-edit"),to:file)
+    reader.connectFixture(endpoint,try PilotVault(api:"simulation",file:file,key:keys[1]),tokens[1],"")
+    try await wait("reader reopened") { reader.fixtureReady && !reader.syncing && host.canShare }
+    host.beginHosted([peer],title:"Save interrupted",local:87)
+    try await wait("reader live") { host.broadcasting == 87 && reader.incoming.contains { $0.live } }
+    let room = host.roster!.joined!.id
+    host.publishLocal(87,text:text(87),onset:st_ms(),recordID:87)
+    try await wait("reader saved before storage issue") {
+      !reader.syncing && host.pendingCount == 0 && reader.searchableLines(in:room).map(\.text) == [text(87)]
+    }
+    let link = try SharedSnapshot(reader,room:room,live:true)
+    _ = try link.payload()
+    try fm.moveItem(at:folder,to:aside)
+    let phrase = host.vault!.store.lines.values.first { $0.room == room }!
+    host.redact(phrase)
+    try await wait("save failed after receiving redaction") {
+      host.pendingCount == 0 && !reader.issue.isEmpty
+    }
+    guard reader.contentHeld(room), reader.searchableLines(in:room).isEmpty, !reader.searchableLines().isEmpty,
+          TranscriptSource.workspace(reader,room) == nil, (try? link.payload()) == nil else {
+      throw Failure("A failed local save left the redacted text available to search, export or agents")
+    }
+    try fm.moveItem(at:aside,to:folder)
+    reader.refreshShared(room)
+    try await wait("save recovered without sign-in") {
+      !reader.syncing && !reader.contentHeld(room) && reader.issue.isEmpty &&
+        reader.vault?.isRedacted(room:room,id:phrase.id) == true
+    }
+    let reopened = try PilotVault(api:"simulation",file:file,key:keys[1])
+    guard reopened.isRedacted(room:room,id:phrase.id) && reopened.store.lines[phrase.id] == nil else {
+      throw Failure("Recovered deletion did not persist")
+    }
+    host.endBroadcast(87)
+    try await wait("storage recovery complete") { host.canSwitch && !reader.incoming.contains { $0.live } }
+    print("Wire: failed save blocked a stale redaction, retry recovered and persisted without sign-in")
+  }
+
+  private func offlineBeforeDeparture(_ host:Pilot, _ reader:Pilot, room:String) async throws {
+    reader.stop()
+    let delayed = try PilotVault(api:"simulation",file:root.appendingPathComponent("before-edit"),key:keys[1])
+    guard let old = delayed.store.lines.values.first(where:{ $0.room == room }), old.revision == 1 else {
+      throw Failure("Missing offline fixture")
+    }
+    reader.connectFixture(endpoint,delayed,tokens[1],"")
+    try await wait("offline reader after editor left") { reader.fixtureReady && !reader.syncing }
+    guard reader.contentHeld(room), reader.needsVerification(room) == nil, reader.pendingSenders.isEmpty,
+          reader.searchableLines(in:room).isEmpty, TranscriptSource.workspace(reader,room) == nil,
+          reader.incoming.first(where:{ $0.id == room })?.title != "Trail review" else {
+      throw Failure("An offline Mac presented the superseded phrase after its unverified editor left")
+    }
+    guard let latest = host.vault?.store.lines[old.id], latest.revision == 2 else { throw Failure("Missing edit") }
+    host.redact(latest)
+    try await wait("trusted redaction supersedes unverifiable update") {
+      host.pendingCount == 0 && !reader.contentHeld(room) &&
+        reader.vault?.isRedacted(room:room,id:old.id) == true && reader.searchableLines(in:room).isEmpty
+    }
+    print("Wire: departed editor held stale copy, later authorized redaction resolved it")
   }
 
   // Miss every reader callback for a complete recording while the TCP
@@ -312,10 +417,21 @@ import CryptoKit
       throw Failure("Incorrect delivery after retry")
     }
     print("Wire: transaction contention and throttling recover without losing a phrase or ending the recording")
+    try await fault("Author","send:phrase","throttle")
+    host.publishLocal(3,text:text(53),onset:st_ms(),recordID:53)
+    try await wait("gateway overload during speech",seconds:5) {
+      host.broadcasting == 3 && host.pendingCount == 0 && reader.documentRevision == before+4
+    }
+    try await fault("Reader","send:documents","throttle")
+    reader.refreshShared(third)
+    try await wait("gateway overload while opening a transcript",seconds:5) {
+      reader.fixtureReady && !reader.syncing && reader.issue.isEmpty
+    }
+    print("Wire: one identical retry after gateway rejection, recorder and reader both kept their sessions")
     host.endBroadcast(3)
     try await wait("repeated push") {
       host.roster?.joined == nil && !reader.incoming.contains { $0.live } && !reader.syncing &&
-      reader.vault?.store.lines.values.filter { $0.room == third }.count == 3
+      reader.vault?.store.lines.values.filter { $0.room == third }.count == 4
     }
     print("Wire: lost receipt retried while live, duplicate push applied once")
     let line = host.vault!.store.lines.values.first { $0.room == third && $0.text == text(51) }!
@@ -406,7 +522,7 @@ import CryptoKit
     try await wait("room status repaired") { reader.fixtureReady && reader.roster?.rooms.isEmpty == true && !reader.syncing }
     print("Wire: reconnect to a live room, duplicate page ignored, stale Live badge cleared")
 
-    try await firstReadAfterStop(host:host,reader:reader,visitor:visitor,text:text)
+    let editedRoom = try await firstReadAfterStop(host:host,reader:reader,visitor:visitor,text:text)
     for client in devices {
       for member in client.roster!.members where member.id != client.roster!.me && client.vault?.verified(member) != true {
         client.verify(member)
@@ -461,6 +577,7 @@ import CryptoKit
       print("Wire benchmark: first receipt \(firstReceipt), offline catch-up \(elapsed), scoped check \(start.duration(to:.now))")
     }
 
+    try await fault("Gateway","deliveries","barrier")
     host.beginHosted([peer,extra],title:"Three readers",local:7)
     try await wait("shared with two readers") {
       host.broadcasting == 7 && reader.incoming.contains { $0.live } && visitor.incoming.contains { $0.live }
@@ -471,9 +588,16 @@ import CryptoKit
     let common = visitor.vault!.store.lines.values.first { $0.room == seventh }!
     let link = try SharedSnapshot(visitor,room:seventh,live:true)
     _ = try link.payload()
-    host.send(["action":"revoke","id":extra])
+    guard let target = host.roster!.member(extra), let removal = host.reviewRemoval(target),
+          host.reviewRemoval(host.roster!.member(recorder)!) == nil,
+          reader.reviewRemoval(target) == nil else { throw Failure("Removal available to the wrong member") }
+    try await fault("Author","workspace","drop")
+    host.removeMember(removal)
+    guard host.removing?.id == extra && !host.canSwitch && host.reviewRemoval(target) == nil else {
+      throw Failure("Duplicate removal allowed")
+    }
     try await wait("reader removed from live transcript") {
-      host.broadcasting == nil && host.roster?.joined == nil && visitor.roster == nil && !visitor.connecting &&
+      host.removing == nil && host.broadcasting == nil && host.roster?.joined == nil && visitor.roster == nil && !visitor.connecting &&
         reader.roster?.rooms.isEmpty == true && !reader.syncing
     }
     guard (try? link.payload()) == nil && visitor.issue.contains("access") else { throw Failure("Old session remained active") }
@@ -486,6 +610,7 @@ import CryptoKit
     guard local[80] == nil && !devices.contains(where:{ $0.mic.active }) else { throw Failure("Local data diverged") }
     print("Wire: membership removal ends sharing, revokes live links and still permits redaction")
 
+    try await offlineBeforeDeparture(host,reader,room:editedRoom)
     let replacementKey = SymmetricKey(size:.bits256)
     let clean = try PilotVault(api:"simulation",file:root.appendingPathComponent("replacement"),key:replacementKey)
     visitor.connectFixture(endpoint,clean,tokens[2],issued[2]!)
@@ -502,7 +627,13 @@ import CryptoKit
       host.vault?.verified(host.roster!.member(extra)!) == false else {
       throw Failure("New enrollment inherited grants from an earlier one")
     }
-    print("Wire: old invite stays spent, new enrollment starts with an empty inbox and no inherited verification")
+    host.removeMember(removal)
+    guard host.removing == nil && host.issue.contains("workspace changed") &&
+          host.reviewRemoval(target) == nil && visitor.fixtureReady else {
+      throw Failure("Old confirmation could affect a new membership")
+    }
+    host.issue = ""
+    print("Wire: lost removal confirmation recovered, old invite spent, fresh membership isolated")
 
     let copy = root.appendingPathComponent("replacement-session")
     try FileManager.default.copyItem(at:root.appendingPathComponent("replacement"),to:copy)
@@ -529,5 +660,7 @@ import CryptoKit
       throw Failure("Explicit disconnect was undone by a pending retry")
     }
     print("Wire: session replacement and explicit disconnect cancel future retries")
+    try await expiredLogin(host,reader,peer,text)
+    try await unavailableStore(host,reader,peer,text)
   }
 }

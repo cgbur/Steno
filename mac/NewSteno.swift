@@ -7,15 +7,15 @@ struct StenoHeadline: View {
   @ObservedObject var book: Notebook
   let id: UInt64
   @Binding var draft: String
+  let openWorkspace:(()->Void)?
   @ViewState private var tags = Set<String>()
+  @ViewState private var verify:PilotMember?
+  @ViewState private var highlighted = 0
   @ViewState private var attempted = false
   @ViewState private var historyFailed = false
   @FocusState private var focused: Bool
 
-  private var readers:[PilotMember] {
-    guard let roster = pilot.roster, roster.documents == 1 else { return [] }
-    return roster.members.filter { $0.id != roster.me && pilot.vault?.verified($0) == true }
-  }
+  private var readers:[PilotMember] { pilot.verifiedReaders }
   static func split(_ draft:String) -> (title:String,query:String?) {
     let words = draft.split(whereSeparator:\.isWhitespace)
     if let last = words.last, last.first == "@" {
@@ -27,12 +27,13 @@ struct StenoHeadline: View {
   private var title:String { String(Self.split(draft).title.prefix(96)) }
   private var query:String? { Self.split(draft).query }
   private var options:[PilotMember] {
-    StenoDraft(text:draft,tags:tags).matches(readers)
+    StenoDraft(text:draft,tags:tags).matches(pilot.readerOptions)
   }
   private func save() {
     if book.active == id && title != saved { book.rename(id,title) }
   }
   private func add(_ reader:PilotMember) {
+    guard pilot.isTrustedReader(reader) else { verify = reader; return }
     tags.insert(reader.id)
     draft = title + (title.isEmpty ? "" : " ")
     focused = true
@@ -68,25 +69,31 @@ struct StenoHeadline: View {
         TextField(pilot.roster == nil ? "Untitled Steno" : "Title or @name",text:$draft)
           .textFieldStyle(.plain).font(.system(size:20,weight:.medium,design:.serif))
           .focused($focused).accessibilityLabel("Transcript title")
-          .onKeyPress(.tab) {
-            guard let first = options.first else { return .ignored }
-            add(first)
+          .onKeyPress(keys:[.tab,.downArrow,.upArrow]) { key in
+            guard !options.isEmpty else { return .ignored }
+            if key.key == .tab { add(options[min(highlighted,options.count-1)]) }
+            else { highlighted = (highlighted + (key.key == .downArrow ? 1 : -1) + options.count) % options.count }
             return .handled
           }
           .onSubmit {
-            if let first = options.first { add(first) }
+            if !options.isEmpty { add(options[min(highlighted,options.count-1)]) }
             else if query == nil { save(); focused = false }
           }
           .onChange(of:focused) { if !focused { save() } }
-          .onChange(of:draft) { if draft.count > 160 { draft = String(draft.prefix(160)) } }
+          .onChange(of:draft) { highlighted = 0; if draft.count > 160 { draft = String(draft.prefix(160)) } }
         if query != nil {
-          if options.isEmpty {
-            Text(pilot.roster == nil ? "Connect a workspace to share." : "No matching verified readers.").font(.callout)
+          if pilot.roster == nil, let openWorkspace {
+            Button(action:openWorkspace) {
+              Label(pilot.connecting ? "Open workspace" : "Sign in to share",systemImage:"person.2")
+                .font(.callout.weight(.medium)).padding(.horizontal,9).padding(.vertical,6)
+            }.buttonStyle(TranscriptRowStyle())
+          } else if options.isEmpty {
+            Text(pilot.roster == nil ? "Sharing needs a workspace." : "No matching people.").font(.callout)
           } else {
-            ForEach(options.prefix(5)) { member in
+            ForEach(Array(options.enumerated()),id:\.element.id) { index,member in
               Button { add(member) } label: {
-                Label(name(member),systemImage:"person").lineLimit(1).padding(.vertical,2)
-              }.buttonStyle(.plain)
+                ReaderOption(pilot:pilot,member:member,selected:index == highlighted)
+              }.buttonStyle(TranscriptRowStyle())
             }
           }
         }
@@ -131,6 +138,9 @@ struct StenoHeadline: View {
     .onChange(of:pilot.broadcasting) { old,now in
       if old == id && now == nil { tags.removeAll() }
     }
+    .modifier(VerifyDevice(pilot:pilot,verify:$verify,confirmed:{ member in
+      if book.active == id && query != nil { add(member) }
+    }))
     .onDisappear { save() }
   }
 }

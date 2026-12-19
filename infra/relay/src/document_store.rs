@@ -296,12 +296,14 @@ impl Server {
         let mut ack = rows[actor].frame();
         let minimum = 2 * (rows.len() + 1); // one transactional head and all projections
         ack["paceMs"] = json!(pace_ms(consumed.max(minimum as f64)));
-        let _ = self.post(socket, ack).await;
-        for (reader, s) in w.live(now()) {
-            if reader != actor && w.subscribed(reader) && doc.authorized(w, reader) {
-                let _ = self.post(s, rows[reader].frame()).await;
-            }
-        }
+        let readers = w
+            .live(now())
+            .filter(|(reader, _)| {
+                *reader != actor && w.subscribed(reader) && doc.authorized(w, reader)
+            })
+            .map(|(reader, s)| (s, rows[reader].frame()));
+        self.post_all(std::iter::once((socket, ack)).chain(readers))
+            .await;
         Ok(true)
     }
 

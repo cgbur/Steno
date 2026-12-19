@@ -144,7 +144,7 @@ import SwiftUI
     return true
   }
   var canShare:Bool {
-    roster?.documents == 1 && !restoringReader && roster?.joined == nil && entering == nil && !leaving &&
+    roster?.documents == 1 && !restoringReader && removing == nil && roster?.joined == nil && entering == nil && !leaving &&
       pendingCount == 0 && awaiting.isEmpty && closingRoom == nil && !connecting
   }
   // Mic permission can take long enough for a sign-out or device change.
@@ -178,6 +178,7 @@ import SwiftUI
   func isOpening(_ id:UInt64) -> Bool { pendingHost?.local == id }
   var deliveryStatus:String? {
     if reconnecting { return "Reconnecting…" }
+    if removing != nil { return "Updating members…" }
     if entering != nil { return "Starting share…" }
     if pendingCount > 1 { return "Sharing · \(pendingCount) phrases left" }
     if pendingCount == 1 || !awaiting.isEmpty { return "Saving changes…" }
@@ -204,6 +205,10 @@ import SwiftUI
       needsVerification($0.id) == nil ? nil : $0.id
     })
     return lines.filter { (room == nil || $0.room == room) && !held.contains($0.room) }
+  }
+  func missingContributor(_ room:String) -> Bool {
+    guard let roster, let held = waitingByRoom[room] else { return false }
+    return held.devices.contains { roster.member($0) == nil && vault?.store.pins[$0] == nil }
   }
   func needsVerification(_ room:String) -> PilotMember? {
     guard let roster else { return nil }
@@ -414,6 +419,26 @@ import SwiftUI
     catch { issue = "The local copy needs to sync. Reconnect to retry." }
   }
 
+  private static let storageIssue = "Couldn’t save shared changes. Check storage on this Mac and try again."
+  func needsStorageRetry(_ room:String) -> Bool { waitingByRoom[room]?.saveFailed == true }
+
+  // A shared preview is only as current as its latest committed revision.
+  // Hold just the affected document while another device needs verification
+  // or a local write fails. A reader can still open unrelated transcripts.
+  private func hold(_ phrase:DocumentPhrase, devices:Set<String> = [], saveFailed:Bool = false) {
+    let first = waitingByRoom[phrase.room] == nil
+    waitingByRoom[phrase.room,default:HeldDocument(phrase)].hold(phrase,devices:devices,saveFailed:saveFailed)
+    if first {
+      incomingCache = nil
+      sharedCache = nil
+      didChangeDocument?(phrase.room)
+      objectWillChange.send()
+    }
+    for id in devices where roster?.member(id) != nil && !pendingSenders.contains(id) {
+      pendingSenders.insert(id)
+    }
+  }
+
   private func receiveDocuments(_ phrases:[DocumentPhrase]) {
     guard let roster else { return }
     var updates = [VerifiedRevision]()
@@ -423,23 +448,28 @@ import SwiftUI
         guard seen.insert(phrase.id).inserted else { throw PilotError.invalid }
         if let update = try vault?.check(phrase,roster:roster) { updates.append(update) }
       } catch PilotError.unverified {
-        for id in [phrase.recorder,phrase.editor] where id != roster.me {
-          if let member = roster.member(id), vault?.verified(member) != true {
-            let firstHold = waitingByRoom[phrase.room] == nil
-            waitingByRoom[phrase.room,default:HeldDocument(phrase)].hold(phrase,from:id)
-            if firstHold {
-              incomingCache = nil
-              sharedCache = nil
-              didChangeDocument?(phrase.room)
-            }
-            if firstHold || !pendingSenders.contains(id) { pendingSenders.insert(id) }
-          }
+        // An offline reader may know revision 1 but have missed an edit
+        // from someone who has since left. Never resurrect the old text.
+        let devices = Set([phrase.recorder,phrase.editor].filter { $0 != roster.me && vault?.store.pins[$0] == nil })
+        hold(phrase,devices:devices)
+      } catch {
+        // Invalid metadata must never create a new library item. With an
+        // existing phrase, hide a possibly stale copy until a fresh read.
+        if let prior = vault?.store.lines[phrase.id], prior.room == phrase.room,
+           prior.order == phrase.order, prior.sender == phrase.recorder, prior.readers == phrase.readers,
+           phrase.revision > (prior.revision ?? 0) {
+          hold(phrase)
         }
-      } catch { issue = "A shared phrase couldn’t be verified or saved." }
+        issue = "A shared phrase couldn’t be verified."
+      }
     }
     guard !updates.isEmpty else { return }
     do { try vault?.persistDocuments(updates) }
-    catch { issue = "Couldn’t save shared changes. Reconnect to retry."; return }
+    catch {
+      for change in updates { hold(change.phrase,saveFailed:true) }
+      issue = Self.storageIssue
+      return
+    }
     // Verifying a key is not a receipt. Hold the old revision until the
     // new encrypted page has been authenticated and saved successfully.
     for change in updates where waitingByRoom[change.phrase.room] != nil {
@@ -447,6 +477,7 @@ import SwiftUI
       waitingByRoom[room]?.applied(change.phrase)
       if waitingByRoom[room]?.isEmpty == true { waitingByRoom[room] = nil }
     }
+    if issue == Self.storageIssue && !waitingByRoom.values.contains(where:{ $0.saveFailed }) { issue = "" }
     documentRevision &+= UInt64(updates.count)
     for room in Set(updates.filter { $0.phrase.revision > 1 }.map { $0.phrase.room }) {
       didChangeDocument?(room)
@@ -488,7 +519,7 @@ import SwiftUI
 
   func beginHosted(_ tags:Set<String>, title:String, local:UInt64, history:[Record] = []) {
     lastShareAttempt = local
-    guard pendingCount == 0, awaiting.isEmpty, closingRoom == nil else {
+    guard removing == nil, pendingCount == 0, awaiting.isEmpty, closingRoom == nil else {
       issue = "Wait for pending changes to sync before sharing another Steno."
       return
     }
@@ -592,6 +623,59 @@ import SwiftUI
   private var receiveTask: Task<Void,Never>?
   private var queue: Task<Void,Never>?
   private var pacing = WorkspacePacing()
+  // The confirmation belongs to one sign-in and one exact directory
+  // revision. A lost acknowledgment may retry a read, never a removal.
+  struct Removal {
+    fileprivate let attempt:UUID
+    fileprivate let version:UInt64
+    let id:String
+    let name:String
+  }
+  @Published private(set) var removing:Removal?
+  private var removalTimeout:Task<Void,Never>?
+  var canManageMembers:Bool {
+    roster?.owner == true && roster?.guardedRemoval == true
+  }
+  func reviewRemoval(_ member:PilotMember) -> Removal? {
+    guard canManageMembers, let roster, member.id != roster.me,
+          roster.member(member.id)?.key == member.key, roster.member(member.id)?.name == member.name,
+          removing == nil, !restoringReader, !inviting, entering == nil, !leaving else { return nil }
+    return Removal(attempt:generation,version:roster.version,id:member.id,name:roster.display(member))
+  }
+  func removeMember(_ item:Removal) {
+    guard item.attempt == generation, removing == nil else { return }
+    guard let roster, let current = roster.member(item.id), reviewRemoval(current) != nil,
+          roster.version == item.version else {
+      issue = "The workspace changed. Check the member list and try again."
+      return
+    }
+    removing = item
+    issue = ""
+    let delay = responseTime
+    removalTimeout = Task { [weak self] in
+      try? await Task.sleep(for:delay)
+      guard !Task.isCancelled else { return }
+      self?.send(["action":"sync"])
+      try? await Task.sleep(for:delay)
+      guard !Task.isCancelled, let self else { return }
+      self.removing = nil
+      self.issue = "Couldn’t confirm removal. Reconnect to check the member list."
+    }
+    send(["action":"revoke","id":item.id,"version":item.version])
+  }
+  private func finishRemoval(_ current:PilotRoster? = nil) {
+    guard let removing else { return }
+    if let current {
+      guard current.version > removing.version else { return }
+      if current.member(removing.id) != nil {
+        issue = "The workspace changed. Check the member list and try again."
+      }
+    }
+    removalTimeout?.cancel()
+    removalTimeout = nil
+    self.removing = nil
+  }
+
   @Published private var pendingInvite: String?
   @Published private(set) var inviteCopied = false
   @Published private(set) var pendingSenders = Set<String>()
@@ -606,7 +690,7 @@ import SwiftUI
   }()
   func ownerCode(for api:String) -> String? { bootstrap?.api == api ? bootstrap?.code : nil }
   var canSwitch: Bool {
-    !connecting && entering == nil && roster?.joined == nil && !leaving && !mic.active && !mic.finishing && awaiting.isEmpty && pendingInvite == nil
+    !connecting && removing == nil && entering == nil && roster?.joined == nil && !leaving && !mic.active && !mic.finishing && awaiting.isEmpty && pendingInvite == nil
   }
   func disconnectForSwitch() -> Bool {
     guard canSwitch else { return false }
@@ -716,6 +800,7 @@ import SwiftUI
     generation = UUID()
     rosterTimeout?.cancel()
     sessionTimer?.cancel()
+    finishRemoval()
     pingTimeout?.cancel()
     expiry = nil
     session = nil
@@ -936,7 +1021,7 @@ import SwiftUI
     }
   }
   func invite() {
-    guard roster != nil, vault != nil, !inviting else { return }
+    guard roster != nil, vault != nil, !inviting, removing == nil else { return }
     inviteFeedback?.cancel()
     inviteCopied = false
     let code = freshCode()
@@ -949,18 +1034,50 @@ import SwiftUI
       self?.issue = "No response from the workspace. Try copying a new invite."
     }
   }
-  func verify(_ member: PilotMember) {
+  // Verification is part of picking a reader. Only verified devices can
+  // become chips, and chips still require an explicit sharing action.
+  var readerOptions:[PilotMember] {
+    guard let roster, roster.documents == 1 else { return [] }
+    return roster.members.filter { $0.id != roster.me }
+  }
+  var verifiedReaders:[PilotMember] { readerOptions.filter { isTrustedReader($0) } }
+  func isTrustedReader(_ member:PilotMember) -> Bool {
+    roster?.member(member.id)?.key == member.key && member.id != roster?.me && vault?.verified(member) == true
+  }
+  @discardableResult func verify(_ member: PilotMember) -> Bool {
     do {
-      guard roster?.member(member.id)?.key == member.key, vault != nil else { throw PilotError.invalid }
+      guard let current = roster?.member(member.id), current.id != roster?.me, current.key == member.key,
+            current.name == member.name, vault != nil else { throw PilotError.invalid }
       if vault?.verified(member) != true { try vault?.trust(member) }
       pendingSenders.remove(member.id)
       issue = ""
       send(["action":"sync"])
-      requestDocuments()
-    } catch { issue = "This device could not be verified." }
+      let affected = Set(waitingByRoom.filter { $0.value.devices.contains(member.id) }.keys)
+        .union(roster?.rooms.filter { $0.recorder == member.id }.map(\.id) ?? [])
+      if roster?.scopedSync == 1 && affected.count <= 3 {
+        for room in affected { requestDocuments(room) }
+      } else { requestDocuments() }
+      return true
+    } catch {
+      issue = "This device could not be verified."
+      return false
+    }
   }
   private func accept(_ data: Data) throws {
     guard let raw = try JSONSerialization.jsonObject(with:data) as? [String:Any] else {throw PilotError.invalid}
+    // The gateway can decline a request before invoking the relay. Its
+    // untyped errors carry no Steno receipt. Never advance the queue or end
+    // a recording on that basis. For an explicit throttle and a single
+    // idempotent operation, use its one bounded retry. Otherwise its own
+    // deadline handles recovery, including Start and Stop via a state read.
+    if raw["type"] == nil, raw["message"] is String,
+       raw["requestId"] is String || raw["statusCode"] as? Int == 429 {
+      if raw["statusCode"] as? Int == 429 {
+        if sending != nil && pull == nil { receiptTimeout.backOff() }
+        if pull != nil && sending == nil { pageTimeout.backOff() }
+      }
+      return
+    }
     let decoder = JSONDecoder()
     switch raw["type"] as? String {
     case "workspace":
@@ -993,6 +1110,7 @@ import SwiftUI
           old.readers.contains(next.me) && !next.rooms.contains(where:{ $0.id == old.id })
       } ?? []
       roster = next
+      finishRemoval(next)
       if let closingRoom, next.joined?.id != closingRoom, next.interrupted != closingRoom {
         self.closingRoom = nil
         resetLeave()

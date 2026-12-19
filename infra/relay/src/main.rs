@@ -244,12 +244,20 @@ impl Server {
             .map(|_| ())
             .map_err(|_| "delivery")
     }
-    async fn notify(&self, w: &Workspace, except: &str) {
-        for (id, s) in w.live(now()) {
-            if s != except {
-                let _ = self.post(s, w.view(id)).await;
-            }
-        }
+    // Every call site supplies at most one frame per workspace member.
+    // Poll those independent posts together so a single slow callback cannot
+    // delay everyone behind it. Finish all work within this invocation.
+    async fn post_all<'a>(&self, frames: impl IntoIterator<Item = (&'a str, Value)>) {
+        let requests = frames.into_iter().map(|(s, frame)| self.post(s, frame));
+        let _ = futures_util::future::join_all(requests).await;
+    }
+    async fn notify(&self, w: &Workspace, except: &str, ended: Option<(&str, &str)>) {
+        let roster = w
+            .live(now())
+            .filter(|(_, s)| *s != except)
+            .map(|(id, s)| (s, w.view(id)));
+        let revoked = ended.map(|(s, reason)| (s, json!({"type":"accessEnded","reason":reason})));
+        self.post_all(revoked.into_iter().chain(roster)).await;
     }
     async fn send(&self, w: &Workspace, packets: &[Packet]) -> Result<bool> {
         // An intervening membership change invalidates the entire batch.
@@ -283,11 +291,13 @@ impl Server {
             Err(e) if e.as_service_error().is_some_and(roster_conflict) => return Ok(false),
             Err(_) => return Err("write"),
         }
-        for p in packets {
-            if let Some((_, s)) = w.live(now()).find(|(id, _)| **id == p.recipient) {
-                let _ = self.post(s, json!({"type":"packet","packet":p})).await;
-            }
-        }
+        let time = now();
+        self.post_all(packets.iter().filter_map(|p| {
+            w.live(time)
+                .find(|(id, _)| **id == p.recipient)
+                .map(|(_, s)| (s, json!({"type":"packet","packet":p})))
+        }))
+        .await;
         Ok(true)
     }
     async fn pickup(&self, id: &str, s: &str, after: Option<String>) -> Result<()> {
@@ -407,23 +417,19 @@ impl Server {
                     .map(|(_, socket)| socket.to_owned());
                 w.connect(s, a, &self.bootstrap, time)?;
                 if self.save(&mut w).await? {
-                    if let Some(old) = replaced {
-                        let _ = self
-                            .post(&old, json!({"type":"accessEnded","reason":"replaced"}))
-                            .await;
-                    }
-                    self.notify(&w, s).await;
+                    self.notify(&w, s, replaced.as_deref().map(|old| (old, "replaced")))
+                        .await;
                     return Ok(());
                 }
             } else if let Some(action) = &action {
                 if expired {
                     if self.save(&mut w).await? {
-                        self.notify(&w, s).await;
+                        self.notify(&w, s, None).await;
                     }
                     continue;
                 }
                 let id = w.actor(s, time)?;
-                let removed = if let Action::Revoke { id } = action {
+                let removed = if let Action::Revoke { id, .. } = action {
                     w.live(time)
                         .find(|(member, _)| *member == id)
                         .map(|(_, socket)| socket.to_owned())
@@ -435,7 +441,7 @@ impl Server {
                         if !self.open_room(&mut w, &doc.room, Some(&doc)).await? {
                             continue;
                         }
-                        self.notify(&w, "").await;
+                        self.notify(&w, "", None).await;
                     }
                     Effect::Documents { page, subscribed } => {
                         if subscribed {
@@ -464,15 +470,19 @@ impl Server {
                         if !saved {
                             continue;
                         }
-                        if let Some(old) = removed {
-                            let _ = self
-                                .post(&old, json!({"type":"accessEnded","reason":"removed"}))
-                                .await;
-                        }
-                        self.notify(&w, "").await;
                         if let Action::Invite { digest } = action {
-                            self.post(s, json!({"type":"invited","digest":digest}))
-                                .await?;
+                            // Acknowledge the invite on its own socket in order.
+                            // Work on other members' roster frames in parallel.
+                            let owner = async {
+                                let _ = self.post(s, w.view(&id)).await;
+                                self.post(s, json!({"type":"invited","digest":digest}))
+                                    .await
+                            };
+                            let (receipt, _) = tokio::join!(owner, self.notify(&w, s, None));
+                            receipt?;
+                        } else {
+                            self.notify(&w, "", removed.as_deref().map(|old| (old, "removed")))
+                                .await;
                         }
                     }
                     Effect::Sync(after) => {
@@ -496,7 +506,7 @@ impl Server {
                     return Ok(());
                 }
                 if self.save(&mut w).await? {
-                    self.notify(&w, s).await;
+                    self.notify(&w, s, None).await;
                     return Ok(());
                 }
             }

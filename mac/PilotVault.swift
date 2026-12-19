@@ -29,6 +29,7 @@ struct PilotRoster: Codable {
   var scopedSync:Int? = nil
   var subscribed:Bool? = nil
   var received:UInt64? = nil
+  var guardedRemoval:Bool? = nil
   var sessionUntil:UInt64? = nil
   var interrupted: String? = nil
   // Only count newly visible recordings. A gap means at least one entire

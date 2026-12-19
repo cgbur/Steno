@@ -9,12 +9,13 @@ import contextlib
 import json
 import os
 from pathlib import Path
+from socketserver import ThreadingMixIn
 import secrets
 import subprocess
 import sys
 import threading
 from urllib.parse import unquote
-from wsgiref.simple_server import WSGIRequestHandler, make_server
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 import boto3
 from moto.server import create_backend_app
@@ -34,9 +35,16 @@ class Quiet(WSGIRequestHandler):
         pass
 
 
+class CallbackServer(ThreadingMixIn, WSGIServer):
+    daemon_threads = True
+    request_queue_size = 16
+
+
 @contextlib.contextmanager
-def http(app):
-    with make_server(HOST, 0, app, handler_class=Quiet) as server:
+def http(app, server_class=WSGIServer):
+    # Keep the database single-threaded. Gateway callbacks must be able to
+    # arrive concurrently, including while another socket is unresponsive.
+    with make_server(HOST, 0, app, handler_class=Quiet, server_class=server_class) as server:
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         try:
@@ -83,6 +91,9 @@ class Gateway:
         self.transient = None
         self.failures_left = 0
         self.retry_hints = 0
+        self.throttled = {}
+        self.gates = {}
+        self.blocked = []
 
     async def read(self):
         async for line in self.relay.stdout:
@@ -133,7 +144,20 @@ class Gateway:
         if "Fixture phrase" in body or "Fixture replacement" in body or "Loopback fixture" in body:
             self.failure = "Unexpected plaintext in command"
             raise AssertionError(self.failure)
-        status = await self.call(str(connection.id), body=body)
+        sid = str(connection.id)
+        key = (self.names[sid], "send:" + kind)
+        if self.faults.pop(key, None) == "throttle":
+            # A simulated gateway rejection, before any Lambda invocation.
+            self.throttled[key] = action
+            await connection.send(json.dumps({
+                "message": "Too Many Requests", "statusCode": 429, "connectionId": sid,
+                "requestId": secrets.token_hex(10),
+            }))
+            return
+        if key in self.throttled and self.throttled.pop(key) != action:
+            self.failure = "Throttle retry changed the original command"
+            raise AssertionError(self.failure)
+        status = await self.call(sid, body=body)
         if status != "ok":
             print("Fixture request declined:", kind, status, flush=True)
             with contextlib.suppress(ConnectionClosed):
@@ -168,6 +192,9 @@ class Gateway:
         if path == self.path:
             spec = json.loads(body)
             fault = (spec["name"], spec["type"])
+            if fault == ("Gateway", "deliveries") and spec["op"] == "barrier":
+                self.gates = {kind: (asyncio.Event(), set()) for kind in ("workspace", "phrase")}
+                return "200 OK"
             if fault == ("DynamoDB", "TransactWriteItems"):
                 # Cause a completed cancellation, never an actual AWS write.
                 if self.failures_left or spec["op"] not in ("conflict", "capacity"):
@@ -175,7 +202,8 @@ class Gateway:
                 self.transient = spec["op"]
                 self.failures_left = 1 if self.transient == "conflict" else 4
                 return "200 OK"
-            if fault in self.faults or spec["op"] not in ("drop", "repeat", "close"):
+            allowed = ("throttle",) if fault[1].startswith("send:") else ("drop", "repeat", "close")
+            if fault in self.faults or spec["op"] not in allowed:
                 return "400 Bad Request"
             self.faults[fault] = spec["op"]
             return "200 OK"
@@ -196,6 +224,22 @@ class Gateway:
             return "413 Payload Too Large"
         name = self.names[sid]
         kind = frame["type"]
+        if kind in self.gates:
+            # Hold the first callback of this three-person launch. The two
+            # other requests should reach the gateway before it returns.
+            rows = frame.get("rooms", []) if kind == "workspace" else [frame["phrase"]]
+            if any(len(row["readers"]) == 3 for row in rows):
+                release, arrived = self.gates[kind]
+                if not release.is_set():
+                    arrived.add(name)
+                    if len(arrived) == 3:
+                        release.set()
+                    elif len(arrived) == 1:
+                        try:
+                            await asyncio.wait_for(release.wait(), 0.7)
+                        except asyncio.TimeoutError:
+                            self.blocked.append(kind)
+                            release.set()
         if kind == "workspace" and frame.get("rooms") and (name, "rooms") in self.faults:
             kind = "rooms"
         op = self.faults.pop((name, kind), None)
@@ -242,7 +286,7 @@ class Gateway:
     async def run(self, binary):
         self.loop = asyncio.get_running_loop()
         self.db = create_backend_app("dynamodb")
-        with http(self.storage) as ddb, http(self.application) as gateway:
+        with http(self.storage) as ddb, http(self.application, CallbackServer) as gateway:
             table = database(ddb)
             env = dict(os.environ, TEST_DDB_PORT=str(ddb), TEST_GATEWAY_PORT=str(gateway))
             self.relay = await asyncio.create_subprocess_exec(
@@ -272,6 +316,14 @@ class Gateway:
                     raise SystemExit("Missing relay identity checks")
                 print(f"Identity checks passed. {self.identity.exchanges} test logins, "
                       f"{self.identity.lookups} relay key fetches.")
+                if self.blocked:
+                    raise SystemExit("A delayed callback blocked other clients on " + ", ".join(self.blocked))
+                if self.gates:
+                    if not all(len(arrived) == 3 for _, arrived in self.gates.values()):
+                        raise SystemExit("Incomplete three-client fan-out test")
+                    print("Slow callback test passed for live status and encrypted phrases.")
+                if self.throttled:
+                    raise SystemExit("Gateway retry missing")
                 if self.faults:
                     raise SystemExit(f"Unconsumed faults: {self.faults}")
                 rows = []

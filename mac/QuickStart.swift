@@ -10,6 +10,7 @@ struct StenoDraft {
   var explicitAudio = false
   var audioProblem = ""
   var sharingProblem = ""
+  var verifying:PilotMember?
 
   mutating func configure(_ apps:[MeetingSource], defaults:UserDefaults = .standard) {
     let mode = AudioPreference.current(in:defaults)
@@ -64,6 +65,11 @@ struct StenoDraft {
     }.sorted { ($0.1,$0.0.name,$0.0.id) < ($1.1,$1.0.name,$1.0.id) }.prefix(5).map(\.0)
   }
 
+  @MainActor mutating func choose(_ member:PilotMember,in pilot:Pilot) {
+    if pilot.isTrustedReader(member) { add(member) }
+    else { verifying = member }
+  }
+
   mutating func add(_ member:PilotMember) {
     tags.insert(member.id)
     text = title + (title.isEmpty ? "" : " ")
@@ -71,12 +77,30 @@ struct StenoDraft {
   }
 }
 
+struct ReaderOption:View {
+  let pilot:Pilot
+  let member:PilotMember
+  let selected:Bool
+
+  var body:some View {
+    HStack(spacing:9) {
+      Avatar(name:member.name,size:24)
+      Text(pilot.roster?.display(member) ?? member.name).lineLimit(1)
+      Spacer(minLength:0)
+      if !pilot.isTrustedReader(member) {
+        Label("Compare codes",systemImage:"shield").font(.callout).foregroundStyle(StageInk.accent)
+          .fixedSize()
+      }
+      if selected { Image(systemName:"arrow.right.to.line").font(.callout).foregroundStyle(.secondary) }
+    }.padding(.horizontal,9).frame(height:36).contentShape(Rectangle())
+      .background(.primary.opacity(selected ? 0.06 : 0),in:RoundedRectangle(cornerRadius:9))
+  }
+}
+
 struct QuickStart<Input:View>: View {
   @Binding var draft: StenoDraft
   @ObservedObject var mic: Microphone
-  let roster: PilotRoster?
-  let readers: [PilotMember]
-  let shareWait:String?
+  @ObservedObject var pilot:Pilot
   let apps: [MeetingSource]
   let inputPicker:Input
   let cancel: () -> Void
@@ -86,10 +110,11 @@ struct QuickStart<Input:View>: View {
 
   var body: some View {
     let busy = mic.active || mic.finishing
-    let choices = draft.matches(readers)
-    let recipients = readers.filter { draft.tags.contains($0.id) }
+    let roster = pilot.roster
+    let choices = draft.matches(pilot.readerOptions)
+    let recipients = pilot.verifiedReaders.filter { draft.tags.contains($0.id) }
     let valid = draft.tags.count == recipients.count
-    let waiting = draft.tags.isEmpty ? nil : shareWait
+    let waiting = draft.tags.isEmpty ? nil : pilot.shareWait
     VStack(alignment:.leading,spacing:14) {
       Group {
         HStack(spacing:12) {
@@ -121,17 +146,12 @@ struct QuickStart<Input:View>: View {
         }
         if draft.query != nil && draft.audioIndex == nil {
           if choices.isEmpty {
-            Text(roster == nil ? "Connect a workspace to tag people." : "No matching verified readers.").foregroundStyle(.secondary)
+            Text(roster == nil ? "Connect a workspace to tag people." : "No matching people.").foregroundStyle(.secondary)
           }
           ForEach(Array(choices.enumerated()),id:\.element.id) { n,person in
-            Button { draft.add(person); focused = true } label: {
-              HStack {
-                Image(systemName:"person")
-                Text(roster?.display(person) ?? person.name).lineLimit(1)
-                Spacer()
-                if n == draft.selected { Image(systemName:"arrow.right.to.line").foregroundStyle(.secondary) }
-              }.padding(8).background(StageInk.accent.opacity(n == draft.selected ? 0.12 : 0),in:RoundedRectangle(cornerRadius:8))
-            }.buttonStyle(.plain)
+            Button { draft.choose(person,in:pilot); focused = true } label: {
+              ReaderOption(pilot:pilot,member:person,selected:n == draft.selected)
+            }.buttonStyle(TranscriptRowStyle())
           }
         }
       }.disabled(busy)
@@ -231,7 +251,14 @@ struct QuickStart<Input:View>: View {
         }
       }
     }.padding(22).frame(width:512)
-      .defaultFocus($focused, true)
+      .modifier(VerifyDevice(pilot:pilot,verify:$draft.verifying,confirmed:{ member in
+        guard draft.query != nil else { return }
+        draft.add(member)
+        focused = true
+      }))
+      // Opening this pane is an explicit user action. Take focus even
+      // when the previous transcript still owns the window's text selection.
+      .defaultFocus($focused, true, priority:.userInitiated)
       .onChange(of:draft.tags) { draft.sharingProblem = "" }
       .onChange(of:mic.problem) { _,problem in
         if problem.isEmpty && !busy { focused = true }

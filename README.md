@@ -79,9 +79,9 @@ The [EN2002b recordings](https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorp
 
 ### Start with people
 
-Open **Settings → Workspace → Connect** in a configured Pilot build. Sign in with Google on your enrolled Mac. Any member can choose **Copy invite**. Send the link privately. It works once within 24 hours and replaces your previous unused link. The recipient pastes it into Steno and chooses **Join with Google**. Both people select **Verify**, compare device codes over a separate call and choose **Codes match** only if they match.
+Open **Workspace** in the sidebar of a configured Pilot build. Sign in with Google on your enrolled Mac. Any member can choose **Copy invite**. Send the link privately. It works once within 24 hours and replaces your previous unused link. The recipient pastes it into Steno and chooses **Join with Google**. Both people choose **Compare codes**, compare the codes on a separate call and confirm only if they match.
 
-In a connected development build, use **⌘N**, type a title and add verified readers with **@** and Tab. **Start & share** begins recording. You can also tag people while recording and choose **Share full transcript** to include earlier speech. For an existing recording, open it and choose **Share**, then pick verified readers with @ and Tab. Every share includes the full transcript and has a fixed audience.
+Press **⌘N**, type a title and add readers with **@** and Tab. You can compare codes directly from the list. Review the names, then choose **Start & share**. If you started privately, type **@** in the live title. **Sign in to share** opens the workspace without interrupting capture. Escape returns to your draft. Choose **Share full transcript** to include earlier speech. For a saved recording, open it and choose **Share**. Each shared copy has a fixed audience. **Stop sharing** ends publication while local recording continues.
 
 **My transcripts** opens on **All**, combining local recordings and incoming shares. **Mine** shows local recordings. **Shared** shows both incoming and outgoing shared copies. Open a live row to read it without activating the mic. ⌘K searches shared text locally. Select a timestamp to correct or redact a phrase.
 

@@ -40,7 +40,7 @@ class TestIdentity:
             self.denials += 1
             params["error"] = "access_denied"
         else:
-            assert actor in self.ACTORS
+            assert actor in self.ACTORS or actor == "Expiring"
             code = secrets.token_urlsafe(32)
             self.codes[code] = (actor, fields["code_challenge"][0], redirect)
             params["code"] = code
@@ -55,8 +55,12 @@ class TestIdentity:
         assert fields["redirect_uri"] == [redirect]
         digest = hashlib.sha256(fields["code_verifier"][0].encode()).digest()
         assert challenge == base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+        # Same recorder, short-lived login. Exercise the real relay and client clocks.
+        lifetime = 600
+        if actor == "Expiring":
+            actor, lifetime = "Author", 6
         claims = dict(aud=self.CLIENT, iss="https://accounts.google.com", name=actor,
-                      exp=int(time.time()) + 600, sub=f"fixture-{self.ACTORS.index(actor)}")
+                      exp=int(time.time()) + lifetime, sub=f"fixture-{self.ACTORS.index(actor)}")
         token = jwt.encode(claims, self.key, algorithm="RS256", headers={"kid": "loopback"})
         self.tokens[token] = actor
         self.exchanges += 1

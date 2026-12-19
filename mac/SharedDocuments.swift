@@ -34,24 +34,30 @@ private func documentID(_ s: String) -> Bool {
 struct HeldDocument {
   let recorder:String
   private(set) var date:Date
-  private(set) var devices = Set<String>()
-  private var revisions:[String:UInt64] = [:]
-  var isEmpty:Bool { revisions.isEmpty }
+  private struct Pending {
+    let revision:UInt64
+    let devices:Set<String>
+    let saveFailed:Bool
+  }
+  private var pending:[String:Pending] = [:]
+  var devices:Set<String> { pending.values.reduce(into:[]) { $0.formUnion($1.devices) } }
+  var saveFailed:Bool { pending.values.contains { $0.saveFailed } }
+  var isEmpty:Bool { pending.isEmpty }
 
   init(_ phrase:DocumentPhrase) {
     recorder = phrase.recorder
     date = Date(timeIntervalSince1970:Double(phrase.order)/1000)
   }
 
-  mutating func hold(_ phrase:DocumentPhrase, from member:String) {
+  mutating func hold(_ phrase:DocumentPhrase, devices:Set<String>, saveFailed:Bool) {
+    guard phrase.revision >= (pending[phrase.id]?.revision ?? 0) else { return }
     date = min(date,Date(timeIntervalSince1970:Double(phrase.order)/1000))
-    devices.insert(member)
-    revisions[phrase.id] = max(phrase.revision,revisions[phrase.id] ?? 0)
+    pending[phrase.id] = Pending(revision:phrase.revision,devices:devices,saveFailed:saveFailed)
   }
 
   mutating func applied(_ phrase:DocumentPhrase) {
-    if let needed = revisions[phrase.id], phrase.revision >= needed {
-      revisions[phrase.id] = nil
+    if let needed = pending[phrase.id], phrase.revision >= needed.revision {
+      pending[phrase.id] = nil
     }
   }
 }
@@ -68,10 +74,11 @@ struct VerifiedRevision {
 }
 
 extension PilotVault {
-  private func documentMember(_ id: String, in roster: PilotRoster, tombstone: Bool = false) throws -> PilotMember {
-    // A former reader can be absent from the roster. Use only a previously
-    // verified key for a deletion, never a replacement key from the server.
-    if tombstone, id != roster.me, let key = store.pins[id] {
+  private func documentMember(_ id: String, in roster: PilotRoster, originalDevice: Bool = false) throws -> PilotMember {
+    // A reader can leave before another Mac syncs their last edit. Opening
+    // an existing projection or sealing a redaction may use the original
+    // verified device. Publishing new text still requires current membership.
+    if originalDevice, id != roster.me, let key = store.pins[id] {
       return PilotMember(id:id,name:"",key:key)
     }
     guard let member = roster.member(id),
@@ -125,7 +132,7 @@ extension PilotVault {
     let plain = try JSONEncoder().encode(body)
     for id in line.readers {
       let context = phrase.context(for: id)
-      let key = try documentKey(documentMember(id, in: roster, tombstone: redact), context)
+      let key = try documentKey(documentMember(id, in: roster, originalDevice: redact), context)
       let box = try ChaChaPoly.seal(plain, using: key, authenticating: Data(context.utf8))
       let encoded = box.combined.base64EncodedString()
       guard encoded.utf8.count <= 4096 else { throw PilotError.invalid }
@@ -160,8 +167,8 @@ extension PilotVault {
       guard phrase.revision > version else { return nil }
     }
     let deleted = phrase.deleted == true
-    _ = try documentMember(phrase.recorder, in: roster, tombstone:deleted)
-    let editor = try documentMember(phrase.editor, in: roster, tombstone:deleted)
+    _ = try documentMember(phrase.recorder, in: roster, originalDevice:true)
+    let editor = try documentMember(phrase.editor, in: roster, originalDevice:true)
     guard phrase.expires > now else { throw PilotError.expired }
     let sealed = phrase.sealed
     guard sealed.utf8.count <= 4096, let bytes = Data(base64Encoded: sealed) else { throw PilotError.invalid }

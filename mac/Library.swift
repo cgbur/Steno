@@ -121,6 +121,7 @@ struct Sidebar: View {
   @EnvironmentObject private var access: AgentAccess
   let switchWorkspace: (() -> Void)?
   let openWorkspace: () -> Void
+  let canOpenWorkspace:Bool
   let directory: [DemoAudience.Reader]
   let joined: [Room]
   let personal: [Record]
@@ -195,10 +196,10 @@ struct Sidebar: View {
       Divider().padding(.vertical, 8)
       HStack(spacing: 4) {
         item(.solo)
-        if room != .solo && (mic.active || hasTranscript) {
+        if (workspace || room != .solo) && (mic.active || hasTranscript) {
           Button(action: stop) { Image(systemName: "stop.circle").font(.title3) }
-            .buttonStyle(.plain).disabled(mic.finishing).help("Stop private transcript")
-            .accessibilityLabel("Stop private transcript")
+            .buttonStyle(.plain).disabled(mic.finishing).help("Stop recording")
+            .accessibilityLabel("Stop recording")
         }
       }
       ScrollView {
@@ -266,13 +267,13 @@ struct Sidebar: View {
                 Image(systemName:"arrow.triangle.2.circlepath").frame(width:26)
                 Text(workspaceName).lineLimit(1).foregroundStyle(.secondary)
               } else {
-                Label("Connect workspace",systemImage:"person.2").lineLimit(1)
+                Label("Workspace",systemImage:"person.2").lineLimit(1)
               }
               Spacer(minLength:0)
               Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
             }.padding(.horizontal,9).frame(height:36).contentShape(Rectangle())
           }.buttonStyle(TranscriptRowStyle()).help("Workspace settings")
-            .disabled(hasTranscript || mic.active || mic.finishing)
+            .disabled(!canOpenWorkspace)
         }
       }
       if BuildFeatures.examples && pilot.roster?.joined == nil && pilot.entering == nil { item(.library) }

@@ -2198,6 +2198,7 @@ dependencies = [
  "aws-sdk-apigatewaymanagement",
  "aws-sdk-dynamodb",
  "data-encoding",
+ "futures-util",
  "jsonwebtoken",
  "lambda_runtime",
  "reqwest",

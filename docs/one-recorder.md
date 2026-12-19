@@ -12,11 +12,17 @@ Pause drains both inputs. Resume returns to the same transcript and requests the
 
 ## Giving access
 
-One deployment hosts one workspace. Connect in **Settings → Workspace** and compare verification codes with each reader over a trusted channel. To share from the start, type @ followed by a name or alias. Tab completes a verified reader. Review the chips and choose **Start & share**. To share an active private transcript, use the same field at the top and confirm **Share full transcript**. This includes earlier speech. Legacy notes, removed phrases and unrelated transcripts stay private.
+One deployment hosts one workspace. Open **Workspace** and sign in. To share from the start, type @ followed by a name or alias. Tab completes a verified reader. For a new reader, choose **Compare codes** from the results. Compare the code with the other person over a trusted channel before accepting. This adds a chip without sending anything. Review the chips and choose **Start & share**. To share an active private transcript, type @ in the title. If you’re signed out, choose **Sign in to share**. Use **Live transcript** or Escape to return to the same recording and draft. Check the names and confirm **Share full transcript**. This includes earlier speech. Legacy notes, removed phrases and unrelated transcripts stay private.
 
 An audience is fixed per shared document. **Stop sharing** ends publication to that document while local capture continues. Sharing again creates another document with its own audience and the complete eligible history. It does not revoke the first copy. Editions with the same title are independent. To share a finished recording, open it, choose **Share**, then use the same @ search and confirm the audience.
 
 In **My transcripts**, **All** combines personal recordings and incoming shares. **Mine** shows local recordings. **Shared** shows incoming and outgoing documents. A reader can open any live row without starting audio. The recorder leaving or disconnecting ends live presence. Earlier received content remains available to the original audience under the workspace policy.
+
+### Removing a member
+
+On a relay that supports member removal checks, the workspace owner can use the person-minus button in **Workspace**. Review the name and confirm **Remove member**. This ends any live shares that include that person. Local recording continues. It also closes that person's workspace session and prevents future access under that membership. Copies they already saved can survive. A new invitation starts a new membership without old shared transcripts on the relay.
+
+Use **Stop sharing** on the recording itself to end only that publication. Disconnecting a reader's own app leaves their membership intact.
 
 ## When the connection drops
 
@@ -27,6 +33,8 @@ For a brief outage Steno attempts to reconnect up to three times in 90 seconds w
 ## Reading a share
 
 Look in **My transcripts → All** or **Shared**. Opening an incoming Steno never activates your microphone. An unverified device appears on a locked transcript even if the meeting ended before you opened the app. Choose **Compare codes**. Check the code with the other person over a trusted channel. If it differs, cancel. After verification Steno loads the latest available revisions. Only the recorder has Stop.
+
+When an editor leaves the workspace, the Mac can check their earlier changes with a device key you verified previously. If the key was never verified, the affected transcript stays locked to prevent older text from surfacing. A later verifiable redaction can resolve the missing change. If a local save fails, check free space on the Mac and choose **Try again** in that transcript. Search, copy and agent access to that document remain unavailable until it is current.
 
 Scroll up in a live transcript to read an earlier section. The down arrow returns to the latest words. Reopening a transcript checks for missed changes. When you return to Steno, the updated relay can also signal an entire recording that started and ended while notifications were missing. A correction from another unverified device pauses access to that transcript until the device is verified and the updated text has arrived.
 

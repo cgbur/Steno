@@ -1022,10 +1022,34 @@ extension SessionView {
       precondition(!pilot.mic.active)
       pilot.stop()
       precondition((try? snapshot.payload()) == nil)
-      await SessionCheck.render("workspace-signin",compact:true)
-      workspace = false
       // Capture the workspace as it appears in the shipping pilot.
       BuildFeatures.examples = false
+      await SessionCheck.render("workspace-signin",compact:true)
+      pilot.issue = "Couldn’t join. Check your connection or ask for a new invite."
+      await SessionCheck.render("workspace-declined",dark:true,short:true)
+      workspace = false
+      await SessionCheck.render("workspace-retry",compact:true)
+      pilot.issue = ""
+      select(.solo)
+      newSteno()
+      draft.text = "Field notes"
+      startDraft()
+      let beforeSignIn = book.active!
+      liveTitle = "Field notes @maya"
+      try? await Task.sleep(for:.milliseconds(100))
+      precondition(mic.active && canOpenWorkspace && returnToCapture && pilot.roster == nil)
+      await SessionCheck.render("live-sign-in",short:true)
+      showShared()
+      await SessionCheck.render("workspace-during-capture",dark:true,short:true)
+      precondition(workspace && actions.contains(.stopMic) && !actions.contains(.newShared))
+      precondition(book.active == beforeSignIn && mic.active && !pilot.mic.active)
+      goBack()
+      precondition(!workspace && returnToCapture && liveTitle == "Field notes @maya" && book.active == beforeSignIn)
+      precondition(pilot.broadcasting == nil && pilot.entering == nil)
+      stopTranscript()
+      precondition(book.active == nil && !mic.active)
+      book.remove(beforeSignIn)
+      print("Workspace available mid-recording, Escape preserved the private recorder and mention draft")
       let incomingDocs = try! ReadingFixture(pilot,folder:folder)
       select(.solo)
       let pendingReader = pilot.needsVerification(incomingDocs.room.id)!
@@ -1054,7 +1078,34 @@ extension SessionView {
       libraryScope = .all
       showShared()
       await SessionCheck.render("workspace-waiting",short:true)
-      pilot.verify(pendingReader)
+      precondition(pilot.reviewRemoval(pendingReader) == nil)
+      goBack()
+      newSteno()
+      draft.text = "Field check @may"
+      await SessionCheck.render("new-reader-unverified",short:true)
+      var approval = draft
+      precondition(approval.matches(pilot.readerOptions).first?.id == pendingReader.id)
+      approval.choose(pendingReader,in:pilot)
+      precondition(approval.tags.isEmpty && approval.verifying?.id == pendingReader.id)
+      precondition(approval.text == "Field check @may" && !mic.active && book.active == nil)
+      cancelDraft()
+      showShared()
+      var managed = try! JSONSerialization.jsonObject(with:JSONEncoder().encode(incomingDocs.open)) as! [String:Any]
+      managed["owner"] = true
+      managed["type"] = "workspace"
+      try! pilot.receiveFixture(JSONSerialization.data(withJSONObject:managed))
+      precondition(!pilot.canManageMembers)
+      managed["guardedRemoval"] = true
+      try! pilot.receiveFixture(JSONSerialization.data(withJSONObject:managed))
+      precondition(pilot.reviewRemoval(pendingReader) != nil)
+      await SessionCheck.render("workspace-owner",dark:true,short:true)
+      try! incomingDocs.connect()
+      precondition(!pilot.canManageMembers)
+      precondition(pilot.verify(pendingReader))
+      approval.verifying = nil
+      approval.choose(pendingReader,in:pilot)
+      precondition(approval.tags == [pendingReader.id] && approval.title == "Field check" &&
+                   !mic.active && book.active == nil && pilot.broadcasting == nil)
       precondition(pilot.pendingSenders.isEmpty && pilot.vault?.store.lines.count == 4)
       precondition(pilot.needsVerification(incomingDocs.room.id) == nil && !pilot.syncing)
       goBack()
@@ -1071,6 +1122,10 @@ extension SessionView {
       try? await Task.sleep(for:.milliseconds(100))
       selectLibrary(.solo)
       precondition(browsingPrivate && mic.active)
+      showShared()
+      precondition(workspace && !returnToCapture && book.active == mine && mic.active && pilot.broadcasting == nil)
+      closeWorkspace()
+      precondition(!workspace && browsingPrivate && pilot.roster != nil && book.active == mine)
       await SessionCheck.render("unified-live",dark:true,short:true)
       openFromLibrary(incomingDocs.room.id)
       await SessionCheck.render("unified-reader",compact:true)
@@ -1567,15 +1622,34 @@ extension SessionView {
       precondition(final.first { $0.id == record.id }!.removed)
       let sanitized = TranscriptCopy.text(try! HistoryDB.transcript(id))
       precondition(!sanitized.contains("Trail marker") && !sanitized.contains("Edited waypoint"))
-      precondition(handleCaptureKey(SessionCheck.shortcut("n")))
-      precondition(panel == .newSteno && !mic.active)
-      try? await Task.sleep(for:.milliseconds(100))
-      guard let titleEditor = SessionCheck.window.firstResponder as? NSTextView, titleEditor.isFieldEditor else {
-        fatalError("Command-N must focus the title field without clicking")
+      // Exercise an actual AppKit field editor, including rapid reopen after
+      // Escape. Wait on the responder, not on an assumed rendering delay.
+      var slowest = Duration.zero
+      for attempt in 1...12 {
+        let began = ContinuousClock.now
+        precondition(handleCaptureKey(SessionCheck.shortcut("n")))
+        precondition(panel == .newSteno && !mic.active)
+        var titleEditor:NSTextView?
+        while began.duration(to:.now) < .milliseconds(700) {
+          if let editor = SessionCheck.window.firstResponder as? NSTextView, editor.isFieldEditor,
+             editor.string.isEmpty {
+            titleEditor = editor
+            break
+          }
+          try? await Task.sleep(for:.milliseconds(5))
+        }
+        guard let titleEditor else { fatalError("Command-N lost focus on attempt \(attempt)") }
+        slowest = max(slowest,began.duration(to:.now))
+        titleEditor.insertText("Field review",replacementRange:titleEditor.selectedRange())
+        try? await Task.sleep(for:.milliseconds(35))
+        precondition(draft.text == "Field review" && !mic.active)
+        if attempt < 12 {
+          goBack()
+          precondition(panel == nil && !mic.active)
+          try? await Task.sleep(for:.milliseconds(45))
+        }
       }
-      titleEditor.insertText("Field review",replacementRange:titleEditor.selectedRange())
-      try? await Task.sleep(for:.milliseconds(50))
-      precondition(draft.text == "Field review")
+      print("Command-N accepted typing on 12 consecutive opens. Longest wait for title field \(slowest)")
       startDraft()
       precondition(panel == nil && mic.active && book.items.first?.text == "Field review")
       let long = book.active!
